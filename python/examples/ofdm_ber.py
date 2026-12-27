@@ -113,9 +113,9 @@ def main(quick=False, runs_dir=None, figures=True):
     rows = []
     print(f"{'':16s} {'Es/N0 set':>10s} {'Es/N0 est':>10s} {'BER':>10s} {'theory':>10s}")
     for g in tx_gains([3, 15] if quick else [0, 3, 6, 9, 12]):
-        # In simulation the coupling is known and a transmit gain is a plain gain: the receiver hears the frame at RMS + g dB, the noise at noise_dbfs, and
+        # In simulation the coupling is known and a transmit gain is a plain gain: the receiver hears the frame at RMS + g dB, the noise at noise_dbfs_at_0db_gain, and
         # Es/N0 per used subcarrier is their ratio plus the 64/52 of the empty subcarriers (a used one carries more than the frame's average).
-        conf = 20 * np.log10(RMS) + g + expect["coupling_db"] + 10 * np.log10(N / len(USED)) - expect["noise_dbfs"] if expect else None
+        conf = 20 * np.log10(RMS) + g + expect["coupling_db"] + 10 * np.log10(N / len(USED)) - expect["noise_dbfs_at_0db_gain"] if expect else None
         label = f"tx gain {g:4.1f} dB"
         shown = "-" if conf is None else format(conf, ".1f")
         verdict = measure(prof, runs_dir, frames, g)

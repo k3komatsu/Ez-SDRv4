@@ -20,7 +20,7 @@ ask for on the Mock (JSON files in `env/`: the channel and faults of `sim.channe
 
 **`timed_loopback.py`: sample-exact timing.** Books a transmit burst of a chirp and a capture for the same device instant
 (`sdr.after(...)`, `at=`), ten times, and prints the sample index where the correlation peaks. On the Mock that index is the channel
-delay (25 samples) plus the radio's own 45-sample path delay, ten times the same: 70. On a USRP it is the loopback's latency, again
+delay (25 samples) plus the simulated radio's own 45-sample path delay, ten times the same: 70. On a USRP it is the loopback's latency, again
 the same every time (a spread of 0). Saves `timed_loopback.png`: the ten captures' magnitudes, which all step up at the same sample.
 
 **`sweep.py`: reproducible sweeps.** One `ezsdr.run` per receive gain, each a Run of its own with a Manifest. It prints received power
@@ -40,7 +40,7 @@ transmit gain of 100 dB (no profile accepts it): the UBX allows 0 to 31.5 dB, an
 `link_gbps: [10]`; on the Mock the example adds both to the default profile's selector) while the same radio's host transmitter sends
 a chirp on channel 0 at the same instant, then the segment is read out after the record. `start(at=t, samples=n)` books 2 ms
 (quick) or 20 ms of samples a channel; `capture(n, at=t)` waits for the readout (the default timeout counts it) and the correlation
-finds the marker at the radio's transmit path delay (45 samples on the Mock). With `EZSDR_PROFILE` set the profile is used as
+finds the marker at the simulated radio's transmit path delay (45 samples). With `EZSDR_PROFILE` set the profile is used as
 written: its selector needs `"rx_replay": true`, `"link_gbps": [10]`, two receive channels and a transmit channel on the same
 device as receive channel 0; it transmits, so put at least 30 dB of attenuation in the loopback. Saves `replay_capture.png`.
 
@@ -61,7 +61,7 @@ between them (gaps of cause `Omitted`). The receiver keeps three requests waitin
 12 ms is cancelled and `out.pieces` raises `CaptureTimeout`, whose `artifact` holds what it had), joins each piece to the one before it when its SampleClock time is the other's end, and finds the frames by correlation: on the Mock every frame
 is at the same place of its 20 000-sample period, and each crosses the boundary of two captures. It is the one example that does not run on the shipped server: **the shipped `ezsdr-server` has no
 squelch** (it ships no component implementation, NX-3), so a `connect` with this example's `session_spec` ends `Failed` at prepare and `RunEnded` says so. Build and name the example server:
-`cargo build -p ezsdr-acceptance --bin ezsdr-example-server`, `EZSDR_EXAMPLE_SERVER=<target>/debug/ezsdr-example-server`. The example server also compiles in two example stages for the simulated radio, `lab.memory_polynomial` and `lab.phase_noise`, and an example RF front end, `lab.iq_mixer` (`ezsdr-example-server --list-stages` lists them with their hashes and kinds). The squelch is a demonstration of a
+`cargo build -p ezsdr-acceptance --bin ezsdr-example-server`, `EZSDR_EXAMPLE_SERVER=<target>/debug/ezsdr-example-server`. The example server also compiles in two example stages for the simulated radio, `lab.memory_polynomial` and `lab.phase_noise`, and an example RF front end, `lab.iq_mixer` (`ezsdr-example-server --list-stages` lists them with their versions and kinds). The squelch is a demonstration of a
 component a Session feeds a Sink from, not a product API: its one parameter (`ext.ezsdr.exec.native.squelch.threshold`) and its blocks are the example's, and the profile and the `session_spec`
 name the component and its ports alike (`_squelch.py`). It runs in simulation only: it transmits, so with `EZSDR_PROFILE` set it refuses. Saves `gated_frames.png`.
 

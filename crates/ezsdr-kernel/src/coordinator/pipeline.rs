@@ -148,6 +148,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         contracts: assembly.contracts,
         clocks: assembly.clocks,
         host_clock: assembly.host_clock,
+        build: assembly.build,
         outputs,
     };
     let shared = Arc::new(Shared {
@@ -1202,6 +1203,7 @@ pub(super) fn run_child(
             // parent's checks, whatever the caller's Assembly holds (Phase 6 Review H, P1-2).
             assembly.host_clock = run.shared.ctx.host_clock.clone();
             assembly.checks = run.shared.ctx.checks.clone();
+            assembly.build = run.shared.ctx.build.clone();
             let mut child = super::start_parsed(spec, profile, sections, assembly, Some(run.shared.ctx.id.clone()));
             drive(&mut child);
             let manifest = child.finish();

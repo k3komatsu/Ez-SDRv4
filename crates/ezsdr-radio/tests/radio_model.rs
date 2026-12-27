@@ -99,7 +99,7 @@ fn rm_01_register_twice_is_refused() {
     ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).unwrap();
     assert!(ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).is_err());
 
-    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 40);
+    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 38);
     assert_eq!(kinds.kinds().len(), 10);
     assert_eq!(checks.run(&envelope_section(json!({"allowed_bands": "not a list"})), &BTreeMap::new(), &BTreeMap::new(), CheckStage::Validate,).len(), 1,);
 }
@@ -145,7 +145,6 @@ fn rm_04_the_key_table_is_exactly_the_declared_one() {
         ("radio.rx.c.frequency_step_hz", num, false, reject, none),
         ("radio.rx.c.gain_step_db", num, false, reject, none),
         ("radio.rx.c.phase_behavior_on_retune", str_, false, reject, none),
-        ("radio.rx.c.path_delay_samples", int, false, reject, none),
         ("radio.rx.s.sample_rate_hz", num, true, reject, none),
         ("radio.tx.c.frequency_hz", num, true, reject, cold),
         ("radio.tx.c.gain_db", num, true, warn, cold),
@@ -154,7 +153,6 @@ fn rm_04_the_key_table_is_exactly_the_declared_one() {
         ("radio.tx.c.frequency_step_hz", num, false, reject, none),
         ("radio.tx.c.gain_step_db", num, false, reject, none),
         ("radio.tx.c.phase_behavior_on_retune", str_, false, reject, none),
-        ("radio.tx.c.path_delay_samples", int, false, reject, none),
         ("radio.tx.s.sample_rate_hz", num, true, reject, none),
     ];
     let declarations = ezsdr_radio::vocabulary().keys;
@@ -641,9 +639,8 @@ fn rm_22_payloads_round_trip() {
         }),
     );
     assert_payload_round_trip(
-        LateCommandPayload { key: None, requested: target, applied: TimePoint::new(ClockDomainId::local(2), 124) },
+        LateCommandPayload { requested: target, applied: TimePoint::new(ClockDomainId::local(2), 124) },
         json!({
-            "key": null,
             "requested": target_json,
             "applied": {"domain": {"node": 0, "local": 2}, "ticks": 124}
         }),

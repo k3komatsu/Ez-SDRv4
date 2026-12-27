@@ -88,7 +88,7 @@ pub(crate) struct ChannelModel {
     pub frequency_hz: Timeline,
     pub phase: Timeline,
     pub phase_behavior: String,
-    /// The applied transmit path delay in samples (MR-44, RM-23).
+    /// The applied transmit path delay in samples (MR-44).
     pub path_delay_samples: i64,
     /// The channel's frequency shift in hertz (CH-13, MR-44).
     pub frequency_shift_hz: f64,
@@ -282,7 +282,7 @@ pub(crate) struct RxChannelModel {
     pub frequency_hz: Timeline,
     pub phase: Timeline,
     pub phase_behavior: String,
-    /// The applied receive path delay in samples (MR-44, RM-23).
+    /// The applied receive path delay in samples (MR-44).
     pub path_delay_samples: i64,
     /// The channel's frequency shift in hertz (CH-13, MR-44).
     pub frequency_shift_hz: f64,
@@ -772,7 +772,7 @@ mod tests {
                 delay_ns: 0,
                 phase_deg: 0.0,
             }],
-            noise_dbfs: BTreeMap::new(),
+            noise_dbfs_at_0db_gain: BTreeMap::new(),
         };
         let medium = ezsdr_sim::channel::Medium::new();
         let plan = TxShared::new(plan_of(vec![((0, None, 0, 1_982), segment(0, one, 1_982, 16, false, &[0], None))], &[0]));

@@ -655,12 +655,16 @@ pub struct RxTails {
     pub overflow: Option<(i64, u64, RxOverflowCause)>,
 }
 
-/// RM-40: the tails of a segment ending as `end`: `Delivered` has the unrecorded tail as `overrun` when non-empty, `RunEnd` has the unread interval and
+/// RM-40: the tails of a segment ending as `end`: with nothing common (`B <= A`) one `overrun` of `[0, c)` unless it is aborted; else `Delivered` has the unrecorded tail as `overrun` when non-empty, `RunEnd` has the unread interval and
 /// the unrecorded tail, and `Abort` has neither. With `retries_exhausted` (a Provider that retries its readout) `Delivered` leaves one tail `[P, c)`
 /// whose cause is `overrun` when `B < c` and `sequence` otherwise (RM-17).
 pub fn rx_tails(intervals: RxIntervals, c: i64, end: SegmentEnd, retries_exhausted: bool) -> RxTails {
     if end == SegmentEnd::Abort {
         return RxTails { unread: None, overflow: None };
+    }
+    // Nothing common to the ports: no block carries the head `[0, A)`, so the whole segment up to its cut is lost.
+    if intervals.b <= intervals.a {
+        return RxTails { unread: None, overflow: (c > 0).then_some((0, c as u64, RxOverflowCause::Overrun)) };
     }
     let common = intervals.a.max(intervals.b);
     let unread_len = (common - intervals.p).max(0) as u64;

@@ -52,7 +52,7 @@ class Examples(unittest.TestCase):
 
     def test_timed_loopback_finds_the_chirp_at_the_same_sample_every_time(self) -> None:
         r = example("timed_loopback")
-        # The channel's 25 samples (25 us at 1 MS/s) and the Mock X3x0's 45-sample transmit path delay (RM-23).
+        # The channel's 25 samples (25 us at 1 MS/s) and the Mock X3x0's 45-sample transmit path delay (MR-44).
         self.assertEqual(r["peaks"], [70] * len(r["peaks"]))
         self.assertEqual(r["expected"], 70)
 

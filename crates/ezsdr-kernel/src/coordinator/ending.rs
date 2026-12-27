@@ -94,6 +94,7 @@ impl RunHandle {
             transitions: self.shared.lock_machine().transitions().to_vec(),
             deterministic: self.shared.routing().is_some_and(|routing| routing.plan.class == crate::module_api::ExecutionClass::Simulation),
             children: self.children.clone(),
+            build: self.shared.ctx.build.clone(),
         };
         let plan = self.shared.routing().map(|routing| routing.plan.clone());
         let prepare = PrepareSection { reports: self.reports.clone().unwrap_or_default() };
@@ -491,12 +492,13 @@ fn record_marks(shared: &Shared, artifacts: &mut BTreeMap<Ident, Vec<ArtifactRef
             let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary).ok()?;
             Some((start.ticks_in(shared.primary).ok()?, end.ticks_in(shared.primary).ok()?))
         });
+        let closing = artifact.partial.then(|| artifact.continuity.last()).flatten().map(|map| map.end);
         for (kind, time, at) in &marks {
-            if applies(span, *at) {
+            if applies(span, closing, *time, *at) {
                 crate::manifest::mark_open_artifacts(std::slice::from_mut(artifact), kind.clone(), *time);
             }
         }
-        spans.push(span);
+        spans.push((span, closing));
     }
     omitted.mark(convert, spans.into_iter().zip(artifacts.values_mut().flatten().map(|artifact| &mut artifact.marks)));
 }

@@ -203,7 +203,7 @@ fn v58_05_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     // sample not delivered, sample 1 000 (the block [0, 1 000) was cut at the overrun's instant,
     // MR-20), with `lost` the distance to the loss's cut — 5 000 = 6 000 − 1 000, 6 ms at
     // 1 MS/s — and the capture holds that prefix and no more: the tail is stamped at its
-    // exclusive end, so it carries no mark (RS-30).
+    // exclusive end, the first sample the cut capture wanted and lost, so it marks it (KC-42).
     let spec = experiments::receive(1, 1.0e6, 1.0e9, Some(100_000));
     let faults = json!({ "sim.faults": [
         { "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" },
@@ -239,7 +239,25 @@ fn v58_05_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     let capture = artifact(&manifest, "rec", 0);
     assert!(capture.partial, "the loss ends the Run while the capture is open");
     assert_eq!(capture.size_bytes, 8_000, "the capture holds the delivered prefix [0, 1 000)");
-    assert!(capture.marks.is_empty(), "the tail is stamped at the capture's exclusive end (RS-30): {:?}", capture.marks);
+    assert_eq!(
+        capture.marks.iter().map(|mark| (mark.kind.as_str(), mark.time)).collect::<Vec<_>>(),
+        [(ezsdr_radio::kinds::RX_OVERFLOW, event.time)],
+        "the tail at the cut capture's end marks it (KC-42)"
+    );
+}
+
+#[test]
+fn v58_05_a_capture_that_filled_where_an_overrun_began_is_not_marked() {
+    // KC-42: the capture is complete at sample 1 000, where the loss begins: the loss is the next capture's, not its own.
+    let spec = experiments::receive(1, 1.0e6, 1.0e9, Some(1_000));
+    let faults = json!({ "sim.faults": [{ "at_ns": 1_000_000, "fault": "rx_overflow", "target": "radio" }] });
+    let manifest = complete(&spec, "x3xx", json!({ "id": "mock" }), faults, "v58-05-full", 20_000_000);
+    let overflows: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
+    let [event] = overflows[..] else { panic!("one tail: {:?}", manifest.events.delivered) };
+    let capture = artifact(&manifest, "rec", 0);
+    assert_eq!((capture.partial, capture.size_bytes), (false, 8_000));
+    assert_eq!(capture.continuity[0].end, event.time, "premise: the loss begins at the capture's exclusive end");
+    assert!(capture.marks.is_empty(), "{:?}", capture.marks);
 }
 
 #[test]
@@ -950,7 +968,7 @@ fn link_run(temp: &rig::TempDir, tx: &str, rx: &str, profile: &str, rx_jitter: b
 fn coupling(tx: &str, rx: &str, gain_db: f64, delay_ns: u64, noise_dbfs: Option<f64>, seed: u64) -> serde_json::Value {
     let mut channel = json!({ "couplings": [{ "tx": tx, "tx_channel": 0, "rx": rx, "rx_channel": 0, "gain_db": gain_db, "delay_ns": delay_ns }] });
     if let Some(noise) = noise_dbfs {
-        channel["noise_dbfs"] = json!({ rx: noise });
+        channel["noise_dbfs_at_0db_gain"] = json!({ rx: noise });
     }
     json!({ "sim.seed": seed, "sim.channel": channel })
 }

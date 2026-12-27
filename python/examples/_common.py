@@ -16,6 +16,8 @@ import os
 import ezsdr
 
 ENV_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "env")
+# The simulated radio's own transmit path delay in samples: a value of the simulation, not a property of a radio (spec 09 MR-44).
+SIM_PATH_DELAY = 45
 
 
 def on_hardware():

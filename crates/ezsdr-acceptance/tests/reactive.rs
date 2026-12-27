@@ -54,7 +54,7 @@ fn couplings(a: &str, b: &str, noise_dbfs: Option<f64>, seed: u64) -> serde_json
         { "tx": b, "tx_channel": 0, "rx": a, "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 }
     ] });
     if let Some(noise) = noise_dbfs {
-        channel["noise_dbfs"] = json!({ a: noise, b: noise });
+        channel["noise_dbfs_at_0db_gain"] = json!({ a: noise, b: noise });
     }
     json!({ "sim.seed": seed, "sim.channel": channel })
 }

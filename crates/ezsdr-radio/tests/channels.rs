@@ -140,7 +140,6 @@ fn rm_27_the_layout_builder_keys_are_declared() {
         ("frequency_step_hz", ValueKind::Num, false, CoercionPolicy::Reject, None),
         ("gain_step_db", ValueKind::Num, false, CoercionPolicy::Reject, None),
         ("phase_behavior_on_retune", ValueKind::Str, false, CoercionPolicy::Reject, None),
-        ("path_delay_samples", ValueKind::Int, false, CoercionPolicy::Reject, None),
     ];
     let declarations = ezsdr_radio::vocabulary().keys;
     let find = |name: &str| declarations.iter().find(|declaration| declaration.key.as_str() == name).unwrap_or_else(|| panic!("{name} is declared"));
@@ -515,13 +514,10 @@ fn rm_29_the_layout_description_builds_the_stream_tree() {
     assert_eq!(capability("radio.rx.c2.antenna"), &names(&["A", "B", "AB", "BA"]));
     // The LFTX row: 0…32 MHz.
     assert_eq!(capability("radio.tx.c1.frequency_hz"), &range(num(0.0), num(32_000_000.0)));
-    // Per-channel membership, step, phase and path delay.
+    // Per-channel membership, step and phase.
     assert_eq!(capability("radio.rx.c0.stream"), &range(Scalar::Int(-1), Scalar::Int(2)));
     assert_eq!(capability("radio.tx.c1.stream"), &range(Scalar::Int(-1), Scalar::Int(1)));
-    assert_eq!(capability("radio.rx.c0.phase_behavior_on_retune"), &one(Scalar::from("random_unless_timed_tune")));
-    assert_eq!(capability("radio.tx.c0.path_delay_samples"), &one(Scalar::Int(45)));
-    assert_eq!(capability("radio.rx.c0.path_delay_samples"), &one(Scalar::Int(0)));
-    assert_eq!(capability("radio.tx.c1.path_delay_samples"), &one(Scalar::Int(45)));
+    assert_eq!(capability("radio.rx.c0.phase_behavior_on_retune"), &one(Scalar::from("random")));
     assert_eq!(capability("radio.rx.c0.frequency_step_hz"), &one(num(1.0)));
     assert_eq!(capability("radio.rx.c0.gain_step_db"), &one(num(0.5)));
     assert_eq!(capability("radio.rx.c1.gain_step_db"), &one(num(0.0)));
@@ -568,7 +564,6 @@ fn rm_29_the_ideal_layout_builds_its_tree_and_defaults() {
     assert_eq!(capability("radio.rx.c0.frequency_hz"), &CapabilityValue::Range { min: num(0.0), max: num(1_000_000_000_000.0) });
     assert_eq!(capability("radio.rx.s0.sample_rate_hz"), &CapabilityValue::Range { min: Scalar::Int(1), max: Scalar::Int(1_000_000_000) });
     assert_eq!(capability("radio.rx.c0.phase_behavior_on_retune"), &CapabilityValue::One { value: Scalar::from("deterministic") });
-    assert_eq!(capability("radio.rx.c0.path_delay_samples"), &CapabilityValue::One { value: Scalar::Int(0) });
     assert_eq!(capability("radio.rx.c0.frequency_step_hz"), &CapabilityValue::One { value: num(0.0) });
     assert_eq!(capability("radio.rx.c0.gain_step_db"), &CapabilityValue::One { value: num(0.0) });
     // Its timing and throughput are the `ideal` profile's values (RM-29).
@@ -773,10 +768,12 @@ fn rm_30_coerce_cases() {
     assert!(rejection(&report, "radio.rx.c1.antenna").reason.starts_with("RM-8: "));
 
     // A capability-only key is matched against the channel's own capability.
+    let report = coerce(&[("radio.tx.c0.gain_step_db", eq_num(0.5))]);
+    assert_eq!(value_of(&report, "radio.tx.c0.gain_step_db"), Value::from(num(0.5)));
+    let report = coerce(&[("radio.tx.c0.gain_step_db", eq_num(1.0))]);
+    assert!(rejection(&report, "radio.tx.c0.gain_step_db").reason.starts_with("RM-8: "));
     let report = coerce(&[("radio.tx.c0.path_delay_samples", eq_int(45))]);
-    assert_eq!(value_of(&report, "radio.tx.c0.path_delay_samples"), Value::from(45_i64));
-    let report = coerce(&[("radio.tx.c0.path_delay_samples", eq_int(46))]);
-    assert!(rejection(&report, "radio.tx.c0.path_delay_samples").reason.starts_with("RM-8: "));
+    assert_eq!(rejection(&report, "radio.tx.c0.path_delay_samples").reason, "RM-4: not a radio key");
 
     // One instance takes the layout builder's keys only: RM-4's configuration keys,
     // both directions, are not radio keys here.
@@ -788,7 +785,7 @@ fn rm_30_coerce_cases() {
         }
     }
     // Its other keys are no radio keys either, and neither is an unknown one.
-    for name in ["radio.rx.step_hz", "radio.rx.coherent", "radio.rx.path_delay_samples", "radio.rx.phase_behavior_on_retune"] {
+    for name in ["radio.rx.step_hz", "radio.rx.coherent", "radio.rx.gain_step_db", "radio.rx.phase_behavior_on_retune"] {
         let report = coerce(&[(name, Constraint::Present {})]);
         assert_eq!(rejection(&report, name).reason, "RM-4: not a radio key", "{name}");
     }
@@ -1517,7 +1514,7 @@ fn rm_30_the_configuration_keys_are_the_four_channel_settings_and_the_stream_rat
     for name in ["radio.rx.c0.frequency_hz", "radio.tx.c1.gain_db", "radio.rx.c0.antenna", "radio.tx.c0.stream", "radio.rx.s0.sample_rate_hz"] {
         assert!(channels::is_configuration(&key(name)), "{name}");
     }
-    for name in ["radio.rx.c0.frequency_step_hz", "radio.tx.c0.gain_step_db", "radio.rx.c0.phase_behavior_on_retune", "radio.tx.c0.path_delay_samples", "radio.full_duplex"] {
+    for name in ["radio.rx.c0.frequency_step_hz", "radio.tx.c0.gain_step_db", "radio.rx.c0.phase_behavior_on_retune", "radio.tx.c0.phase_behavior_on_retune", "radio.full_duplex"] {
         assert!(!channels::is_configuration(&key(name)), "{name}");
     }
 }
@@ -1592,8 +1589,7 @@ fn rm_30_an_instance_wide_refusal_stands_beside_another_key_s() {
 fn rm_29_a_channel_s_step_and_phase_keys_are_matched_against_their_own_values() {
     let description = owner_description();
     let id = ResourceId::parse("dev").unwrap();
-    for (name, constraint) in [("radio.rx.c0.frequency_step_hz", eq_num(1.0)), ("radio.rx.c0.gain_step_db", eq_num(0.5)), ("radio.rx.c0.phase_behavior_on_retune", eq_str("random_unless_timed_tune"))]
-    {
+    for (name, constraint) in [("radio.rx.c0.frequency_step_hz", eq_num(1.0)), ("radio.rx.c0.gain_step_db", eq_num(0.5)), ("radio.rx.c0.phase_behavior_on_retune", eq_str("random"))] {
         let report = description.coerce(&id, &request(&[(name, constraint)])).unwrap();
         assert!(report.rejected.is_empty(), "{name}: {:?}", report.rejected);
     }

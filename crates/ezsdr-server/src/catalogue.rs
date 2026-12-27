@@ -154,7 +154,7 @@ pub fn descriptions(profile: &BindingProfile) -> Result<BTreeMap<String, ezsdr_r
 /// gives an opener only) when the binding lists more than one device (EA-7). The refusal is a
 /// message naming the binding. `stages` are the stage implementations `sim.radios` may name
 /// besides the built-ins: one table of built-ins plus `stages` goes to the `sim.radios` check
-/// and to every MockRadio; a table `ezsdr_sim::stage::table` refuses (a control character in an id or hash, a hash of `-`,
+/// and to every MockRadio; a table `ezsdr_sim::stage::table` refuses (a control character in an id or version, a version of `-`,
 /// or a repeated id, a built-in's included) is refused as `EA-7: <its refusal>` (CH-13, MR-44). Every capture Sink of the Run gets a clone of `store`, the Session's capture memory (HD-8, HD-17); a Run built with none refuses
 /// in-memory requests (HD-14a).
 pub fn assemble(
@@ -220,8 +220,9 @@ pub fn assemble(
                 authority = Some(Box::new(engine));
             }
             UHD => {
-                // UR-5: the document's own checks (selector keys, device list, layout) come before any device opens.
+                // UR-5, UR-12: the document's own checks (selector keys, device list, layout, any `sim.*` section) come before any device opens.
                 let (devices, _) = uhd_document(name, binding)?;
+                ezsdr_radio_uhd::check_simulation(&profile.environment).map_err(|e| built(&e))?;
                 // UR-7's reopen (design-notes §18): an Authority refused because the X300's
                 // reference PLL did not lock is built again once on a new open of every device,
                 // unless the binding's `reopen_on_unlock` is false; a second refusal stands.

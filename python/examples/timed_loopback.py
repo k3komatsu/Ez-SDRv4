@@ -9,7 +9,7 @@ which the delay must stay below).
     python3 python/examples/timed_loopback.py                    # in simulation: the channel delays the chirp by 25 samples
     EZSDR_SERVER=<built with --features uhd> EZSDR_PROFILE=<a USRP profile> python3 python/examples/timed_loopback.py
 
-What you should see: ten equal peak indices. In simulation the index is the channel's 25 samples plus the radio's own 45-sample
+What you should see: ten equal peak indices. In simulation the index is the channel's 25 samples plus the simulated radio's own 45-sample
 path delay; on a USRP it is the loopback's latency in samples, the same every repetition. Needs numpy;
 matplotlib, when installed, adds ``timed_loopback.png``.
 """
@@ -17,7 +17,7 @@ matplotlib, when installed, adds ``timed_loopback.png``.
 import numpy as np
 
 import ezsdr
-from _common import profile, pyplot, rx_gain_db, save, tx_gain_db
+from _common import SIM_PATH_DELAY, profile, pyplot, rx_gain_db, save, tx_gain_db
 
 L = 1024  # the waveform's period, longer than any delay we look for
 
@@ -44,8 +44,8 @@ def main(quick=False, runs_dir=None, figures=True):
     expected = None
     if expect:
         channel = round(expect["delay_ns"] * 1e-9 * rate)
-        expected = channel + expect["radio_path_delay_samples"]
-        print(f"expected {expected} = {channel} (channel delay) + {expect['radio_path_delay_samples']} (the radio's own path delay): spread {max(peaks) - min(peaks)} samples")
+        expected = channel + SIM_PATH_DELAY
+        print(f"expected {expected} = {channel} (channel delay) + {SIM_PATH_DELAY} (the simulated radio's own path delay): spread {max(peaks) - min(peaks)} samples")
     else:
         print(f"spread {max(peaks) - min(peaks)} samples (the latency itself is the loopback's)")
     if figures and (plt := pyplot()):

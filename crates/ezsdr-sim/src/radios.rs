@@ -68,6 +68,8 @@ impl JsonSchema for RateKey {
 }
 
 /// The `sim.radios` document: per-radio stages and measured delays (CH-13).
+///
+/// Provisional in v4.0: until the tool that measures these values has landed, a `sim` minor may change this shape or its numbers; an old shape is then refused with the new one named, never read differently.
 #[derive(Clone, PartialEq, Debug, Default, JsonSchema)]
 #[serde(transparent)]
 pub struct RadiosSpec {
@@ -115,10 +117,10 @@ impl JsonSchema for FrontEndSpec {
             "additionalProperties": true,
             "description": "A server-registered RF front end and its parameters (CH-13, CH-14).",
             "properties": {
-                "hash": {"type": "string"},
-                "model": {"not": {"const": "gain_table"}, "type": "string"}
+                "model": {"not": {"const": "gain_table"}, "type": "string"},
+                "version": {"type": "string"}
             },
-            "required": ["model", "hash"],
+            "required": ["model", "version"],
             "type": "object"
         });
         Schema::try_from(schema).expect("a front end schema is a JSON object")
@@ -304,10 +306,10 @@ impl JsonSchema for StageSpec {
                     "additionalProperties": true,
                     "description": "A server-registered stage and its parameters (CH-13).",
                     "properties": {
-                        "hash": {"type": "string"},
-                        "model": {"not": {"const": "gain_table"}, "type": "string"}
+                        "model": {"not": {"const": "gain_table"}, "type": "string"},
+                        "version": {"type": "string"}
                     },
-                    "required": ["model", "hash"],
+                    "required": ["model", "version"],
                     "type": "object"
                 }
             ]
@@ -381,6 +383,13 @@ fn parse_radio(name: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Rad
             "frontend" => radio.frontend = Some(parse_frontend(&format!("{path}.frontend"), field, table)?),
             _ => return Err(unknown_field(&path, key, RADIO_FIELDS)),
         }
+    }
+    let loop_tx = radio.tx.iter().find(|(_, channel)| channel.loop_delay_samples.is_some());
+    let delayed_rx = radio.rx.iter().find(|(_, channel)| channel.rx_delay_samples.is_some());
+    if let (Some((tx, _)), Some((rx, _))) = (loop_tx, delayed_rx) {
+        return Err(format!(
+            "CH-13: {path}: loop_delay_samples (tx.{tx}) already holds the receive delay, so rx_delay_samples (rx.{rx}) would add it twice; keep loop_delay_samples alone, or tx_delay_samples with rx_delay_samples"
+        ));
     }
     Ok(radio)
 }
@@ -524,7 +533,7 @@ fn parse_frontend(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<
     Ok(FrontEndSpec { model: model.to_owned(), value: value.clone() })
 }
 
-/// The registered implementation a `model` names, checked in the order id, kind, hash: an id the table lacks, a kind that is not the one this place takes, a missing or different hash (CH-13).
+/// The registered implementation a `model` names, checked in the order id, kind, version: an id the table lacks, a kind that is not the one this place takes, a missing or different version (CH-13).
 fn implementation_of<'t>(path: &str, object: &serde_json::Map<String, JsonValue>, model: &str, table: &'t [StageImpl], kind: Kind) -> Result<&'t StageImpl, String> {
     let Some(implementation) = table.iter().find(|implementation| implementation.id == model) else {
         return Err(format!("CH-13: {path}: model {model} is not in this server (see the server's --list-stages)"));
@@ -537,14 +546,17 @@ fn implementation_of<'t>(path: &str, object: &serde_json::Map<String, JsonValue>
         (Kind::FrontEnd, Kind::Stage) => return Err(format!("CH-13: {path}: model {model} is a stage, not a front end; put it in a channel's stages")),
         _ => {}
     }
-    let Some(hash_value) = object.get("hash") else {
-        return Err(format!("CH-13: {path}: hash is required for model {model} (this server's is \"{}\")", implementation.hash));
+    let Some(version_value) = object.get("version") else {
+        if object.contains_key("hash") {
+            return Err(format!("CH-13: {path}: `hash` is now `version` (this server's is \"{}\")", implementation.version));
+        }
+        return Err(format!("CH-13: {path}: version is required for model {model} (this server's is \"{}\")", implementation.version));
     };
-    let Some(hash) = hash_value.as_str() else {
-        return Err(format!("CH-13: {path}: hash must be a string"));
+    let Some(version) = version_value.as_str() else {
+        return Err(format!("CH-13: {path}: version must be a string"));
     };
-    if hash != implementation.hash {
-        return Err(format!("CH-13: {path}: model {model} has hash \"{}\" in this server, not \"{hash}\" (see the server's --list-stages)", implementation.hash));
+    if version != implementation.version {
+        return Err(format!("CH-13: {path}: model {model} has version \"{}\" in this server, not \"{version}\" (see the server's --list-stages)", implementation.version));
     }
     Ok(implementation)
 }
@@ -699,7 +711,7 @@ impl AdmissionCheck for RadiosCheck {
                 .radios
                 .keys()
                 .filter(|name| !effective.contains_key(*name))
-                .map(|name| Violation { check: radios_namespace().clone(), key: None, requested: None, reason: format!("CH-13: {name} names no fragment of this Run") })
+                .map(|name| Violation { check: radios_namespace().clone(), key: None, requested: None, reason: format!("CH-13: {}", crate::no_resource(name, effective)) })
                 .collect(),
         }
     }

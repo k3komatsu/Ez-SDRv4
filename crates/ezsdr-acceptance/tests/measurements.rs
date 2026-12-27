@@ -15,9 +15,11 @@ fn description(record: &Record) -> Description {
 /// and without `w` subtracted), so their `radio.timing.overflow_restart_gap_ns` row is a historical observation, not a lower bound for G (RM-17). A new record's commit is not listed.
 const OLD_RESTART_ESTIMATE_COMMITS: &[&str] = &["2a1e3d783606a1755a1f79dbcf7ace4e72ea5063"];
 
-/// The record as the current G comparison reads it: the overflow row of an old-estimate record is `Unmeasured` (the archived file keeps its number).
+/// The record as the current comparison reads it: the overflow row of an old-estimate record is `Unmeasured`, and its `path_delay_samples` rows, of a capability
+/// since withdrawn (RM-23), are dropped (the archived file keeps both).
 fn without_old_restart_estimate(mut record: Record) -> Record {
     if OLD_RESTART_ESTIMATE_COMMITS.contains(&record.commit.as_str()) {
+        record.values.retain(|value| !matches!(value, measurement::ValueRecord::Unmeasured { key, .. } if key.as_str().ends_with(".path_delay_samples")));
         for value in &mut record.values {
             if let measurement::ValueRecord::Measured { key, .. } = value
                 && key.as_str() == ezsdr_radio::keys::OVERFLOW_RESTART_GAP_NS

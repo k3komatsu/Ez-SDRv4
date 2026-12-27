@@ -107,7 +107,7 @@ A calibration procedure — transmit a known signal, receive, estimate — is an
 
 ## Delay calibration is not optional, even for SISO
 
-Every radio has a fixed TX→RX delay through its digital and analog chain. Any timing claim — a packet arrival time, a radar range, an IBFD reference alignment — needs it. srsRAN carries it as a per-device `time_alignment_calibration` in samples; OpenAirInterface as `tx_sample_advance`. Ez-SDR declares the default per logical channel as `radio.d.c<n>.path_delay_samples` (RM-23, RM-29) and allows a per-Run override by a CalibrationArtifact of kind `delay`.
+Every radio has a fixed TX→RX delay through its digital and analog chain. Any timing claim — a packet arrival time, a radar range, an IBFD reference alignment — needs it. srsRAN carries it as a per-device `time_alignment_calibration` in samples; OpenAirInterface as `tx_sample_advance`. v4.0 declares no such value: the user calibrates the loop, as KL-16 says. A declared delay with its rate and provenance, which a CalibrationArtifact of kind `delay` may override per Run, comes later (design 07 §8).
 
 ## Retune phase behaviour is a declared capability
 
@@ -117,7 +117,7 @@ Daughterboards such as UBX/CBX/SBX have a random inter-frontend phase after ever
 phase_behavior_on_retune:  deterministic | random_unless_timed_tune | random
 ```
 
-declared per logical channel as `radio.d.c<n>.phase_behavior_on_retune` (RM-9, RM-29). MockRadio emulates it from Phase 3 (MR-34). A CBX's channels are aligned but not coherent; its layout declares `random` phase behavior and no direction-wide coherence capability (RM-9, design 33 D13).
+declared per logical channel as `radio.d.c<n>.phase_behavior_on_retune` (RM-9, RM-29). Every X3x0 board declares `random` today, because no timed tune is applied, KL-32. MockRadio emulates it from Phase 3 (MR-34). A CBX's channels are aligned but not coherent; its layout declares `random` phase behavior and no direction-wide coherence capability (RM-9, design 33 D13).
 
 ---
 

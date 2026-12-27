@@ -380,7 +380,7 @@ fn make_scale(_: &serde_json::Value, _: ezsdr_sim::stage::StageContext) -> Resul
 }
 
 fn stage_impl(id: &str) -> ezsdr_sim::stage::StageImpl {
-    ezsdr_sim::stage::StageImpl { id: id.to_owned(), hash: format!("{id} 1"), make: ezsdr_sim::stage::Make::Stage(make_scale) }
+    ezsdr_sim::stage::StageImpl::new(id, format!("{id} 1"), ezsdr_sim::stage::Make::Stage(make_scale))
 }
 
 /// An `ideal` Mock loopback whose recorder reads the cf32 view `rx0`; with `stage`, channel 0's transmit chain is `test.scale`.
@@ -392,7 +392,7 @@ fn ideal_loopback_profile(dir: &Path, stage: bool) -> serde_json::Value {
     profile["bindings"]["rec"]["feed"]["port"]["port"] = json!("rx0");
     profile["placements"]["links"][0]["from"]["port"] = json!("rx0");
     if stage {
-        profile["environment"]["sim.radios"] = json!({ "radio": { "tx": { "0": { "stages": [{ "model": "test.scale", "hash": "test.scale 1" }] } } } });
+        profile["environment"]["sim.radios"] = json!({ "radio": { "tx": { "0": { "stages": [{ "model": "test.scale", "version": "test.scale 1" }] } } } });
     }
     profile
 }
@@ -453,12 +453,12 @@ fn ea_07_two_stage_implementations_with_one_id_are_refused() {
     let builtin = assemble(vec![stage_impl("gain_table")]).err().expect("a built-in id repeated");
     assert_eq!(builtin, "EA-7: two stage implementations are registered as gain_table");
     let mut tabbed = stage_impl("test.tab");
-    tabbed.hash = "a\tb".to_owned();
-    let refused = assemble(vec![tabbed]).err().expect("a control character in a hash");
-    assert_eq!(refused, "EA-7: stage test.tab: an id or hash must not contain a control character, and a hash must not be \"-\"");
+    tabbed.version = "a\tb".to_owned();
+    let refused = assemble(vec![tabbed]).err().expect("a control character in a version");
+    assert_eq!(refused, "EA-7: stage test.tab: an id or version must not contain a control character, and a version must not be \"-\"");
     let mut dash = stage_impl("test.dash");
-    dash.hash = "-".to_owned();
-    assert!(assemble(vec![dash]).is_err(), "the hash - is the listing's mark of a built-in");
+    dash.version = "-".to_owned();
+    assert!(assemble(vec![dash]).is_err(), "the version - is the listing's mark of a built-in");
     assert!(assemble(vec![stage_impl("test.scale"), stage_impl("test.other")]).is_ok(), "two distinct ids are accepted");
 }
 
@@ -1635,6 +1635,34 @@ fn ea_binary_speaks_the_protocol() {
 }
 
 #[test]
+fn rs_38_the_shipped_server_s_manifest_names_the_build() {
+    // RS-38: the program, its version and, in this repository's checkout, the commit and whether the sources differ from it; nothing of them outside one.
+    let temp = TempDir::new("build");
+    let mut child =
+        std::process::Command::new(env!("CARGO_BIN_EXE_ezsdr-server")).arg("--runs-dir").arg(&temp.0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let requests = format!("{HELLO}{{\"request\":{{\"op\":\"connect\"}}}}\n{{\"request\":{{\"op\":\"finish\"}}}}\n");
+    // The input stays open until the replies are read: its end would end the Session first (EA-15).
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(requests.as_bytes()).unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(|line| serde_json::from_str::<ReplyFrame>(&line.unwrap()).unwrap().reply);
+    let Some(Reply::Result(Response::Finished { manifest, .. })) = lines.nth(2) else { panic!("no Manifest") };
+    assert!(child.wait().unwrap().success());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git").arg("--no-optional-locks").arg("-C").arg(&root).args(args).output().ok()?;
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
+    };
+    let revision = root.join(".git").exists().then(|| git(&["rev-parse", "HEAD"])).flatten();
+    let modified = revision.as_ref().map(|_| !git(&["status", "--porcelain", "--", "crates", "Cargo.toml", "Cargo.lock"]).unwrap().is_empty());
+    let build = manifest.run.build.expect("a server records its build");
+    assert_eq!((build.program.as_str(), build.version.as_str()), ("ezsdr-server", env!("CARGO_PKG_VERSION")));
+    assert_eq!((build.revision, build.modified), (revision, modified));
+    // A server embedded without `run_process` gives none.
+    let (mut embedded, _) = connected(&temp.0);
+    assert_eq!(finish(&mut embedded).0.run.build, None);
+}
+
+#[test]
 fn ea_05_a_request_that_does_not_decode_costs_only_itself() {
     // The header is framed before the request is decoded, so an unknown field, an unknown
     // request or a malformed Kernel document is a `protocol` error and the Session goes on
@@ -1836,6 +1864,21 @@ fn recording_server(dir: &Path) -> (Server, Arc<Mutex<Vec<String>>>) {
     let mut server = Server::new(Config { open_device: Some(open), ..config(dir) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     (server, seen)
+}
+
+#[test]
+fn ur_12_a_sim_section_refuses_a_usrp_connect_and_run_before_any_open() {
+    let temp = TempDir::new("ur12-sim-named");
+    let mut profile = uhd_profile(&temp.0);
+    profile["environment"]["sim.seed"] = json!(0);
+    let run = Request::Run { spec: receive_spec(10), profile: Some(ezsdr_server::without_feeds(&profile)), inputs: Vec::new(), duration_ns: Some(1_000_000) };
+    let connect = Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
+    for request in [connect, run] {
+        let (mut server, opened) = fake_server(&temp.0);
+        let text = format!("{:?}", handle(&mut server, request, Vec::new()).reply);
+        assert!(text.contains("EA-7: radio: ") && text.contains("UR-12: `sim.seed` has no effect on a real radio; remove it"), "{text}");
+        assert_eq!(opened.load(Ordering::SeqCst), 0, "no device was opened");
+    }
 }
 
 fn status(server: &mut Server) -> (TimePoint, Rational, usize) {
@@ -4720,5 +4763,21 @@ fn ea_07_an_executor_binding_with_a_selector_or_a_profile_is_refused() {
         profile["bindings"]["exec"][member] = value;
         let refused = ezsdr_server::assemble(&profile, BTreeMap::new(), Vec::new(), None, None, None, Vec::new()).err().expect(member);
         assert_eq!(refused, "EA-7: exec: ezsdr.exec.native reads no `selector` and no `profile`; remove them");
+    }
+}
+
+#[test]
+fn se_05_ch_02_ch_13_a_run_refuses_an_output_s_name_at_validate() {
+    let temp = TempDir::new("sim-output");
+    let mut server = greeted(&temp.0);
+    let mut profile = ezsdr_server::without_feeds(&ezsdr_server::default_profile(&temp.0.join("cap").to_string_lossy()));
+    profile["placements"] = json!({ "links": [{ "link": { "id": "ezsdr.link.host" }, "from": { "component": "radio", "port": "rx0_sc16" }, "to": { "component": "rec", "port": "in" } }] });
+    profile["environment"]["sim.faults"] = json!([{ "at_ns": 1, "fault": "rx_overflow", "target": "rec" }]);
+    profile["environment"]["sim.channel"] = json!({ "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "rec", "rx_channel": 0, "gain_db": 0.0 }] });
+    profile["environment"]["sim.radios"] = json!({ "rec": {} });
+    let handled = handle(&mut server, Request::Run { spec: receive_spec(10), profile: Some(profile), inputs: Vec::new(), duration_ns: Some(1_000_000) }, Vec::new());
+    let text = format!("{:?}", handled.reply);
+    for refusal in ["SE-5: fault target rec", "CH-2: rec", "CH-13: rec"] {
+        assert!(text.contains(&format!("{refusal} names no resource of this Run; its resources are `radio`")), "{refusal}: {text}");
     }
 }

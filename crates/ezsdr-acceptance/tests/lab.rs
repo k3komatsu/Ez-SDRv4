@@ -34,11 +34,11 @@ fn begin(why: Why) -> Begin {
 }
 
 fn polynomial(coefficients: Value) -> Value {
-    json!({ "model": "lab.memory_polynomial", "hash": "lab.memory_polynomial 1", "coefficients": coefficients })
+    json!({ "model": "lab.memory_polynomial", "version": "lab.memory_polynomial 1", "coefficients": coefficients })
 }
 
 fn phase_noise(linewidth_hz: Value) -> Value {
-    json!({ "model": "lab.phase_noise", "hash": "lab.phase_noise 1", "linewidth_hz": linewidth_hz })
+    json!({ "model": "lab.phase_noise", "version": "lab.phase_noise 1", "linewidth_hz": linewidth_hz })
 }
 
 fn run(params: &Value, id: &str, input: &[Iq]) -> Vec<Iq> {
@@ -106,7 +106,7 @@ fn lab_memory_polynomial_declares_its_memory() {
 fn lab_memory_polynomial_refuses_bad_parameters() {
     let shape = "coefficients must be 1 ..= 16 rows of 1 ..= 1024 [re, im] pairs, all rows the same length";
     let refused = |params: Value| make("lab.memory_polynomial", &params).err().expect("the parameters are refused");
-    assert_eq!(refused(json!({ "model": "lab.memory_polynomial", "hash": "lab.memory_polynomial 1" })), "coefficients is required");
+    assert_eq!(refused(json!({ "model": "lab.memory_polynomial", "version": "lab.memory_polynomial 1" })), "coefficients is required");
     assert_eq!(refused(polynomial(json!([]))), shape);
     assert_eq!(refused(polynomial(json!([[]]))), shape);
     assert_eq!(refused(polynomial(json!([[[1, 0], [0, 0]], [[1, 0]]]))), shape, "rows of different lengths");
@@ -114,7 +114,7 @@ fn lab_memory_polynomial_refuses_bad_parameters() {
     assert_eq!(refused(polynomial(json!([Value::Array(vec![json!([1, 0]); 1025])]))), shape, "M = 1025");
     assert_eq!(refused(polynomial(json!([[[1]]]))), shape, "a pair of one number");
     assert_eq!(refused(polynomial(json!([[["1", 0]]]))), shape, "a string in a pair");
-    assert_eq!(refused(json!({ "model": "lab.memory_polynomial", "hash": "lab.memory_polynomial 1", "coefficients": [[[1, 0]]], "order": 3 })), "unknown field `order`");
+    assert_eq!(refused(json!({ "model": "lab.memory_polynomial", "version": "lab.memory_polynomial 1", "coefficients": [[[1, 0]]], "order": 3 })), "unknown field `order`");
     let row = Value::Array(vec![json!([1, 0]); 1024]);
     assert!(make("lab.memory_polynomial", &polynomial(Value::Array(vec![row; 16]))).is_ok(), "K = 16 and M = 1024 are the limits");
 }
@@ -157,8 +157,8 @@ fn lab_phase_noise_steps_by_its_linewidth() {
     assert_eq!(refused(json!(-1)), range);
     assert_eq!(refused(json!(1.0e9 + 1.0)), range);
     assert_eq!(refused(json!("100")), range);
-    assert_eq!(make("lab.phase_noise", &json!({ "model": "lab.phase_noise", "hash": "lab.phase_noise 1" })).err().unwrap(), "linewidth_hz is required");
-    assert_eq!(make("lab.phase_noise", &json!({ "model": "lab.phase_noise", "hash": "lab.phase_noise 1", "linewidth_hz": 1, "seed": 1 })).err().unwrap(), "unknown field `seed`");
+    assert_eq!(make("lab.phase_noise", &json!({ "model": "lab.phase_noise", "version": "lab.phase_noise 1" })).err().unwrap(), "linewidth_hz is required");
+    assert_eq!(make("lab.phase_noise", &json!({ "model": "lab.phase_noise", "version": "lab.phase_noise 1", "linewidth_hz": 1, "seed": 1 })).err().unwrap(), "unknown field `seed`");
 }
 
 // ---- lab.iq_mixer (C-4) ----
@@ -171,7 +171,7 @@ const F_LO: f64 = 1.0e9;
 const F_IQ: f64 = 3.0e6;
 
 fn mixer(params: Value) -> Value {
-    let mut object = json!({ "model": MIXER, "hash": "lab.iq_mixer 1" });
+    let mut object = json!({ "model": MIXER, "version": "lab.iq_mixer 1" });
     object.as_object_mut().unwrap().extend(params.as_object().expect("parameters are an object").clone());
     object
 }
@@ -239,7 +239,7 @@ fn coupling(rx: &str, gain_db: f64, phase_deg: f64) -> Coupling {
 /// A Medium with the radio `radio` (the mixer made from `params`, the transmitter `wave`) coupled by its IQ channel to its own receive channel 0 and, when `plain`, to the receiver `rx` of no front end.
 fn scene(params: &Value, wave: Wave, gain_db: f64, phase_deg: f64, plain: bool) -> Arc<Medium> {
     let front_end = make_mixer(params).expect("the parameters are accepted");
-    let spec = ChannelSpec { couplings: vec![coupling(if plain { "rx" } else { "radio" }, gain_db, phase_deg)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling(if plain { "rx" } else { "radio" }, gain_db, phase_deg)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     let run = RunId::from_string("lab-run".to_owned());
     let joined = Joined { model: MIXER.to_owned(), window: front_end.window(), front_end: Arc::from(front_end), tx_channels: 2 };
@@ -497,7 +497,7 @@ fn mixer_capture(name: &str, params: &Value, rx_hz: f64) -> Vec<(f32, f32)> {
 /// `D(Q(f32(value)))` for each component, from the samples the transmitter put on the wire (`D(Q(x))` too).
 #[test]
 fn lab_iq_mixer_image_on_the_mock() {
-    let params = json!({ "model": MIXER, "hash": "lab.iq_mixer 1", "lo_channel": 0, "iq_channel": 1, "gain_db": -2.0, "imbalance_db": 1.0, "imbalance_deg": 5.0 });
+    let params = json!({ "model": MIXER, "version": "lab.iq_mixer 1", "lo_channel": 0, "iq_channel": 1, "gain_db": -2.0, "imbalance_db": 1.0, "imbalance_deg": 5.0 });
     let (mu, nu) = mu_nu(1.0, 5.0);
     let x = (on_wire(0.25), on_wire(-0.5));
     let lo = (on_wire(0.6), on_wire(0.8));

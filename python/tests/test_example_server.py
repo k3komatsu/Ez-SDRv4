@@ -169,7 +169,7 @@ class ExampleServer(unittest.TestCase):
         self.assertIn("NX-3", reason["reason"])
 
 
-POLYNOMIAL = {"model": "lab.memory_polynomial", "hash": "lab.memory_polynomial 1", "coefficients": [[[1, 0]], [[0, 0]], [[-0.4, 0]]]}
+POLYNOMIAL = {"model": "lab.memory_polynomial", "version": "lab.memory_polynomial 1", "coefficients": [[[1, 0]], [[0, 0]], [[-0.4, 0]]]}
 
 
 class StageModels(unittest.TestCase):
@@ -215,18 +215,18 @@ class StageModels(unittest.TestCase):
         self.assertIn(f"CH-13: {name}: model lab.memory_polynomial is not in this server (see the server's --list-stages)", ended.termination["reason"])
         self.assertIn("EZSDR_SERVER", str(ended))
         self.assertIn(ezsdr.session.STAGE_HINT, str(ended))
-        # The example server compiles the model in, under another hash: the same note.
-        ended = self.ended(self.stage_profile({**POLYNOMIAL, "hash": "lab.memory_polynomial 0"}), self.server)
+        # The example server compiles the model in, under another version: the same note.
+        ended = self.ended(self.stage_profile({**POLYNOMIAL, "version": "lab.memory_polynomial 0"}), self.server)
         self.assertEqual(ended.termination["stage"], "validate")
         # (the server's reason carries the violation in Debug form: its quotes are escaped)
-        self.assertIn(f"CH-13: {name}: model lab.memory_polynomial has hash", ended.termination["reason"])
+        self.assertIn(f"CH-13: {name}: model lab.memory_polynomial has version", ended.termination["reason"])
         self.assertIn("lab.memory_polynomial 0", ended.termination["reason"])
         self.assertIn("(see the server's --list-stages)", ended.termination["reason"])
         self.assertIn(ezsdr.session.STAGE_HINT, str(ended))
-        # No hash: the stage is refused with its own sentence and no note (there is no `--list-stages` in it).
-        ended = self.ended(self.stage_profile({k: v for k, v in POLYNOMIAL.items() if k != "hash"}), self.server)
+        # No version: the stage is refused with its own sentence and no note (there is no `--list-stages` in it).
+        ended = self.ended(self.stage_profile({k: v for k, v in POLYNOMIAL.items() if k != "version"}), self.server)
         self.assertEqual(ended.termination["stage"], "validate")
-        self.assertIn(f"CH-13: {name}: hash is required for model lab.memory_polynomial", ended.termination["reason"])
+        self.assertIn(f"CH-13: {name}: version is required for model lab.memory_polynomial", ended.termination["reason"])
         self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
         # A parameter the stage refuses ends the Session at prepare, with the stage's own sentence and no note.
         ended = self.ended(self.stage_profile({**POLYNOMIAL, "coefficients": []}), self.server)
@@ -255,7 +255,7 @@ class StageModels(unittest.TestCase):
     def test_a_front_end_runs_on_the_example_server(self) -> None:
         # The mixer's local oscillator leaks into the receiver (-20 dBc of a constant of modulus 0.5 turned to unit size is 0.1, and half of that on the edge of the receiver's band, 0.05) although the IQ channel
         # sends nothing; without the front end nothing is heard.
-        mixer = {"model": "lab.iq_mixer", "hash": "lab.iq_mixer 1", "lo_channel": 0, "iq_channel": 1, "lo_leak_dbc": -20.0}
+        mixer = {"model": "lab.iq_mixer", "version": "lab.iq_mixer 1", "lo_channel": 0, "iq_channel": 1, "lo_leak_dbc": -20.0}
         self.assertAlmostEqual(self.leak(self.front_end_profile(mixer), self.server), 0.05, delta=1e-3)
         self.assertLess(self.leak(self.front_end_profile(None), self.server), 1e-3)
         # The shipped server has no front end: the same note as for a stage the server lacks (EA-10d).

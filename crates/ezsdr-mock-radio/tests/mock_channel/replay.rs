@@ -242,7 +242,7 @@ fn mr_17_s1_samples_are_the_waveform() {
         rig.radio.push(rig.book_with(0, wave, 17_100, true, LatePolicy::DropAndFlag));
         rig.step(T0);
         rig.step(T0 + 40_000_000);
-        // The loopback turns the phase (`random_unless_timed_tune`), so a sample is read by its magnitude: `|d(i + 1) (1 - i)| = (i + 1) * SCALE * sqrt 2`.
+        // The loopback turns the phase (`random`), so a sample is read by its magnitude: `|d(i + 1) (1 - i)| = (i + 1) * SCALE * sqrt 2`.
         let run: Vec<(i64, i64)> = rig
             .radio
             .received(0)
@@ -1478,7 +1478,7 @@ fn by_segment(radio: &Radio) -> Vec<Vec<(i64, f32, f32)>> {
 /// everything is delivered and the world.
 fn code_run(replay: bool, tag: &str) -> (World, Radio) {
     let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
-    environment["sim.radios"] = json!({ "radio": { "rx": { "0": { "stages": [super::radios::recorder(tag), { "model": "test.add", "hash": "test", "c": 0.25 }] } } } });
+    environment["sim.radios"] = json!({ "radio": { "rx": { "0": { "stages": [super::radios::recorder(tag), { "model": "test.add", "version": "test", "c": 0.25 }] } } } });
     let world = World::new(environment);
     let selector: Vec<(&str, Value)> = if replay { vec![("rx_replay", Value::Scalar(Scalar::Bool(true)))] } else { Vec::new() };
     let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0)))];
@@ -1549,7 +1549,7 @@ fn mr_46_a_stage_failure_while_recording_stops_the_readout_too() {
     for orderly in [true, false] {
         let tag = if orderly { "t34b-o" } else { "t34b-a" };
         let mut environment = json!({ "sim.seed": 3, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] } });
-        environment["sim.radios"] = json!({ "radio": { "rx": { "1": { "stages": [{ "model": "test.bad", "hash": "test", "log": tag, "at": 0, "what": "nan", "call": 1, "memory": 0 }] } } } });
+        environment["sim.radios"] = json!({ "radio": { "rx": { "1": { "stages": [{ "model": "test.bad", "version": "test", "log": tag, "at": 0, "what": "nan", "call": 1, "memory": 0 }] } } } });
         let world = World::new(environment);
         let selector = [("rx_replay", Value::Scalar(Scalar::Bool(true)))];
         let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))];
@@ -1700,7 +1700,7 @@ fn mr_35_a_stateful_stage_over_two_segments_is_the_hosts() {
         let lattice = |at: i64| at;
         let end_a = lattice(at_a) + 4_000 * p;
         let run = |replay: bool, tag: &str| {
-            let (world, mut radio) = chain_radio(replay, d, vec![super::radios::recorder(tag), json!({ "model": model, "hash": "test" })], json!({}));
+            let (world, mut radio) = chain_radio(replay, d, vec![super::radios::recorder(tag), json!({ "model": model, "version": "test" })], json!({}));
             let waveform = world.waveform(&ramp(4_000));
             // Three ms before A's cut, so it covers A's last samples and B hears silence.
             radio.push(burst(&radio, &world, waveform, (end_a - 3_000_000) / 1_000, false));

@@ -106,11 +106,23 @@ pub fn register_with_stages(registry: &mut ModuleRegistry, checks: &mut Admissio
     Ok(())
 }
 
+/// The largest `sim.seed`: every JSON reader holds an integer up to here exactly (SE-2).
+pub const MAX_SEED: u64 = 1 << 53;
+
 /// Reads `sim.seed`, defaulting an absent section to zero (SE-2).
 pub fn seed(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<u64, String> {
     match environment.get(seed_namespace()) {
         None => Ok(0),
-        Some(value) => value.as_u64().ok_or_else(|| format!("SE-2: sim.seed must be an integer in 0..=2^64-1, not {value}")),
+        Some(value) => value.as_u64().filter(|seed| *seed <= MAX_SEED).ok_or_else(|| {
+            let reason = if value.is_u64() {
+                "a larger JSON number is not read exactly by every JSON reader"
+            } else if value.is_i64() {
+                "it is negative"
+            } else {
+                "write it as a whole number, without a decimal point, exponent or quotes"
+            };
+            format!("SE-2: sim.seed must be an integer in 0..=2^53, not {value}: {reason}")
+        }),
     }
 }
 
@@ -119,6 +131,10 @@ pub fn faults(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<Ve
     let Some(value) = environment.get(faults_namespace()) else {
         return Ok(vec![]);
     };
+    // serde also reads a struct from a JSON array, which the checks that look for `target` would not see (as CH-1).
+    if value.as_array().is_some_and(|entries| !entries.iter().all(serde_json::Value::is_object)) {
+        return Err("SE-3: each sim.faults entry must be a JSON object".to_owned());
+    }
     let entries: Vec<FaultEntry> = serde_json::from_value(value.clone()).map_err(|error| format!("SE-3: {error}"))?;
     if let Some(entry) = entries.iter().find(|entry| entry.at_ns > (1_u64 << 62)) {
         return Err(format!("SE-3: at_ns {} exceeds 2^62", entry.at_ns));
@@ -128,6 +144,13 @@ pub fn faults(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<Ve
 
 fn one_section(section: &Namespace, value: &serde_json::Value) -> BTreeMap<Namespace, serde_json::Value> {
     BTreeMap::from([(section.clone(), value.clone())])
+}
+
+/// The refusal of a name in a simulation section that is none of the Run's radio resources (CH-2, CH-13, SE-5).
+pub(crate) fn no_resource(name: &Ident, resources: &BTreeMap<Ident, BTreeMap<Key, Value>>) -> String {
+    let known = resources.keys().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+    let known = if known.is_empty() { "it has none".to_owned() } else { format!("its resources are {known}") };
+    format!("{name} names no resource of this Run; {known}")
 }
 
 fn violation(check: &Namespace, reason: String) -> Violation {
@@ -166,7 +189,7 @@ impl AdmissionCheck for FaultsCheck {
             Ok(entries) => entries
                 .iter()
                 .filter(|entry| !effective.contains_key(&entry.target))
-                .map(|entry| violation(self.section(), format!("SE-5: fault target {} names no fragment of this Run", entry.target)))
+                .map(|entry| violation(self.section(), format!("SE-5: fault target {}", no_resource(&entry.target, effective))))
                 .collect(),
         }
     }
@@ -206,6 +229,11 @@ impl SimRng {
         mix(self.state)
     }
 
+    /// Passes over `n` values without computing them (SE-6).
+    pub fn skip(&mut self, n: u64) {
+        self.state = self.state.wrapping_add(n.wrapping_mul(SPLITMIX_GAMMA));
+    }
+
     /// Returns a value in `0..n`, or zero when `n` is zero (SE-6).
     pub fn below(&mut self, n: u64) -> u64 {
         if n == 0 { 0 } else { self.next_u64() % n }
@@ -217,5 +245,7 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     fn of<T: JsonSchema>() -> serde_json::Value {
         serde_json::to_value(ezsdr_kernel::schema::generator().into_root_schema_for::<T>()).expect("a generated schema is JSON")
     }
-    BTreeMap::from([("channel", of::<channel::ChannelSpec>()), ("fault_entry", of::<FaultEntry>()), ("seed", of::<u64>()), ("radios", of::<radios::RadiosSpec>())])
+    let mut seed = of::<u64>();
+    seed["maximum"] = MAX_SEED.into();
+    BTreeMap::from([("channel", of::<channel::ChannelSpec>()), ("fault_entry", of::<FaultEntry>()), ("seed", seed), ("radios", of::<radios::RadiosSpec>())])
 }

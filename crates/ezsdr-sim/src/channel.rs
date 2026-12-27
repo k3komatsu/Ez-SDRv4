@@ -33,10 +33,11 @@ pub struct ChannelSpec {
     /// be both ends, which is its self-interference (CH-1, CH-4).
     #[serde(default)]
     pub couplings: Vec<Coupling>,
-    /// Receiver noise power in dB relative to full scale, in `−400..=100`, per receiving
-    /// fragment, added to every receive channel of that fragment (CH-1, CH-5).
+    /// Receiver noise power in dB relative to full scale at 0 dB receive gain, in `−400..=100`, per receiving
+    /// fragment, added to every receive channel of that fragment; the receive gain scales it, and it does not
+    /// follow the sample rate (CH-1, CH-5).
     #[serde(default)]
-    pub noise_dbfs: BTreeMap<Ident, f64>,
+    pub noise_dbfs_at_0db_gain: BTreeMap<Ident, f64>,
 }
 
 /// One path of the coupling matrix (CH-1).
@@ -81,6 +82,9 @@ pub fn read(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<Opti
     if !objects {
         return Err("CH-1: sim.channel and each of its couplings must be JSON objects".to_owned());
     }
+    if value.get("noise_dbfs").is_some() {
+        return Err("CH-1: sim.channel.noise_dbfs is now noise_dbfs_at_0db_gain: the noise level at 0 dB receive gain, which the gain scales and the sample rate does not change".to_owned());
+    }
     let spec: ChannelSpec = serde_json::from_value(value.clone()).map_err(|error| format!("CH-1: {error}"))?;
     if let Some(coupling) = spec.couplings.iter().find(|c| !(-400.0..=400.0).contains(&c.gain_db)) {
         return Err(format!("CH-1: the gain of {} -> {} is outside -400..=400 dB", coupling.tx, coupling.rx));
@@ -91,7 +95,7 @@ pub fn read(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<Opti
     if let Some(coupling) = spec.couplings.iter().find(|c| c.delay_ns > MAX_DELAY_NS) {
         return Err(format!("CH-1: delay_ns {} exceeds 2^62", coupling.delay_ns));
     }
-    if let Some((rx, _)) = spec.noise_dbfs.iter().find(|(_, p)| !(-400.0..=100.0).contains(*p)) {
+    if let Some((rx, _)) = spec.noise_dbfs_at_0db_gain.iter().find(|(_, p)| !(-400.0..=100.0).contains(*p)) {
         return Err(format!("CH-1: the noise of {rx} is outside -400..=100 dBFS"));
     }
     Ok(Some(spec))
@@ -117,7 +121,7 @@ impl AdmissionCheck for ChannelCheck {
         match read(&environment) {
             Err(reason) => vec![violation(format!("CH-2: {reason}"))],
             Ok(None) => vec![],
-            Ok(Some(spec)) => named(&spec).into_iter().filter(|name| !effective.contains_key(name)).map(|name| violation(format!("CH-2: {name} names no fragment of this Run"))).collect(),
+            Ok(Some(spec)) => named(&spec).into_iter().filter(|name| !effective.contains_key(name)).map(|name| violation(format!("CH-2: {}", crate::no_resource(&name, effective)))).collect(),
         }
     }
 }
@@ -130,7 +134,7 @@ pub fn named(spec: &ChannelSpec) -> Vec<Ident> {
         names.insert(coupling.tx.clone());
         names.insert(coupling.rx.clone());
     }
-    names.extend(spec.noise_dbfs.keys().cloned());
+    names.extend(spec.noise_dbfs_at_0db_gain.keys().cloned());
     names.into_iter().collect()
 }
 
@@ -371,7 +375,8 @@ struct State {
     transmitters: BTreeMap<Ident, Arc<dyn Transmitter>>,
     /// The radios that joined with a front end (CH-14).
     front_ends: BTreeMap<Ident, Arc<Entry>>,
-    noise: BTreeMap<(Ident, u16), SimRng>,
+    /// Each noisy receive channel's stream at its initial state (CH-5).
+    noise: BTreeMap<Ident, BTreeMap<u16, SimRng>>,
     /// What each receiver has promised not to read below (CH-12); no entry is `Unknown`.
     floors: BTreeMap<Ident, Floor>,
     /// What each joined receiver declared about its receive channels (CH-6, CH-15).
@@ -566,13 +571,13 @@ impl Medium {
     /// receiver tuned to `frequency_hz`: the sum over the paths into it of the path's
     /// complex gain times the transmitter's radiated sample at `at − delay`, rotated by
     /// the carrier offset at the sample's arrival instant and by the carrier phase of the
-    /// path's delay, counting a path only when the two bands overlap, plus one draw of
-    /// the receiver's noise. A receiver calls it once per sample, in sample order
+    /// path's delay, counting a path only when the two bands overlap, plus the
+    /// receiver's noise at `at`. A receiver calls it once per sample
     /// (CH-4, CH-5, CH-9). A path from a radio with a front end carries what its `radiate`
     /// gives at the grid point, and a receiver with a front end sees what its `receive`
     /// returns in place of the sum. It returns the reason when the evaluation fails (CH-14).
     pub fn field(&self, rx: &Ident, channel: u16, frequency_hz: f64, grid: RxGrid, at: RootInstant) -> Result<(f64, f64), String> {
-        let Gathered { sources, sigma, root_hz, own, declared } = self.gather(rx, channel, at);
+        let Gathered { sources, noise, root_hz, own, declared } = self.gather(rx, channel, at);
         // CH-15: the grid a receiver asks with is the one it declared at its join, and the one used.
         if let Some(declared) = declared {
             debug_assert!(declared.is_some(), "CH-15: {rx} read channel {channel}, which declared no grid");
@@ -596,11 +601,11 @@ impl Medium {
         if let Some(reason) = evaluation.latch.take() {
             return Err(reason);
         }
-        if let Some(sigma) = sigma {
-            let mut state = lock(&self.state);
-            let seed = state.seed;
-            let rng = state.noise.entry((rx.clone(), channel)).or_insert_with(|| SimRng::new(seed, &format!("sim.channel/{rx}/{channel}")));
-            let (g1, g2) = gaussian_pair(rng);
+        if let Some((sigma, mut rng)) = noise {
+            // CH-5: draws 2n and 2n + 1 of the stream (modulo 2^64), n the instant in whole root ticks, so the noise follows the instant and not the calls made.
+            // shortcut: two instants within one root tick share a pair; a radio that samples faster than the root needs a finer index.
+            rng.skip((at.num.div_euclid(at.den) as u64).wrapping_mul(2));
+            let (g1, g2) = gaussian_pair(&mut rng);
             re += sigma * g1;
             im += sigma * g2;
         }
@@ -678,7 +683,7 @@ impl Medium {
 
     /// What one evaluation at `at` needs from the shared state, collected under the medium's lock, which is released before any transmitter or front end is called (CH-12, CH-14).
     fn gather(&self, rx: &Ident, channel: u16, at: RootInstant) -> Gathered {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
         // CH-12: a read below the receiver's promise, or after `Never`, would find samples a transmitter has been told it may drop.
         match state.floors.get(rx) {
             Some(Floor::Never) => debug_assert!(false, "CH-12: {rx} read channel {channel} after promising never to"),
@@ -694,20 +699,33 @@ impl Medium {
                 state.transmitters.get(&path.tx).map(|tx| (tx.clone(), path.tx_channel, path.gain, path.delay_ticks, state.front_ends.get(&path.tx).cloned(), index, state.windows[index]))
             })
             .collect();
-        let sigma = state.spec.as_ref().and_then(|spec| spec.noise_dbfs.get(rx)).map(|dbfs| (10f64.powf(dbfs / 10.0) / 2.0).sqrt());
+        let sigma = state.spec.as_ref().and_then(|spec| spec.noise_dbfs_at_0db_gain.get(rx)).map(|dbfs| (10f64.powf(dbfs / 10.0) / 2.0).sqrt());
+        let noise = sigma.map(|sigma| {
+            // The stream is made once: a sample allocates nothing.
+            let rng = match state.noise.get(rx).and_then(|channels| channels.get(&channel)) {
+                Some(rng) => rng.clone(),
+                None => {
+                    let rng = SimRng::new(state.seed, &format!("sim.channel/{rx}/{channel}"));
+                    state.noise.entry(rx.clone()).or_default().insert(channel, rng.clone());
+                    rng
+                }
+            };
+            (sigma, rng)
+        });
         let root_hz = state.root_rate_hz;
         let declared = match state.receives.get(rx) {
             Some(Receive::Grids(grids)) => Some(grids.get(usize::from(channel)).copied().flatten()),
             _ => None,
         };
-        Gathered { sources, sigma, root_hz, own: state.front_ends.get(rx).cloned(), declared }
+        Gathered { sources, noise, root_hz, own: state.front_ends.get(rx).cloned(), declared }
     }
 }
 
 /// What [`Medium::gather`] returns.
 struct Gathered {
     sources: Vec<Source>,
-    sigma: Option<f64>,
+    /// The noise's standard deviation and the channel's stream at its initial state (CH-5).
+    noise: Option<(f64, SimRng)>,
     root_hz: u64,
     /// The receiver's own front end, if it joined with one.
     own: Option<Arc<Entry>>,
@@ -1639,7 +1657,7 @@ mod tests {
         }
         let spec = ChannelSpec {
             couplings: vec![Coupling { tx: Ident::parse("tx").unwrap(), tx_channel: 0, rx: Ident::parse("rx").unwrap(), rx_channel: 0, gain_db: 0.0, delay_ns: 2000, phase_deg: 0.0 }],
-            noise_dbfs: BTreeMap::new(),
+            noise_dbfs_at_0db_gain: BTreeMap::new(),
         };
         let run = ezsdr_kernel::id::RunId::from_string("m9".to_owned());
         let rx_grid = RxGrid { period: Rational::new(500, 1).unwrap(), delay_samples: 0 };

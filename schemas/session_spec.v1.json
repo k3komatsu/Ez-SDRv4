@@ -5,7 +5,7 @@
       "oneOf": [
         {
           "const": "block",
-          "description": "Publishing is refused as full and nothing is ever dropped.\nThe name is the Vision's; the policy produces back-pressure through a\nrefusal the producer must honour, not by waiting for room (SC-20a).",
+          "description": "Publishing is refused as full: the link drops nothing, and a radio, which\ncannot wait, drops at its source (SC-20a).\nThe name is the Vision's; the policy produces back-pressure through a\nrefusal the producer must honour, not by waiting for room (SC-20a).",
           "type": "string"
         },
         {

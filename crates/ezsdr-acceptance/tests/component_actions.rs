@@ -559,6 +559,79 @@ fn set_responder(key: &str, value: i64) -> SessionAction {
     SessionAction::SetParameter { target: Target::Component { component: Ident::parse("responder").unwrap() }, key: ezsdr_kernel::spec::Key::parse(key).unwrap(), value: Value::from(value), at: None }
 }
 
+/// The check a refusal of an Action for a stopped component names (NX-8).
+const STOPPED: &str = "ezsdr.component_stopped";
+
+#[test]
+fn nx_08_a_session_update_for_a_stopped_component_is_refused_and_leaves_effective() {
+    let _one = LOGGING.lock().unwrap_or_else(|e| e.into_inner());
+    LOGGED.lock().unwrap().clear();
+    let temp = rig::TempDir::new("nx-08-refused");
+    let mut run = logger_session(&temp, &[]).expect("the Session connects");
+    let clock = root(&run);
+    let target = Target::Component { component: Ident::parse("responder").unwrap() };
+    let stop = || SessionAction::Stop { target: Some(target.clone()) };
+    let shown = |run: &ezsdr_kernel::coordinator::RunHandle| run.effective().values().find_map(|keys| keys.get(&ezsdr_kernel::spec::Key::parse(LOG_X).unwrap()).cloned());
+    run.submit(set_responder(LOG_X, 1), None).unwrap();
+    run.advance_to(TimePoint::new(clock, T0 + 10_000_000)).unwrap();
+    run.submit(stop(), None).unwrap();
+    run.advance_to(TimePoint::new(clock, T0 + 11_000_000)).unwrap();
+    run.submit(set_responder(LOG_X, 7), None).unwrap();
+    run.submit(stop(), None).unwrap();
+    run.advance_to(TimePoint::new(clock, T0 + 20_000_000)).unwrap();
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    assert_eq!(shown(&run), Some(Value::from(1)), "the refused value is not shown");
+    let manifest = support::finish_checked(run);
+    let (row, bodies) = refusals_of(&manifest, "responder");
+    assert_eq!((row.count, bodies), (1, vec![(2, STOPPED.to_owned())]), "the update alone: the second Stop is silent");
+}
+
+/// Once the Run is at 8 ms, pushes for `responder` an update, a timer and a Stop.
+#[derive(Default)]
+struct Poker {
+    sent: bool,
+}
+
+impl Component for Poker {
+    fn prepare(&mut self, _: ComponentContext) -> Result<(), ModuleError> {
+        Ok(())
+    }
+    fn step(&mut self, until: TimePoint, _: &Params<'_>, out: &mut Out) -> Result<StepOutcome, ModuleError> {
+        if ticks(until) >= T0 + 8_000_000 && !std::mem::replace(&mut self.sent, true) {
+            let target = Target::Component { component: Ident::parse("responder").unwrap() };
+            let key = ezsdr_kernel::spec::Key::parse(RESPONDER_TURNAROUND).unwrap();
+            out.push(Action::UpdateParameter { target: target.clone(), key, value: Value::from(6_000_000), class: ezsdr_kernel::module_api::UpdateClass::BlockBoundary, at: None });
+            out.push(Action::SetTimer { target: target.clone(), at: ezsdr_kernel::time::AbsoluteDeadline::new(until), token: 1 });
+            out.push(Action::Stop { target: Some(target) });
+        }
+        Ok(StepOutcome { progressed: false })
+    }
+}
+
+fn poker() -> Implementation {
+    Implementation { id: "ezsdr.acceptance.test_poker".to_owned(), hash: ContentHash::of_bytes(b"ezsdr.acceptance.test_poker 1.0.0"), make: || Box::new(Poker::default()) }
+}
+
+#[test]
+fn nx_08_a_component_s_actions_for_a_stopped_component_are_refused_and_a_policy_can_stop_the_run() {
+    for stops in [false, true] {
+        let temp = rig::TempDir::new("nx-08-poker");
+        let mut c = carrier(&temp, &[10_000], 5_000_000);
+        add_component(&mut c.spec, &mut c.profile, "poker", &poker(), &[]);
+        schedule(&mut c.spec, "b", 5_000, stop(Some("responder")));
+        schedule(&mut c.spec, "b", 40_000, stop(None));
+        if stops {
+            c.spec["policies"] = json!({ "failure": { "ezsdr.COMPONENT_ACTION_REFUSED": "stop" } });
+        }
+        let manifest = run(&c, Some(native(vec![responder::implementation(), poker()])), END);
+        // The refusal is filed under the component it was for, as the Executor reports it.
+        let (row, bodies) = refusals_of(&manifest, "responder");
+        assert_eq!((row.count, bodies), (2, vec![(2, STOPPED.to_owned()), (1, STOPPED.to_owned())]), "stops={stops}");
+        let want = if stops { Termination::Stopped { cause: StopCause::Policy { event: refused_kind() } } } else { Termination::Completed {} };
+        assert_eq!(manifest.termination.reason, want);
+    }
+}
+
 #[test]
 fn rs_13_a_session_set_parameter_reaches_a_component_at_the_step_at_or_after_its_instant() {
     let _one = LOGGING.lock().unwrap_or_else(|e| e.into_inner());

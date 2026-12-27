@@ -52,3 +52,17 @@ Historical entries moved out of [KNOWN_LIMITATIONS.md](../../KNOWN_LIMITATIONS.m
 - **Workaround:** none needed.
 - **Evidence:** UR-38 (`design/18-uhd-radio.md`), RM-37 (`design/07-radio-model.md`), MR-42 (`design/09-mock-radio.md`); `e2a_s11_a_stop_after_a_switch_whose_boundary_is_before_the_bound_cancels_it_and_its_payload`, `c2_s4_a_stop_before_the_boundary_send_cancels_the_switch`, `c2_mr_25_a_stop_settles_a_switch_by_the_payload_cut` and `c2_parity_a_stop_right_after_a_switch_cancels_it_alike`; design note 49 §5.4.5, the table row "Stop が b の操作の発行の前に来る".
 - **Status:** Gone in note 49 stage C2: a switch's outcome follows whether the sample at its boundary was sent (`applied` only when it was, `cancelled` when a Stop, a loss or an abandon came before it, `uncertain` when the send that carried it ended in an exception). The entry stays for its number.
+
+### KL-20 A simulation section naming an output is not caught at `validate`
+- **Symptom:** a `sim.faults` entry whose `target` is an output id is accepted and never applied; a `sim.channel` coupling or `noise_dbfs` entry naming an output id passes `validate` and fails the Run at `arm`.
+- **When:** the id names a Spec output instead of the radio's resource; a `sim.radios` key naming an output, or a radio that is not a MockRadio, passes `validate` and fails the Run at `arm` when a MockRadio is in channel mode; a MockRadio named by `sim.radios` that has no `sim.channel` is refused at `prepare` (MR-44); with no MockRadio in channel mode in the Run and no MockRadio named by `sim.radios`, `validate` checks the section's shape and that each name is a fragment, and nothing applies the section.
+- **Workaround:** use the radio's Spec resource name in `target`, `tx`, `rx` and `noise_dbfs`; check the Manifest's events for each fault you planned.
+- **Evidence:** SE-4, SE-5 (`design/08-simulation.md`); CH-2, CH-13 (`design/11-simulation-channel.md`); MR-44 (`design/09-mock-radio.md`).
+- **Status:** Gone (2026-12-28): `validate` gives the check the resources alone, and a `sim.*` section that names an output, or stands on a real radio, is refused there (SB-30, SE-5, CH-2, CH-13, UR-12).
+
+### KL-28 A Manifest does not identify the build
+- **Symptom:** Manifests from different code revisions record the same Module versions and `impl_hash` values.
+- **When:** always: `impl_hash` names the release (`ezsdr.radio.uhd 0.4.0`), not the build, and versions are not bumped before the v4.0 freeze, and until the freeze the `sim` 1.1.0 a Manifest records names more than one channel model (the frequency gate, the rotation and the delay's carrier phase changed on 2026-12-20), so a Run reproduces bit for bit only on the build that made it.
+- **Workaround:** keep the git commit (`git rev-parse HEAD`) and the server binary you ran with each result.
+- **Evidence:** SE-8 (`design/08-simulation.md`); NX-3 (`design/14-native-executor.md`); UR-1 (`design/18-uhd-radio.md`); `AGENTS.md` §6.
+- **Status:** Gone (2026-12-28): `run.build` in the Manifest names the program, its version, the git commit it was built from and whether the sources had local changes (RS-38); a build with local changes, outside a checkout or by a Rust embedding that gives none is still not identified by it.

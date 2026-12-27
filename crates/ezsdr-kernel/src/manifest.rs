@@ -119,6 +119,25 @@ pub struct RunSection {
     /// The child Runs this Session created, in creation order (RS-25a).
     #[serde(default)]
     pub children: Vec<ChildRecord>,
+    /// Which code ran, as the runtime that built the Assembly gave it; absent when it gave none (RS-38).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildInfo>,
+}
+
+/// The program that ran and the source it was built from (RS-38). The Kernel records it and reads nothing of it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuildInfo {
+    /// The program that ran.
+    pub program: String,
+    /// The version of the runtime library it runs, which for `ezsdr-server` is its own.
+    pub version: String,
+    /// The full git commit that library was built from; absent when the build could not read one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Whether that library's sources had local changes; absent with `revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<bool>,
 }
 
 /// One child Run a Session created (RS-25a).

@@ -125,6 +125,8 @@ pub struct MockRadio {
     /// The root node of this instance's event sources, as `prepare`'s context names it
     /// (KC-8); sub-nodes are named below it.
     source_root: Option<ResourceId>,
+    /// The Spec resource this instance is bound to, as `prepare`'s fragment names it (RM-21).
+    resource: String,
     profile: Profile,
     config: BTreeMap<ezsdr_kernel::spec::Key, Value>,
     /// RM-21, MR-18: the receive values a stopped stream accepted, on top of the Run's configuration.
@@ -199,10 +201,6 @@ struct ChannelMode {
     fragment: Ident,
     /// The radio names written in `sim.radios`, checked against the medium at `arm` (MR-44).
     sim_radios: Vec<Ident>,
-    /// MR-34's fresh phases for a `random` board (design 33 D13), drawn in the order the
-    /// applied frequency updates reach the Mock, so its output stays a function of its seed
-    /// (MR-30).
-    lo_retune: SimRng,
     /// Receive channels keep their own gain, frequency and phase timelines.
     rx_channels: Vec<channel::RxChannelModel>,
     /// The Run's `sim.seed`: a burst's stage instance draws from a stream named by its origin (SE-6).
@@ -506,6 +504,8 @@ struct TxStream {
     /// booked on the current clock, by their first sample), the repeat booked last, which a switch replaces, and the burst being
     /// transmitted (MR-15).
     book: TxBook<HeldBurst>,
+    /// The value generation of the last burst that opened; 0, the connect values, after `prepare` (MR-34).
+    configured: u64,
     /// The payload cut made by the last Stop on this SampleClock (MR-25); a Replay stream holds its cut in `replay_stop`.
     stop_cut: Option<TxFront>,
     /// A Replay stream's last Stop that radiated (RM-21, RM-40): the one fact its bound, cut and busy end are read from.
@@ -526,6 +526,7 @@ impl TxStream {
             tracker: None,
             device: DeviceModel::new(),
             book: TxBook::new(ezsdr_radio::staging::Started::AtAcceptance),
+            configured: 0,
             stop_cut: None,
             replay_stop: None,
             uploads: Vec::new(),
@@ -573,6 +574,15 @@ struct HeldBurst {
     order: u64,
     /// The stream's channel values the burst takes at its start (RM-21, MR-33).
     values: Vec<ChannelValues>,
+    /// The value generation those were taken at (`Staging::tx_snapshot`, UR-26).
+    generation: u64,
+}
+
+/// MR-34: the LO phase an untimed tune at root tick `tick` gives channel `number`: draw `tick` of the channel's own stream.
+fn tuned_phase(seed: u64, device: impl std::fmt::Display, direction: &str, number: usize, tick: i64) -> f64 {
+    let mut lo = SimRng::new(seed, &format!("{device}/lo/retune/{direction}/{number}"));
+    lo.skip(tick as u64);
+    channel::lo_phase(&mut lo)
 }
 
 impl ezsdr_radio::staging::Booked for HeldBurst {
@@ -752,6 +762,7 @@ impl MockRadio {
         Ok(MockRadio {
             instance,
             source_root: None,
+            resource: String::new(),
             profile,
             staging,
             config: defaults,
@@ -1636,10 +1647,17 @@ impl MockRadio {
         let at = self.tx_now(k).map(|clock| RootInstant::of_sample(clock.origin, clock.handle.root_ticks_per_tick(), held.start));
         if let (Some(at), Some(plan)) = (at, self.tx[k].plan.clone()) {
             let mut plan = plan.plan();
+            // MR-34, UR-26: the USRP tunes untimed at a burst of another value generation, whatever value changed.
+            let retuned = held.generation != self.tx[k].configured;
+            self.tx[k].configured = held.generation;
+            let tune = self.channel.as_ref().filter(|_| retuned).map(|mode| (mode.seed, at.num.div_euclid(at.den) as i64));
             for value in &held.values {
                 let model = &mut plan.channel_models[value.channel];
                 model.frequency_hz.set_at(at, value.frequency_hz);
                 model.gain_db.set_at(at, value.gain_db);
+                if let Some((seed, tick)) = tune.filter(|_| model.phase_behavior != "deterministic") {
+                    model.phase.set_at(at, tuned_phase(seed, self.selector_id(), "tx", value.channel, tick));
+                }
             }
         }
         let next = held.start;
@@ -1687,6 +1705,7 @@ impl MockRadio {
     /// these: its phases are drawn at `prepare`.
     fn tune(&mut self, k: usize, key: (i64, Option<u64>), tick: i64) {
         self.rx[k].tuned = Some(key);
+        // Nobody reads its samples (MR-39), nor prunes the models a tune would write.
         if !self.rx[k].linked() {
             return;
         }
@@ -1709,14 +1728,15 @@ impl MockRadio {
         self.untimed_tune(&channels, tick);
     }
 
-    /// MR-34: each named receive channel takes a fresh LO phase at `tick`; a `deterministic`
-    /// channel keeps its zero phase.
+    /// MR-34: each named receive channel takes the LO phase of its own stream at `tick`, so no other restart changes it;
+    /// a `deterministic` channel keeps its zero phase.
     fn untimed_tune(&mut self, channels: &[u32], tick: i64) {
-        for number in channels {
+        let device = self.selector_id().to_string();
+        for &number in channels {
             if let Some(mode) = self.channel.as_mut() {
-                if let Some(model) = mode.rx_channels.get_mut(*number as usize) {
+                if let Some(model) = mode.rx_channels.get_mut(number as usize) {
                     if model.phase_behavior != "deterministic" {
-                        model.phase.set(tick, channel::lo_phase(&mut mode.lo_retune));
+                        model.phase.set(tick, tuned_phase(mode.seed, &device, "rx", number as usize, tick));
                     }
                 }
             }
@@ -2426,6 +2446,8 @@ impl MockRadio {
                 let n = self.profile.decimation(rate).ok_or_else(|| self.reject(format!("{rule}: rate {rate} is not an X3xx decimation")))?;
                 Rational::new(root_rate.num().checked_mul(n).ok_or_else(|| self.reject(format!("{rule}: ratio overflow")))?, x3xx::MASTER_CLOCK_HZ)
             }
+            // CH-5: the noise is indexed by whole root ticks.
+            ProfileKind::Ideal if rate as u64 > root_rate.num() => return Err(self.reject(format!("{rule}: rate {rate} is above the root rate {} Hz", root_rate.num()))),
             ProfileKind::Ideal => Rational::new(root_rate.num(), rate as u64),
         }
         .map_err(|error| self.reject(format!("{rule}: {error}")))
@@ -2854,7 +2876,7 @@ impl MockRadio {
         // RM-22: the instants are computed before anything is booked: one that does not fit the clock is a refusal, not a booked chain.
         let start_v = if boundary_overflows { None } else { time::v_of(origin, ratio, start) };
         let end = (!repeat).then(|| time::v_of(origin, ratio, start.saturating_add(length)));
-        let (_, values) = self.staging.tx_snapshot(k as u32);
+        let (generation, values) = self.staging.tx_snapshot(k as u32);
         let values: Vec<ChannelValues> = self
             .stream_set(Direction::Tx, k, &values)
             .0
@@ -2945,6 +2967,7 @@ impl MockRadio {
             },
             order: self.next_order,
             values,
+            generation,
         };
         if let Some((_, ready, dur, prepare)) = replay_floor {
             // Uploads that ended by `now` cannot delay a later one, so they are dropped and the schedule stays the same (`replay::prune_uploads`).
@@ -3167,9 +3190,13 @@ impl MockRadio {
     /// stream when the stream is not streaming, and refused with the cause otherwise (the Kernel refuses a
     /// classless key first; the refusal of one here is the Provider's own guard for a harness that calls it directly).
     fn handle_update(&mut self, id: ActionId, node: Option<&ResourceId>, key: ezsdr_kernel::spec::Key, value: Value, has_at: bool, now: i64) -> Result<(), ModuleError> {
-        // RM-12, D14: the node names the instance or one of its streams; what changes is what `key` says.
-        if matches!(self.addressed(node), Addressed::Other) {
-            return self.reject_action_at(Some(id), "update_parameter", "MR-18: the target is not this device or its streams", now);
+        // RM-21: a channel's setting is the radio's; what changes is what `key` says.
+        let addressed = self.addressed(node);
+        if matches!(addressed, Addressed::Other) {
+            return self.reject_action_at(Some(id), "update_parameter", "MR-18: the target is not this device", now);
+        }
+        if let Some(why) = ezsdr_radio::stream_setting_refusal(&self.resource, &addressed).filter(|_| !has_at) {
+            return self.reject_action_at(Some(id), "update_parameter", &format!("MR-18: {why}"), now);
         }
         let lines = &self.lines;
         let tx = &self.tx;
@@ -3200,7 +3227,7 @@ impl MockRadio {
             // pushes into each `channel::Timeline` are then in instant order, which
             // `channel::Timeline::at` relies on. On a deterministic channel an untimed tune leaves its
             // stream's phases as they are; otherwise it redraws them (MR-34). MA-30 does not order an instant's Actions before the loop passes that
-            // instant (design 09 MR-34's ceiling).
+            // instant.
             if self.started && !self.user_code_failed {
                 for k in 0..self.rx.len() {
                     if let Some(key) = self.tune_next(k) {
@@ -3367,7 +3394,7 @@ fn stream_key(direction: Direction, k: usize) -> StreamKey {
     (direction, k as u32)
 }
 
-/// MR-34's order of the untimed tunes at one instant, among themselves: by stream number.
+/// The order of the untimed tunes at one instant, among themselves: by stream number.
 /// `advance` takes them after the receive segment beginnings, the faults and the held bursts of
 /// the same instant (rank 2).
 fn tune_order(k: usize) -> u64 {
@@ -3433,6 +3460,7 @@ impl Provider for MockRadio {
             return Err(self.reject("MR-7: prepare was already called"));
         }
         self.prepare_called = true;
+        self.resource = f.id.to_string();
         if ctx.class != ExecutionClass::Simulation {
             return Err(ModuleError {
                 kind: ezsdr_kernel::module_api::ModuleErrorKind::Unsupported,
@@ -3608,7 +3636,6 @@ impl Provider for MockRadio {
                     })
                     .collect::<Vec<_>>();
                 let tx = channel::TxShared::new(channel::TxPlan { segments: BTreeMap::new(), channel_models: tx_channels, lookback });
-                let lo_retune = SimRng::new(seed, &format!("{}/lo/retune", self.selector_id()));
                 // One transmitter covers the instance's logical channels; segment membership
                 // selects the owning stream at each instant (MR-32).
                 // CH-15: each stream-holding receive channel declares the grid its samples sit on, the applied delay included.
@@ -3628,7 +3655,7 @@ impl Provider for MockRadio {
                 }
                 self.instance.sections.insert(section("delays"), serde_json::json!(delay_rows));
                 self.add_stat("impairment_outside", outside);
-                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, lo_retune, rx_channels, seed, tx_chains, rx_stages, window: lookback.unwrap_or(0), windows_written: false })
+                Some(ChannelMode { medium, fragment: f.id.clone(), sim_radios, rx_channels, seed, tx_chains, rx_stages, window: lookback.unwrap_or(0), windows_written: false })
             }
         };
         if channel_mode.is_some() {
@@ -3741,8 +3768,7 @@ impl Provider for MockRadio {
                 "",
                 ezsdr_radio::kinds::LATE_COMMAND,
                 Severity::Warning,
-                serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { key: None, requested: TimePoint::new(root, target), applied: TimePoint::new(root, sync_end) })
-                    .expect("late command payload"),
+                serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { requested: TimePoint::new(root, target), applied: TimePoint::new(root, sync_end) }).expect("late command payload"),
                 TimePoint::new(root, now),
             )?;
             return Err(
@@ -3923,7 +3949,7 @@ mod cancellation_tests {
     use super::*;
 
     fn held(start: i64) -> HeldBurst {
-        HeldBurst { start, len: 1, repeat: false, switch: false, id: ActionId(start as u64), open: BurstOpen::default(), order: start as u64, values: Vec::new() }
+        HeldBurst { start, len: 1, repeat: false, switch: false, id: ActionId(start as u64), open: BurstOpen::default(), order: start as u64, values: Vec::new(), generation: 0 }
     }
 
     fn radio_with_reservations() -> (MockRadio, std::sync::Arc<channel::TxShared>, std::sync::Arc<ezsdr_kernel::event::EventCollector>) {
@@ -4077,8 +4103,11 @@ mod cancellation_tests {
     #[test]
     fn a_loss_cuts_the_open_burst_at_its_instant() {
         let (mut radio, _, _) = radio_with_reservations();
-        radio.tx[0].book.open =
-            Some(ezsdr_radio::staging::Open::new(HeldBurst { start: 20, len: 1, repeat: true, switch: false, id: ActionId(1), open: BurstOpen::default(), order: 1, values: Vec::new() }, 25, false));
+        radio.tx[0].book.open = Some(ezsdr_radio::staging::Open::new(
+            HeldBurst { start: 20, len: 1, repeat: true, switch: false, id: ActionId(1), open: BurstOpen::default(), order: 1, values: Vec::new(), generation: 0 },
+            25,
+            false,
+        ));
         radio.stop_tx(0, 0, "test termination", ezsdr_radio::CancelReason::Loss).unwrap();
         assert!(radio.tx[0].book.open.is_none(), "a loss must cut at its instant");
     }

@@ -521,6 +521,8 @@ pub struct Assembly {
     /// The hash of the code that generated the Spec, when the caller has one; the
     /// Manifest records it as `spec.source` and nothing reads it (SB-14, RS-38).
     pub spec_source: Option<ContentHash>,
+    /// The program and source that run, recorded as `run.build`; a child Run records its parent's (RS-38).
+    pub build: Option<crate::manifest::BuildInfo>,
     /// Where the Run's kept waveforms go; `keep` needs it (RS-44d, KC-4).
     pub keeper: Option<Arc<dyn crate::module_api::WaveformKeeper>>,
     /// The bounds of RS-44b and RS-44d; the constants outside a test.
@@ -552,6 +554,7 @@ impl Assembly {
             links: BTreeMap::new(),
             inputs: BTreeMap::new(),
             spec_source: None,
+            build: None,
             keeper: None,
             generated_limits: GeneratedLimits::default(),
         }

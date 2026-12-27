@@ -1022,6 +1022,7 @@ fn manifest_fixture(reason: Termination) -> Manifest {
             transitions: Vec::new(),
             deterministic: false,
             children: Vec::new(),
+            build: None,
         },
         policy: None,
         spec: SpecSection { hash: ContentHash::of(&spec).expect("hashes"), body: serde_json::to_value(&spec).expect("serialises"), source: None },

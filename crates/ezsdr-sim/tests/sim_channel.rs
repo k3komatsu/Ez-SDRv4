@@ -179,14 +179,14 @@ fn ch_01_reader() {
             { "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 1, "gain_db": -6.0, "delay_ns": 1000 },
             { "tx": "b", "tx_channel": 1, "rx": "b", "rx_channel": 0, "gain_db": -40 }
         ],
-        "noise_dbfs": { "b": -60.0 }
+        "noise_dbfs_at_0db_gain": { "b": -60.0 }
     })))
     .unwrap()
     .unwrap();
     assert_eq!(spec.couplings[0], coupling("a", 0, "b", 1, -6.0, 1000));
     assert_eq!(spec.couplings[1], coupling("b", 1, "b", 0, -40.0, 0));
-    assert_eq!(spec.noise_dbfs[&id("b")], -60.0);
-    assert!(channel::read(&env(json!({ "couplings": [], "noise_dbfs": {} }))).unwrap().is_some());
+    assert_eq!(spec.noise_dbfs_at_0db_gain[&id("b")], -60.0);
+    assert!(channel::read(&env(json!({ "couplings": [], "noise_dbfs_at_0db_gain": {} }))).unwrap().is_some());
     for bad in [
         json!([]),
         json!({ "couplings": [], "extra": 1 }),
@@ -197,13 +197,13 @@ fn ch_01_reader() {
         json!({ "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0, "delay_ns": -1 }] }),
         json!({ "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0, "delay_ns": (1u64 << 62) + 1 }] }),
         json!({ "couplings": [{ "tx": "A b", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0 }] }),
-        json!({ "noise_dbfs": { "b": "loud" } }),
+        json!({ "noise_dbfs_at_0db_gain": { "b": "loud" } }),
         json!({ "couplings": [["a", 0, "b", 0, 0.0, 0]] }),
         json!({ "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 400.5 }] }),
         json!({ "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": -400.5 }] }),
         json!({ "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0, "phase_deg": "x" }] }),
-        json!({ "noise_dbfs": { "b": 100.5 } }),
-        json!({ "noise_dbfs": { "b": -400.5 } }),
+        json!({ "noise_dbfs_at_0db_gain": { "b": 100.5 } }),
+        json!({ "noise_dbfs_at_0db_gain": { "b": -400.5 } }),
     ] {
         let result = channel::read(&env(bad.clone()));
         assert!(result.is_err(), "{bad} must be refused");
@@ -252,7 +252,7 @@ fn ch_02_check() {
     let empty = BTreeMap::new();
     let valid = json!({
         "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0 }],
-        "noise_dbfs": { "b": -50 }
+        "noise_dbfs_at_0db_gain": { "b": -50 }
     });
     assert!(ChannelCheck.check(&valid, &effective, &empty, CheckStage::Validate).is_empty());
     assert_eq!(ChannelCheck.stages(), &[CheckStage::Validate]);
@@ -264,11 +264,18 @@ fn ch_02_check() {
             { "tx": "a", "tx_channel": 0, "rx": "y", "rx_channel": 0, "gain_db": 0 },
             { "tx": "x", "tx_channel": 1, "rx": "y", "rx_channel": 1, "gain_db": 0 }
         ],
-        "noise_dbfs": { "z": -50 }
+        "noise_dbfs_at_0db_gain": { "z": -50 }
     });
     let violations = ChannelCheck.check(&unknown, &effective, &empty, CheckStage::Validate);
     let reasons: Vec<&str> = violations.iter().map(|v| v.reason.as_str()).collect();
-    assert_eq!(reasons, ["CH-2: x names no fragment of this Run", "CH-2: y names no fragment of this Run", "CH-2: z names no fragment of this Run",]);
+    assert_eq!(
+        reasons,
+        [
+            "CH-2: x names no resource of this Run; its resources are `a`, `b`",
+            "CH-2: y names no resource of this Run; its resources are `a`, `b`",
+            "CH-2: z names no resource of this Run; its resources are `a`, `b`",
+        ]
+    );
     assert!(violations.iter().all(|v| v.check == Namespace::parse("sim.channel").unwrap() && v.key.is_none()));
 
     let malformed = ChannelCheck.check(&json!({ "couplings": 3 }), &effective, &empty, CheckStage::Validate);
@@ -292,7 +299,7 @@ fn ch_02_check() {
     });
     let unordered_violations = ChannelCheck.check(&unordered, &effective, &empty, CheckStage::Validate);
     let unordered_reasons: Vec<&str> = unordered_violations.iter().map(|v| v.reason.as_str()).collect();
-    assert_eq!(unordered_reasons, ["CH-2: y names no fragment of this Run", "CH-2: z names no fragment of this Run"]);
+    assert_eq!(unordered_reasons, ["CH-2: y names no resource of this Run; its resources are `a`, `b`", "CH-2: z names no resource of this Run; its resources are `a`, `b`"]);
 }
 
 fn committed_channel_schema() -> JsonValue {
@@ -346,7 +353,7 @@ fn ch_03_a_sample_at_or_before_saturates_with_the_sign_of_the_instant() {
 fn ch_04_the_field_sums_paths_with_gain_delay_and_the_frequency_gate() {
     let spec = ChannelSpec {
         couplings: vec![coupling("a", 0, "b", 0, -20.0, 100), coupling("a", 1, "b", 0, 0.0, 0), coupling("c", 0, "b", 0, 0.0, 0), coupling("a", 0, "b", 1, 6.0, 0), coupling("d", 0, "b", 0, 0.0, 0)],
-        noise_dbfs: BTreeMap::new(),
+        noise_dbfs_at_0db_gain: BTreeMap::new(),
     };
     let medium = Medium::new();
     let a = Ramp::new(1.0e9);
@@ -382,7 +389,7 @@ fn ch_04_the_field_sums_paths_with_gain_delay_and_the_frequency_gate() {
 
 #[test]
 fn ch_04_a_delay_rounds_up_to_a_root_tick() {
-    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "a", 0, 0.0, 1)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "a", 0, 0.0, 1)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     let a = Ramp::new(1.0e9);
     medium.join(&run(), &id("a"), &spec, 0, 250_000_000, a.clone(), Receive::ZeroOrderHold).unwrap();
@@ -394,7 +401,7 @@ fn ch_04_a_delay_rounds_up_to_a_root_tick() {
 fn ch_04_b_two_couplings_with_the_same_ends_are_two_paths() {
     // CH-4: a two-tap channel costs nothing to allow, so both couplings count. A join
     // that keyed the paths by their ends, or skipped a duplicate, would read only one.
-    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, -20.0, 100), coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, -20.0, 100), coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     let a = Ramp::new(1.0e9);
     medium.join(&run(), &id("a"), &spec, 0, 1_000_000_000, a.clone(), Receive::ZeroOrderHold).unwrap();
@@ -417,7 +424,7 @@ fn ch_04_c_the_field_sums_the_paths_in_document_order() {
     // So the field is 1.0 exactly in document order and 0.0 in the other two, which kills a
     // join that iterated the paths in ends order or in reverse, and kills any reordering
     // that moves the small term behind a large one.
-    let spec = ChannelSpec { couplings: vec![coupling("a", 2, "b", 0, 0.0, 0), coupling("a", 0, "b", 0, 0.0, 0), coupling("a", 1, "b", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("a", 2, "b", 0, 0.0, 0), coupling("a", 0, "b", 0, 0.0, 0), coupling("a", 1, "b", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     let a = Fixed(vec![(1.0e16, 0.0), (1.0, 0.0), (-1.0e16, 0.0)]);
     medium.join(&run(), &id("a"), &spec, 0, 1_000_000_000, Arc::new(a), Receive::ZeroOrderHold).unwrap();
@@ -438,7 +445,7 @@ fn ch_04_d_the_gate_is_the_overlap_of_the_two_bands() {
     let band = 1_500_000.0;
     let field_at = |f_r: f64, tx_frequency: f64, receive: RxGrid| -> ((f64, f64), Vec<(u16, i128)>) {
         let lattice = Lattice::new(vec![(Some(tx_grid), tx_frequency)]);
-        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone(), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -493,7 +500,7 @@ fn ch_04_e_an_offset_rotates_at_the_point_instant() {
     let field_at = |origin: RootInstant, a: RootInstant| -> ((f64, f64), Vec<(u16, i128)>) {
         let tx_grid = TxGrid { origin, period, delay_samples: 0 };
         let lattice = Lattice::new(vec![(Some(tx_grid), f_r + delta)]);
-        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone(), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -532,7 +539,7 @@ fn ch_04_f_a_delay_turns_the_carrier() {
     let f = 31.25e6_f64;
     let period = Rational::new(1, 1).unwrap();
     let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 6)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 6)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -551,7 +558,7 @@ fn ch_04_g_long_times_and_long_delays_keep_their_phase() {
     let period = Rational::new(100, 1).unwrap();
     let f = 1.0e9 + 1.0e6 + 0.25;
     let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(1), period, delay_samples: 0 }), f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -573,7 +580,7 @@ fn ch_04_g_long_times_and_long_delays_keep_their_phase() {
     let f = 2.45e9 + 0.25;
     let period = Rational::new(1_000, 1).unwrap();
     let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 1u64 << 40)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 1u64 << 40)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -596,7 +603,7 @@ fn ch_04_g_long_times_and_long_delays_keep_their_phase() {
     let f = 1.0e9 + 0.25;
     let period = Rational::new(1_000, 1).unwrap();
     let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 1u64 << 52)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 1u64 << 52)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -623,7 +630,7 @@ fn ch_04_h_phase_deg_turns_the_path() {
         let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
         let mut c = coupling("tx", 0, "rx", 0, gain_db, 0);
         c.phase_deg = phase_deg;
-        let spec = ChannelSpec { couplings: vec![c], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![c], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone(), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -657,7 +664,7 @@ fn ch_04_i_a_channel_without_a_grid_is_not_heard() {
     let period = Rational::new(1, 1).unwrap();
     let with = Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 });
     let lattice = Lattice::new(vec![(with, f), (None, f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0), coupling("tx", 1, "rx", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 0), coupling("tx", 1, "rx", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, 1_000_000_000, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -852,7 +859,7 @@ fn ch_04_j_the_field_against_the_reference() {
         let lattice = Lattice::new(vec![(Some(tx_grid), f)]);
         let mut c = coupling("tx", 0, "rx", 0, gain_db, delay_ns);
         c.phase_deg = phase_deg;
-        let spec = ChannelSpec { couplings: vec![c], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![c], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -948,7 +955,7 @@ fn ch_04_k_extreme_frequencies_stay_exact_and_finite() {
         assert!(psi_ref.min(1.0 - psi_ref) > 1e-3, "the residual phase is away from 0: {psi_ref}");
         let period = Rational::new(1, 1).unwrap();
         let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 1)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 1)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -965,7 +972,7 @@ fn ch_04_k_extreme_frequencies_stay_exact_and_finite() {
     let f = -1.0e11 + 0.75;
     let f_r = -1.0e11 - 1_000.5;
     let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 3)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 3)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -983,7 +990,7 @@ fn ch_04_k_extreme_frequencies_stay_exact_and_finite() {
     // (zero), but the two f64 terms round apart by about 2^-50 cycle, so the output is not bit-identical.
     let f = 244_140.625_f64;
     let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 7_999_995_904)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 7_999_995_904)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -1010,7 +1017,7 @@ impl Transmitter for Constant {
 }
 
 fn constant_field(grid: TxGrid, f: f64, f_r: f64, r: u64, rx_period: Rational, delay_ns: u64, at: RootInstant) -> (f64, f64) {
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: f }), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -1106,8 +1113,8 @@ fn ch_04_m_known_points_of_a_rational_grid() {
 #[test]
 fn ch_14_field_without_front_end_is_pinned() {
     // C-1 pin: an existing Run's field (no front end) is bit for bit what it was before the
-    // RF front end landed (CH-4, CH-5, CH-8, CH-9). The constants were taken by running this
-    // same body on the tree before C-1, where `field` returned the pair directly. The
+    // RF front end landed (CH-4, CH-8, CH-9). The constants were taken by running this
+    // same body on the tree before C-1, and taken again when the noise came to follow the instant (CH-5). The
     // instants include x < origin (the grid's point 0 is at tick 30 000, Constant radiates
     // before it too).
     let r = 1_000_000_000u64;
@@ -1118,7 +1125,7 @@ fn ch_14_field_without_front_end_is_pinned() {
     second.phase_deg = -45.0;
     let mut third = coupling("c", 0, "b", 0, -20.0, 60_000);
     third.phase_deg = 90.0;
-    let spec = ChannelSpec { couplings: vec![first, second, third], noise_dbfs: BTreeMap::from([(id("b"), -60.0)]) };
+    let spec = ChannelSpec { couplings: vec![first, second, third], noise_dbfs_at_0db_gain: BTreeMap::from([(id("b"), -60.0)]) };
     let medium = Medium::new();
     medium.join(&run(), &id("a"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: 1.0e9 + 250_000.0 }), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("c"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: 1.0e9 - 125_000.0 }), Receive::ZeroOrderHold).unwrap();
@@ -1130,69 +1137,69 @@ fn ch_14_field_without_front_end_is_pinned() {
     }
     let expected: Vec<(u64, u64)> = vec![
         (13826635232773710216, 13829190426502540933),
-        (4604275980824296045, 13827258640444364933),
-        (4602053477205605584, 4604919028795018137),
-        (13828923434224060362, 4603888251124603435),
-        (13826625605751149721, 13827383473272489051),
-        (4605542777041775200, 13825946147192165453),
-        (4604154826853430737, 4604915978910433593),
-        (13827645712817531633, 4602574984208502464),
-        (13826634700166886302, 13829182036818604490),
-        (4604280317818654375, 13827273424301685511),
-        (4602060783517912780, 4604910667367786759),
-        (13828924744881039236, 4603895033659198231),
-        (13826626070690845234, 13827380116331187155),
-        (4605546202508234977, 13825955011876564017),
-        (4604158657472377382, 4604915422249081610),
-        (13827646878367561627, 4602552662092649253),
-        (13826623063978784720, 13829193976463070258),
-        (4604277200404384895, 13827272218992059679),
-        (4602042301726772124, 4604911558041554188),
-        (13828926309338855023, 4603900786872671896),
-        (13826640283864729201, 13827371936651000959),
-        (4605565976215198198, 13825943221863405277),
-        (4604158900287974865, 4604908299049733661),
-        (13827648362306404340, 4602555749332819229),
-        (13826638101248268196, 13829181706501299332),
-        (4604277629013206821, 13827270819517703097),
-        (4602052168658810182, 4604920317344145603),
-        (13828924215952802941, 4603889988693013849),
-        (13826635707295792245, 13827390547147536888),
-        (4605541726055646095, 13825926303512096802),
-        (4604169841602338148, 4604918811623203474),
-        (13827635532927737256, 4602561409330270351),
-        (13826628520635221999, 13829173845172049229),
-        (4604279030058020310, 13827274285585040087),
-        (4602050814290523301, 4604905448392784553),
-        (13828917166166591096, 4603901674878462030),
-        (13826626101221876684, 13827385718987172491),
-        (4605554416954193089, 13825925702394949598),
-        (4604172898620963145, 4604927146565260826),
-        (13827638963249612215, 4602569051561732211),
-        (13826628361177141542, 13829186823251442750),
-        (4604275922053840848, 13827266493122864978),
-        (4602032665687213510, 4604913685497637140),
-        (13828922545700842884, 4603897508155766344),
-        (13826639140808750766, 13827388348688327518),
-        (4605551639577964125, 13825920953636974936),
-        (4604163325065804156, 4604915436151658254),
-        (13827649051870138138, 4602604150576287061),
-        (13826629829562550429, 13829186335702075720),
-        (4604281787152482896, 13827274030239897790),
-        (4602049293336050564, 4604920801239652257),
-        (13828930800443745143, 4603888574194289528),
-        (13826637173121813691, 13827391841462462796),
-        (4605551817817871865, 13825951144573943622),
-        (4604162644465260844, 4604918439326612980),
-        (13827651783927039838, 4602570772543744092),
-        (13826635266711941369, 13829185358642823074),
-        (4604274584034289627, 13827257942110966865),
-        (4602046678397880071, 4604912795688062362),
-        (13828932555878078252, 4603900617674821294),
-        (13826628311590992330, 13827384336239123479),
-        (4605551516495773671, 13825941836745842917),
-        (4604173769749839056, 4604902753267265249),
-        (13827647348606021200, 4602573059135066324),
+        (4604274682457527670, 13827275207891133898),
+        (4602056891454093760, 4604916886525516291),
+        (13828924770442523428, 4603898125889108201),
+        (13826640650467586478, 13827385605407027726),
+        (4605554925799330897, 13825928793671719280),
+        (4604153847101445199, 4604917309838093735),
+        (13827640122897602621, 4602567544781277601),
+        (13826636269355867245, 13829182611125871493),
+        (4604278502824707810, 13827261395227147554),
+        (4602030306222821281, 4604914243045665982),
+        (13828910747059066734, 4603898926343641430),
+        (13826629575725885586, 13827388637556433572),
+        (4605538237725561817, 13825954381245496287),
+        (4604152576215297116, 4604920477888956519),
+        (13827644732067505393, 4602575552282161273),
+        (13826638519669528496, 13829187059931714570),
+        (4604283251042876018, 13827277183136393378),
+        (4602052922778646867, 4604914246293986367),
+        (13828935829139822364, 4603901381658956831),
+        (13826633862191172779, 13827367946735507643),
+        (4605553622670578092, 13825945025388400377),
+        (4604166530237788010, 4604916463150558082),
+        (13827647365036022250, 4602568269867282556),
+        (13826624303246656972, 13829181581932538138),
+        (4604275572552909861, 13827265205609219664),
+        (4602039838180645041, 4604903110096341079),
+        (13828920992356609449, 4603892204003752353),
+        (13826643816000544224, 13827381379497036843),
+        (4605552902736407096, 13825928157549690805),
+        (4604171168548930185, 4604909841466322063),
+        (13827642354447703153, 4602576103421904171),
+        (13826637522121236729, 13829189671892908590),
+        (4604275479216073806, 13827286390535788237),
+        (4602020414379405702, 4604911870708283667),
+        (13828933041665001460, 4603901009642546794),
+        (13826636488625224550, 13827388038179626467),
+        (4605554081542242917, 13825959602113953471),
+        (4604158187814444752, 4604910084914348996),
+        (13827640237620334381, 4602570503713063213),
+        (13826636350567831068, 13829199075453550576),
+        (4604275213656397247, 13827270550466407984),
+        (4602060321253546489, 4604914998512226674),
+        (13828928281317991560, 4603899806882356375),
+        (13826637683248442993, 13827383140228481404),
+        (4605558728900451171, 13825936459526544585),
+        (4604175113581933871, 4604914930589976882),
+        (13827652284609443457, 4602569605403371469),
+        (13826635526965053291, 13829187428225279862),
+        (4604273692849319638, 13827272585888975261),
+        (4602049386094320826, 4604910931160701791),
+        (13828916703599890958, 4603899462938932909),
+        (13826629497946051757, 13827389264077014568),
+        (4605541972814228226, 13825941949350937675),
+        (4604171137785255259, 4604912840822094103),
+        (13827645697301836602, 4602570037900871286),
+        (13826639847026358714, 13829185173353069920),
+        (4604272216344322719, 13827278140363380707),
+        (4602038949222919545, 4604911377645663797),
+        (13828923247222396313, 4603897494870040593),
+        (13826632700206783164, 13827392881354775601),
+        (4605560491484620113, 13825951541023471206),
+        (4604172155512524802, 4604911840151538024),
+        (13827652529933178206, 4602577609885449985),
     ];
     assert_eq!(got, expected);
 }
@@ -1218,7 +1225,7 @@ fn ch_04_n_the_integer_hertz_remainder_is_exact_for_every_root_rate() {
         let psi = (-(fm * d)).rem_euclid(i128::from(r)) as f64 / r as f64;
         let period = Rational::new(1, 1).unwrap();
         let lattice = Lattice::new(vec![(Some(TxGrid { origin: RootInstant::tick(0), period, delay_samples: 0 }), f)]);
-        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, r, lattice.clone(), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -1231,33 +1238,57 @@ fn ch_04_n_the_integer_hertz_remainder_is_exact_for_every_root_rate() {
 
 #[test]
 fn ch_05_noise_has_its_power_its_seed_and_one_stream_per_receive_channel() {
-    let spec = ChannelSpec { couplings: vec![], noise_dbfs: BTreeMap::from([(id("b"), -20.0)]) };
-    let draw = |seed: u64, channels: &[u16], count: usize| {
+    let spec = ChannelSpec { couplings: vec![], noise_dbfs_at_0db_gain: BTreeMap::from([(id("b"), -20.0)]) };
+    let medium = |seed: u64| {
         let medium = Medium::new();
         medium.join(&run(), &id("b"), &spec, seed, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
-        let mut out: BTreeMap<u16, Vec<(f64, f64)>> = BTreeMap::new();
-        for _ in 0..count {
-            for channel in channels {
-                out.entry(*channel).or_default().push(medium.field(&id("b"), *channel, 1.0e9, rx_grid(), RootInstant::tick(0)).unwrap());
-            }
-        }
-        out
+        medium
     };
-    let long = draw(7, &[0], 100_000);
-    let power: f64 = long[&0].iter().map(|(re, im)| re * re + im * im).sum::<f64>() / 100_000.0;
+    let at = |m: &Medium, channel: u16, tick: i64| m.field(&id("b"), channel, 1.0e9, rx_grid(), RootInstant::tick(tick)).unwrap();
+    let long: Vec<(f64, f64)> = {
+        let m = medium(7);
+        (0..100_000).map(|n| at(&m, 0, n * 1000)).collect()
+    };
+    let other: Vec<(f64, f64)> = {
+        let m = medium(7);
+        (0..100_000).map(|n| at(&m, 1, n * 1000)).collect()
+    };
+    let power: f64 = long.iter().map(|(re, im)| re * re + im * im).sum::<f64>() / 100_000.0;
     assert!((power - 0.01).abs() < 0.0005, "power {power}");
-    let mean_re: f64 = long[&0].iter().map(|(re, _)| re).sum::<f64>() / 100_000.0;
+    let mean_re: f64 = long.iter().map(|(re, _)| re).sum::<f64>() / 100_000.0;
     assert!(mean_re.abs() < 0.002, "mean {mean_re}");
+    let cross: f64 = long.iter().zip(&other).map(|(a, b)| a.0 * b.0 + a.1 * b.1).sum::<f64>() / 100_000.0;
+    assert!(cross.abs() < 0.0002, "the two channels are correlated: {cross}");
 
-    assert_eq!(draw(7, &[0], 50), draw(7, &[0], 50));
-    assert_ne!(draw(7, &[0], 50)[&0], draw(8, &[0], 50)[&0]);
-    assert_eq!(draw(7, &[0, 1], 50)[&0], draw(7, &[0], 50)[&0]);
-    assert_ne!(draw(7, &[0, 1], 50)[&0], draw(7, &[0, 1], 50)[&1]);
+    assert_ne!(at(&medium(7), 0, 0), at(&medium(8), 0, 0));
 
-    let mut rng = SimRng::new(7, "sim.channel/b/0");
-    let (g1, g2) = channel::gaussian_pair(&mut rng);
+    // The noise is a function of the instant alone: order, repeats and what else was asked change nothing.
+    let m = medium(7);
+    assert_eq!(at(&m, 0, 90_000_000), long[90_000]);
+    assert_eq!(at(&m, 1, 3000), other[3]);
+    assert_eq!(at(&m, 0, 3000), long[3]);
+    assert_eq!(at(&m, 0, 3000), long[3]);
+
+    // CH-5: the pair at instant `t` is draws 2n and 2n + 1 (modulo 2^64) of the channel's stream, n = floor(t) in root ticks, a negative or fractional instant included.
     let sigma = (10f64.powf(-20.0 / 10.0) / 2.0).sqrt();
-    assert_eq!(draw(7, &[0], 1)[&0][0], (sigma * g1, sigma * g2));
+    // The stream's initial state (SE-6): the seed xor FNV-1a of its name.
+    let key = 7 ^ "sim.channel/b/0".bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    for (num, den, n) in [(0i128, 1i128, 0i64), (7001, 2, 3500), (-1, 2, -1), (-3000, 1, -3000), (3000, 1, 3000)] {
+        let first = (n as u64).wrapping_mul(2);
+        let [x1, x2] = [first, first.wrapping_add(1)].map(|i| ezsdr_sim::draw(key, i));
+        let u1 = ((x1 >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
+        let u2 = (x2 >> 11) as f64 / (1u64 << 53) as f64;
+        let r = (-2.0 * u1.ln()).sqrt();
+        let angle = 2.0 * std::f64::consts::PI * u2;
+        let got = m.field(&id("b"), 0, 1.0e9, rx_grid(), RootInstant { num, den }).unwrap();
+        assert_eq!(got, (sigma * (r * angle.cos()), sigma * (r * angle.sin())), "{num}/{den}");
+    }
+}
+
+#[test]
+fn ch_01_the_old_noise_key_is_refused_naming_the_new_one() {
+    let error = channel::read(&env(json!({ "noise_dbfs": { "b": -60.0 } }))).unwrap_err();
+    assert_eq!(error, "CH-1: sim.channel.noise_dbfs is now noise_dbfs_at_0db_gain: the noise level at 0 dB receive gain, which the gain scales and the sample rate does not change");
 }
 
 #[test]
@@ -1277,7 +1308,7 @@ fn ch_05_gaussian_pair_follows_its_formula() {
 
 #[test]
 fn ch_06_join_rules_and_missing_fragments() {
-    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs: BTreeMap::from([(id("c"), -30.0)]) };
+    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::from([(id("c"), -30.0)]) };
     let medium = Medium::new();
     assert!(medium.missing().is_empty());
     assert!(!medium.has_joined(&id("a")), "false before any join");
@@ -1298,7 +1329,7 @@ fn ch_06_join_rules_and_missing_fragments() {
     medium.join(&run(), &id("c"), &spec, 1, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
     assert!(medium.missing().is_empty());
     assert!(Medium::new().join(&run(), &id("a"), &spec, 1, 0, Arc::new(Silent), Receive::ZeroOrderHold).unwrap_err().starts_with("CH-6: "));
-    let far = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 1 << 62)], noise_dbfs: BTreeMap::new() };
+    let far = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 1 << 62)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     assert_eq!(
         Medium::new().join(&run(), &id("a"), &far, 1, 2_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap_err(),
         "CH-6: a delay overflows the root",
@@ -1357,7 +1388,7 @@ fn path_medium() -> (Arc<Medium>, Ident, Ident, Ident) {
     // A 100 MHz root: 7 ns really rounds up to one root tick (CH-4), 60 ns is six.
     let spec = ChannelSpec {
         couplings: vec![coupling("a", 0, "b", 0, 0.0, 7), coupling("a", 0, "b", 0, 0.0, 60), coupling("a", 0, "c", 0, 0.0, 0), coupling("a", 1, "c", 0, 0.0, 0)],
-        noise_dbfs: BTreeMap::new(),
+        noise_dbfs_at_0db_gain: BTreeMap::new(),
     };
     let medium = Medium::new();
     for name in ["a", "b", "c"] {
@@ -1393,7 +1424,7 @@ fn ch_12_the_horizon_is_the_least_floor_minus_each_path_delay() {
     assert_eq!(medium.horizon(&a, 0), Floor::Never, "Never is final");
     medium.release(&id("nobody"), Floor::From(tick(1)));
     let uncoupled = Medium::new();
-    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("a", 0, "b", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     uncoupled.join(&run(), &id("a"), &spec, 0, 1_000_000_000, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
     assert_eq!(uncoupled.horizon(&id("a"), 3), Floor::Never, "no path carries a.3");
     assert_eq!(uncoupled.horizon(&id("a"), 0), Floor::Unknown, "b has not joined, so it has not published");
@@ -1525,7 +1556,7 @@ fn two_ports() -> Arc<Lattice> {
 
 /// One radio `x` with the front end `fe` that hears its own two transmit channels on receive channel 0 (a loopback): couplings x:0 -> x:0 and x:1 -> x:0.
 fn loopback(fe: Arc<dyn FrontEnd>, window: u32, tx: Arc<dyn Transmitter>) -> Arc<Medium> {
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 0), coupling("x", 1, "x", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 0), coupling("x", 1, "x", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.fe", fe, window, 2), Receive::ZeroOrderHold).unwrap();
     medium
@@ -1540,9 +1571,9 @@ fn ch_14_the_default_front_end_is_no_front_end() {
     second.phase_deg = -45.0;
     let mut third = coupling("c", 0, "b", 0, -20.0, 60_000);
     third.phase_deg = 90.0;
-    let spec = ChannelSpec { couplings: vec![first, second, third], noise_dbfs: BTreeMap::from([(id("b"), -60.0)]) };
+    let spec = ChannelSpec { couplings: vec![first, second, third], noise_dbfs_at_0db_gain: BTreeMap::from([(id("b"), -60.0)]) };
     let scene = |front_end: bool, paths: bool| {
-        let spec = if paths { spec.clone() } else { ChannelSpec { couplings: vec![], noise_dbfs: spec.noise_dbfs.clone() } };
+        let spec = if paths { spec.clone() } else { ChannelSpec { couplings: vec![], noise_dbfs_at_0db_gain: spec.noise_dbfs_at_0db_gain.clone() } };
         let medium = Medium::new();
         let a = Lattice::new(vec![(Some(grid_of(30_000, 1_000, 1)), 1.0e9 + 250_000.0), (Some(grid_of(30_000, 1_000, 1)), 1.0e9 + 250_000.0)]);
         let c = Lattice::new(vec![(Some(grid_of(30_000, 1_000, 1)), 1.0e9 - 125_000.0)]);
@@ -1563,7 +1594,7 @@ fn ch_14_the_default_front_end_is_no_front_end() {
 /// H1c: the noise is drawn once per sample, whatever a front end does with `hear`.
 #[test]
 fn ch_14_noise_is_drawn_once_per_sample() {
-    let spec = ChannelSpec { couplings: vec![], noise_dbfs: BTreeMap::from([(id("y"), -50.0)]) };
+    let spec = ChannelSpec { couplings: vec![], noise_dbfs_at_0db_gain: BTreeMap::from([(id("y"), -50.0)]) };
     let run_with = |fe: Option<Arc<dyn FrontEnd>>| {
         let medium = Medium::new();
         match fe {
@@ -1601,7 +1632,7 @@ impl FrontEnd for Probe {
 fn ch_14_radiate_is_called_at_the_port_point() {
     let scene = |delay_ns: u64| {
         let probe = Arc::new(Probe { asked: Mutex::new(Vec::new()) });
-        let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, delay_ns)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         let tx = Lattice::new(vec![(Some(grid_of(5, 1_000, 3)), 1.0e9), (Some(grid_of(5, 1_000, 3)), 1.0e9)]);
         medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.probe", probe.clone(), 0, 2), Receive::ZeroOrderHold).unwrap();
@@ -1647,7 +1678,7 @@ impl FrontEnd for Reads {
 #[test]
 fn ch_14_rf_tx_reads_the_label_k_back() {
     let reads = Arc::new(Reads { seen: Mutex::new(Vec::new()) });
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     let tx = Lattice::new(vec![(Some(grid_of(0, 3, 1)), 1.0e9), (Some(grid_of(11, 7, 1)), 1.5e9)]);
     medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.reads", reads.clone(), 4, 2), Receive::ZeroOrderHold).unwrap();
@@ -1680,7 +1711,7 @@ fn ch_14_rf_tx_reads_the_label_k_back() {
 /// H4 (compile): `hear(f, k)` is the field of a plain receiver `k` receive periods earlier, bit for bit, at instants with denominators 3 and 7; an instant that does not fit is the CH-4 failure, not a zero.
 #[test]
 fn ch_14_hear_reads_k_receive_samples_back() {
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, -3.0, 0), coupling("x", 1, "y", 0, 2.0, 40)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, -3.0, 0), coupling("x", 1, "y", 0, 2.0, 40)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let plain = Medium::new();
     plain.join(&run(), &id("x"), &spec, 0, R, two_ports(), Receive::ZeroOrderHold).unwrap();
     plain.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -1851,7 +1882,7 @@ fn ch_14_a_failure_is_latched_for_the_evaluation() {
 /// H7: one latch serves the nested calls: a mistake of the sender's `radiate` inside the receiver's `hear` is the evaluation's mistake, though the receiver drops the value.
 #[test]
 fn ch_14_the_latch_is_shared_by_the_nested_calls() {
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     let sender = Fake::radiating(0, |_, rf, _| {
         let _ = rf.tx(9, 0);
@@ -1870,7 +1901,7 @@ fn ch_14_the_latch_is_shared_by_the_nested_calls() {
 fn ch_14_a_tone_that_overflows_the_sum_fails_the_evaluation() {
     const P: &str = "sim.radios.x.frontend (test.fe) gave a tone at port ";
     const SUFFIX: &str = " that makes the received sum not finite";
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0), coupling("x", 1, "y", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 0), coupling("x", 1, "y", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let field = |radiate: RadiateFn, front_end_receiver: bool| {
         let medium = Medium::new();
         medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.fe", Fake::radiating(0, radiate), 0, 2), Receive::ZeroOrderHold).unwrap();
@@ -1930,7 +1961,7 @@ fn ch_14_the_lock_is_not_held_in_user_code() {
     std::thread::spawn(move || {
         let medium = Medium::new();
         let nest = Arc::new(Nest { medium: medium.clone(), receives: AtomicU64::new(0), radiates: AtomicU64::new(0), seen: Mutex::new(Vec::new()) });
-        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 0), coupling("x", 1, "x", 0, 0.0, 0)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 0), coupling("x", 1, "x", 0, 0.0, 0)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.nest", nest.clone(), 0, 2), Receive::ZeroOrderHold).unwrap();
         let field = medium.field(&id("x"), 0, 1.0e9, rx3(), tick(110));
         let _ = done.send((field, nest.receives.load(Ordering::SeqCst), nest.radiates.load(Ordering::SeqCst), nest.seen.lock().unwrap().clone()));
@@ -1950,7 +1981,7 @@ fn ch_14_the_lock_is_not_held_in_user_code() {
 #[test]
 fn ch_12_the_horizon_of_a_front_end_radio() {
     let scene = || {
-        let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, 7)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, 7)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, two_ports(), joined("test.plain", Arc::new(Plain), 0, 2), Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
@@ -1980,7 +2011,7 @@ fn ch_12_the_horizon_of_a_front_end_radio() {
     assert_eq!(medium.horizon(&x, 1), Floor::Never);
     // a radio without a front end still counts its channel's paths only
     let plain = Medium::new();
-    let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, 7)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 1, "y", 0, 0.0, 7)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     plain.join(&run(), &x, &spec, 0, R, two_ports(), Receive::ZeroOrderHold).unwrap();
     plain.join(&run(), &y, &spec, 0, R, Arc::new(Silent), Receive::ZeroOrderHold).unwrap();
     plain.release(&y, Floor::From(tick(2_000)));
@@ -2031,7 +2062,7 @@ fn model_make(params: &JsonValue, _context: &FrontEndContext) -> Result<Box<dyn 
 }
 
 fn model_impl() -> StageImpl {
-    StageImpl { id: "test.model".to_owned(), hash: "test.model 1".to_owned(), make: Make::FrontEnd(model_make) }
+    StageImpl::new("test.model", "test.model 1", Make::FrontEnd(model_make))
 }
 
 static RECORD_INSTANCES: AtomicU64 = AtomicU64::new(0);
@@ -2397,7 +2428,7 @@ fn s2_pc(origin: i64, tc: (u64, u64), dc: u64, tr: (u64, u64), drx: u64, delay_n
 
 /// Transmitter `tx` (one coupling to `rx:0` of `delay_ns`) and a silent receiver `rx` that declared `receive`.
 fn s2_medium(tx: Arc<dyn Transmitter>, delay_ns: u64, receive: Receive) -> Arc<Medium> {
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, R, tx, Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, R, Arc::new(Silent), receive).unwrap();
@@ -2800,7 +2831,7 @@ fn s2_n(at: RootInstant, period: i128) -> i128 {
 fn s2_fe_medium(fe: Arc<dyn FrontEnd>, ports: &[TxGrid], delay_ns: u64, receive: Receive) -> Arc<Medium> {
     let window = fe.window();
     let tx = Lattice::new(ports.iter().map(|g| (Some(*g), F_R as f64)).collect());
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, delay_ns)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.fe", fe, window, ports.len() as u16), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), receive).unwrap();
@@ -3172,7 +3203,7 @@ fn s2_r3_a_window_asked_before_arm_is_not_cached() {
 #[test]
 fn s2_r3_a_window_asked_before_the_receiver_joined_is_not_cached() {
     let tc = (1000u64, 1u64);
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 2500)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 2500)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, R, Lattice::new(vec![(Some(s2_grid(0, tc, 0)), 1.0e9)]), Receive::ZeroOrderHold).unwrap();
     assert!(medium.windows(&id("rx")).is_empty());
@@ -3191,7 +3222,7 @@ fn s2_m1_reuse_matches_fresh_evaluations() {
     let (f0, f1) = ((F_R + 100_000) as f64, (F_R - 200_000) as f64);
     let fresh_plain = || {
         let lattice = Lattice::new(vec![(Some(s2_grid(0, tc0, 0)), f0), (Some(s2_grid(0, tc1, 1)), f1)]);
-        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 3000), coupling("tx", 1, "rx", 1, -3.0, 9000)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 3000), coupling("tx", 1, "rx", 1, -3.0, 9000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join(&run(), &id("tx"), &spec, 0, R, lattice, Receive::ZeroOrderHold).unwrap();
         medium.join(&run(), &id("rx"), &spec, 0, R, Arc::new(Silent), Receive::Grids(vec![Some(s2_rx(tc0, 0)), Some(s2_rx(tc1, 1))])).unwrap();
@@ -3219,7 +3250,7 @@ fn s2_m1_reuse_matches_fresh_evaluations() {
             },
         );
         let tx = Lattice::new(ports.iter().map(|g| (Some(*g), f0)).collect());
-        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 3000), coupling("x", 1, "x", 0, -3.0, 9000)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 3000), coupling("x", 1, "x", 0, -3.0, 9000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.fe", fe, 3, 2), Receive::Grids(vec![Some(s2_rx(tc0, 0))])).unwrap();
         medium
@@ -3240,7 +3271,7 @@ fn s2_m2_two_couplings_with_the_same_ends_keep_their_own_reuse() {
     let f = F_R + 250_000;
     let lattice = Lattice::new(vec![(Some(s2_grid(0, tc, 0)), f as f64)]);
     // the delays are further apart than two full windows (2 x 16 000)
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 2000), coupling("tx", 0, "rx", 0, -6.0, 100_000)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, 2000), coupling("tx", 0, "rx", 0, -6.0, 100_000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, R, lattice.clone(), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, R, Arc::new(Silent), Receive::Grids(vec![Some(s2_rx(tc, 0))])).unwrap();
@@ -3312,7 +3343,7 @@ impl FrontEnd for Memo {
 fn s2_loopback(fe: Arc<dyn FrontEnd>, tr: (u64, u64)) -> Arc<Medium> {
     let tc = (1000u64, 1u64);
     let tx = Lattice::new(vec![(Some(s2_grid(0, tc, 0)), 1.0e9)]);
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 3000)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 3000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.memo", fe, 0, 1), Receive::Grids(vec![Some(s2_rx(tr, 0))])).unwrap();
     medium
@@ -3353,7 +3384,7 @@ fn s2_m6_a_failed_point_fails_every_evaluation() {
             out.extend(rf.tx(port, 0));
         });
         let tx = Lattice::new(vec![(Some(s2_grid(0, tc, 0)), 1.0e9 + 250_000.0)]);
-        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y1", 0, 0.0, 3000), coupling("x", 0, "y2", 0, 0.0, 3000)], noise_dbfs: BTreeMap::new() };
+        let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y1", 0, 0.0, 3000), coupling("x", 0, "y2", 0, 0.0, 3000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
         let medium = Medium::new();
         medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.fe", fe, 0, 1), Receive::ZeroOrderHold).unwrap();
         for name in ["y1", "y2"] {
@@ -3382,7 +3413,7 @@ fn s2_m7_the_ring_counts_and_bounds() {
     let (tc, tr) = ((1000u64, 1u64), (500u64, 1u64));
     let fe = Memo::new(0);
     let tx = Lattice::new(vec![(Some(s2_grid(0, tc, 0)), 1.0e9)]);
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 3000)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "x", 0, 0.0, 3000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.memo", fe.clone(), 0, 1), Receive::Grids(vec![Some(s2_rx(tr, 0))])).unwrap();
     let pc = s2_pc(0, tc, 0, tr, 0, 3000);
@@ -3427,7 +3458,7 @@ fn s2_w1_windows_rows() {
         coupling("tx", 0, "rx", 1, 0.0, 2500),
         coupling("tx", 0, "hold", 0, 0.0, 2500),
     ];
-    let spec = ChannelSpec { couplings, noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings, noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, R, lattice, Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, R, Arc::new(Silent), Receive::Grids(vec![Some(s2_rx(tc, 0)), None])).unwrap();
@@ -3444,7 +3475,7 @@ fn s2_w1_windows_rows() {
     let ports = [s2_grid(0, tc, 10), s2_grid(0, (5, 1), 45)];
     let fe: Arc<dyn FrontEnd> = Cfe::new(0, |port, rf, out| out.extend(rf.tx(port, 0)));
     let tx = Lattice::new(ports.iter().map(|g| (Some(*g), 1.0e9)).collect());
-    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 100), coupling("x", 0, "y", 0, 0.0, 1000)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("x", 0, "y", 0, 0.0, 100), coupling("x", 0, "y", 0, 0.0, 1000)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join_with_front_end(&run(), &id("x"), &spec, 0, R, tx, joined("test.fe", fe, 0, 2), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("y"), &spec, 0, R, Arc::new(Silent), Receive::Grids(vec![Some(s2_rx(tc, 0))])).unwrap();
@@ -3454,7 +3485,7 @@ fn s2_w1_windows_rows() {
 
 /// `constant_field` for a receiver that declared `rx_period`: the band-limited path.
 fn constant_kernel_field(grid: TxGrid, f: f64, f_r: f64, r: u64, rx_period: Rational, delay_ns: u64, at: RootInstant) -> (f64, f64) {
-    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs: BTreeMap::new() };
+    let spec = ChannelSpec { couplings: vec![coupling("tx", 0, "rx", 0, 0.0, delay_ns)], noise_dbfs_at_0db_gain: BTreeMap::new() };
     let medium = Medium::new();
     medium.join(&run(), &id("tx"), &spec, 0, r, Arc::new(Constant { grid, frequency_hz: f }), Receive::ZeroOrderHold).unwrap();
     medium.join(&run(), &id("rx"), &spec, 0, r, Arc::new(Silent), Receive::Grids(vec![Some(RxGrid { period: rx_period, delay_samples: 0 })])).unwrap();

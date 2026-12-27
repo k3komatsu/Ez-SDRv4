@@ -215,6 +215,8 @@ fn front_end_matches(element: &channels::Element, found: &str) -> bool {
 /// The UHD Radio Provider (spec 18).
 pub struct UhdRadio {
     instance: ProviderInstance,
+    /// The Spec resource this instance is bound to, as `prepare`'s fragment names it (RM-21).
+    resource: String,
     device: Arc<Bundle>,
     /// Each device's `clock_source`, in `args` order: which devices' references `arm` checks and the clock poll monitors (UR-13, UR-27).
     clock_sources: Vec<String>,
@@ -273,20 +275,13 @@ pub fn check_selector(binding: &Binding) -> Result<(), ModuleError> {
     }
 }
 
-/// The first `sim.*` section of the environment that names `radio` (UR-12): a channel coupling or noise entry, a radio's models, or a fault's target.
-fn simulation_of(environment: &BTreeMap<Namespace, Json>, radio: &Ident) -> Option<&'static str> {
-    let radio = radio.as_str();
-    let section = |name: &str| environment.get(&Namespace::parse(name).expect("a section name"));
-    let names = |value: Option<&Json>, keys: &[&str]| value.and_then(Json::as_array).is_some_and(|rows| rows.iter().any(|row| keys.iter().any(|key| row[*key] == radio)));
-    let channel = section("sim.channel");
-    if names(channel.map(|c| &c["couplings"]), &["tx", "rx"]) || channel.is_some_and(|c| c["noise_dbfs"].get(radio).is_some()) {
-        Some("sim.channel")
-    } else if section("sim.radios").is_some_and(|radios| radios.get(radio).is_some()) {
-        Some("sim.radios")
-    } else if names(section("sim.faults"), &["target"]) {
-        Some("sim.faults")
-    } else {
-        None
+/// Refuses any `sim.*` section of an environment with a real radio, `sim.seed` included (UR-12): no Run with one holds a simulated radio (KC-2a), so the section would have no effect.
+/// It needs the document alone, so a runtime calls it before it opens a device; `prepare` calls it too, for an embedding that does not.
+pub fn check_simulation(environment: &BTreeMap<Namespace, Json>) -> Result<(), ModuleError> {
+    let simulation = Namespace::parse("sim").expect("a section name");
+    match environment.keys().find(|name| name.is_under(&simulation)) {
+        Some(name) => Err(rejected(format!("UR-12: `{name}` has no effect on a real radio; remove it"))),
+        None => Ok(()),
     }
 }
 
@@ -447,6 +442,7 @@ impl UhdRadio {
             join_seam: JoinSeam::default(),
             reopened: None,
             prepare_called: false,
+            resource: String::new(),
             prepared: None,
             running: None,
             stopped: false,
@@ -648,12 +644,11 @@ impl Provider for UhdRadio {
         if std::mem::replace(&mut self.prepare_called, true) {
             return Err(rejected("UR-12: prepare was already called; one fragment per instance"));
         }
+        self.resource = f.id.to_string();
         if f.instance != crate::module_ref() || f.role != Role::Provider {
             return Err(rejected("UR-12: the fragment is not this Module's Provider"));
         }
-        if let Some(section) = simulation_of(&ctx.environment, &f.id) {
-            return Err(rejected(format!("UR-12: {section} names `{}`, a real radio, and nothing simulates one; remove the entry", f.id)));
-        }
+        check_simulation(&ctx.environment)?;
         let requested: Requested = f
             .content
             .get("requested")
@@ -843,7 +838,7 @@ impl Provider for UhdRadio {
         };
         let s = core.start_up.load(Ordering::Acquire);
         if t0 < s {
-            let payload = serde_json::to_value(LateCommandPayload { key: None, requested: core.at(t0), applied: core.at(s) }).expect("a payload");
+            let payload = serde_json::to_value(LateCommandPayload { requested: core.at(t0), applied: core.at(s) }).expect("a payload");
             core.emit(&core.id, kinds::LATE_COMMAND, Severity::Warning, payload);
             return Err(rejected(format!(
                 "UR-15: the start at {t0} precedes the device's start-up at {s}; the profile needs ezsdr.time.start_lead_ns ≥ {}",
@@ -869,7 +864,8 @@ impl Provider for UhdRadio {
         let mut from_control_rx: Vec<Option<_>> = from_control_rx.into_iter().map(Some).collect();
         self.running = Some(Running { to_tx, to_rx: to_rx.clone(), threads: Vec::new() });
         // The streams' timelines first, which uhd-rx and uhd-tx read from their first turn.
-        let control = Control::new(core.clone(), actions, config, self.monitored(), start);
+        let mut control = Control::new(core.clone(), actions, config, self.monitored(), start);
+        control.resource = self.resource.clone();
         let mut failed = None;
         for stream in &rx_streams {
             // UR-29, UR-15: a loss an earlier stream's owner has published stops the start

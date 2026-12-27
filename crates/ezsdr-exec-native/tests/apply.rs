@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use common::*;
 use ezsdr_exec_native::NativeExecutor;
-use ezsdr_kernel::event::{Action, Event, EventKind, EventSource, Severity, Target};
+use ezsdr_kernel::event::{Action, ComponentActionRefusedPayload, Event, EventKind, EventSource, Severity, Target};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{ExecutionClass, Executor, StopMode, UpdateClass};
 use ezsdr_kernel::time::TimePoint;
@@ -220,7 +220,7 @@ fn nx_08_a_stop_action_stops_the_component_once_and_it_is_never_stepped_again() 
     let l = log();
     assert!(l.contains(&"stop:a:Orderly".to_owned()) && !l.contains(&"step:a@100".to_owned()) && l.contains(&"step:b@100".to_owned()), "{l:?}");
 
-    // Later Actions for the stopped component are dropped, book no wake and fail nothing.
+    // Later Actions for the stopped component are refused with an event, book no wake and fail nothing.
     h.actions.push(update("a", "k", 1, UpdateClass::BlockBoundary, None));
     h.actions.push(set_timer("a", at(150), 2));
     h.actions.push(stop_component("a"));
@@ -240,6 +240,26 @@ fn nx_08_a_stop_action_stops_the_component_once_and_it_is_never_stepped_again() 
     executor.cleanup();
     executor.cleanup();
     assert_eq!(log().iter().filter(|l| l.starts_with("cleanup:")).collect::<Vec<_>>(), vec!["cleanup:a", "cleanup:b"]);
+}
+
+#[test]
+fn nx_08_an_update_or_a_timer_for_a_stopped_component_is_refused_and_a_second_stop_is_silent() {
+    for class in CLASSES {
+        let h = Harness::with_rows(&[(0, "a")]);
+        let mut executor = prepared(&h, class, &["a"], &[("k", BB)]);
+        h.actions.push(stop_component("a"));
+        executor.step(at(10)).unwrap();
+        h.actions.push(update("a", "k", 1, UpdateClass::BlockBoundary, None));
+        h.actions.push(set_timer("a", at(150), 2));
+        h.actions.push(stop_component("a"));
+        executor.step(at(20)).unwrap();
+        let refusals = h.refusals();
+        let bodies: Vec<_> = refusals.iter().map(|e| ComponentActionRefusedPayload::from_payload(&e.payload).unwrap()).map(|p| (p.action, p.violations, p.check)).collect();
+        assert_eq!(bodies, [(2, 1, "ezsdr.component_stopped".to_owned()), (1, 1, "ezsdr.component_stopped".to_owned())], "{class:?}");
+        assert!(refusals.iter().all(|e| e.severity == Severity::Warning && e.time == at(20)), "{refusals:?}");
+        assert_eq!(h.refused_count(0, "a"), Some(2), "{class:?}");
+        assert_eq!(h.time.next_due(), None, "a refused timer books nothing");
+    }
 }
 
 #[test]

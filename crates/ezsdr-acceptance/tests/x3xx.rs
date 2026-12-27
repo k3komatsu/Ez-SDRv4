@@ -35,7 +35,7 @@ fn uhd_binding(mut selector: BTreeMap<Ident, Value>) -> Binding {
 }
 
 /// The capability keys that come from the layout's board: the ones D3 asks about.
-const BOARD_KEYS: [&str; 19] = [
+const BOARD_KEYS: [&str; 17] = [
     "radio.rx.c0.frequency_hz",
     "radio.tx.c0.frequency_hz",
     "radio.rx.s0.sample_rate_hz",
@@ -50,8 +50,6 @@ const BOARD_KEYS: [&str; 19] = [
     "radio.tx.c0.antenna",
     "radio.rx.c0.phase_behavior_on_retune",
     "radio.tx.c0.phase_behavior_on_retune",
-    "radio.rx.c0.path_delay_samples",
-    "radio.tx.c0.path_delay_samples",
     "radio.full_duplex",
     "radio.hardware_time",
     "radio.rx.block_len",
@@ -65,28 +63,33 @@ fn default_of(provider: &dyn Provider, key: &str) -> Value {
     report.applied[&Key::parse(key).unwrap()].clone()
 }
 
-#[test]
-fn s1a_d4_the_uhd_provider_answers_the_path_delay_alike() {
+/// Both Providers' refusals of `requires` on one UBX receive and transmit channel.
+fn refusals_of(key: &str, constraint: Constraint) -> [Vec<String>; 2] {
     let elements = vec!["0:A:ubx:0".to_owned()];
     let selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
     let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
     let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
-    let key = Key::parse("radio.tx.c0.path_delay_samples").unwrap();
-    let ask = |provider: &dyn Provider, value: i64| {
-        let request = Requested { resource: provider.instance().id.clone(), constraints: BTreeMap::from([(key.clone(), Constraint::Eq { value: Scalar::Int(value) })]) };
-        provider.coerce(&request).unwrap()
-    };
-    for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
-        let rejected = ask(provider, 44);
-        assert_eq!(rejected.rejected.len(), 1, "44 is judged against the declared 45: {rejected:?}");
-        assert!(!rejected.applied.contains_key(&key));
-        let admitted = ask(provider, 45);
-        assert!(admitted.rejected.is_empty(), "45 is the declared delay: {admitted:?}");
-        assert_eq!(admitted.applied[&key], Value::from(45));
+    [&mock as &dyn Provider, &uhd as &dyn Provider].map(|provider| {
+        let request = Requested { resource: provider.instance().id.clone(), constraints: BTreeMap::from([(Key::parse(key).unwrap(), constraint.clone())]) };
+        provider.coerce(&request).unwrap().rejected.into_iter().map(|refusal| refusal.reason).collect()
+    })
+}
+
+#[test]
+fn rm_09_a_requirement_of_a_repeatable_phase_is_refused_by_both_providers() {
+    let why = "RM-8: the device declares \"random\"";
+    for wanted in ["random_unless_timed_tune", "deterministic"] {
+        let refused = refusals_of("radio.rx.c0.phase_behavior_on_retune", Constraint::Eq { value: Scalar::from(wanted) });
+        assert_eq!(refused, [vec![why.to_owned()], vec![why.to_owned()]], "{wanted}");
     }
-    let reasons = |provider: &dyn Provider| ask(provider, 44).rejected.iter().map(|refusal| (refusal.key.clone(), refusal.reason.clone())).collect::<Vec<_>>();
-    assert_eq!(reasons(&mock), reasons(&uhd), "the two Providers answer the path delay constraint alike");
+    assert_eq!(refusals_of("radio.tx.c0.phase_behavior_on_retune", Constraint::Eq { value: Scalar::from("random") }), [Vec::<String>::new(), Vec::new()]);
+}
+
+#[test]
+fn rm_23_neither_provider_declares_a_path_delay() {
+    let refused = refusals_of("radio.tx.c0.path_delay_samples", Constraint::Eq { value: Scalar::Int(45) });
+    assert_eq!(refused, [vec!["RM-4: not a radio key".to_owned()], vec!["RM-4: not a radio key".to_owned()]]);
 }
 
 #[test]
@@ -225,19 +228,18 @@ fn d3_a_layout_without_receive_channels_requests_none_on_both_providers() {
 }
 
 #[test]
-fn d3_a_cbx_layout_is_not_coherent_on_either_provider() {
+fn d3_no_layout_is_coherent_on_either_provider() {
     // A layout describes the board's per-channel phase behavior instead of a direction-wide
     // `radio.rx.coherent` capability (design 33 D13).
     let elements = |board: &str| vec![format!("0:A:{board}:0"), format!("0:B:{board}:0")];
-    for (board, front, coherent) in [("cbx", "CBX-120", false), ("ubx", "UBX", true)] {
+    for (board, front) in [("cbx", "CBX-120"), ("ubx", "UBX")] {
         let channels = elements(board);
         let selector = ezsdr_acceptance::layout::x3xx_selector(&channels, &channels);
         let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec![front, front], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
         let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
         for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
-            let phase = if coherent { "random_unless_timed_tune" } else { "random" };
-            assert_eq!(default_of(provider, "radio.rx.c0.phase_behavior_on_retune"), Value::from(phase), "{board}");
+            assert_eq!(default_of(provider, "radio.rx.c0.phase_behavior_on_retune"), Value::from("random"), "{board}");
             let request =
                 Requested { resource: provider.instance().id.clone(), constraints: BTreeMap::from([(Key::parse("radio.rx.coherent").unwrap(), Constraint::Eq { value: Scalar::from(true) })]) };
             let report = provider.coerce(&request).unwrap();
@@ -427,7 +429,7 @@ fn d3_two_devices_the_two_providers_describe_the_layout_alike() {
     assert_described_alike(&mock, &uhd, 2, "ubx + cbx");
     for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
         let capabilities = &provider.instance().tree.capabilities;
-        for (name, phase, hz) in [("rx.c0", "random", 2.45e9), ("rx.c1", "random_unless_timed_tune", 1e9), ("tx.c0", "random_unless_timed_tune", 1e9), ("tx.c1", "random", 2.45e9)] {
+        for (name, phase, hz) in [("rx.c0", "random", 2.45e9), ("rx.c1", "random", 1e9), ("tx.c0", "random", 1e9), ("tx.c1", "random", 2.45e9)] {
             assert_eq!(capabilities[&key_of(&format!("radio.{name}.phase_behavior_on_retune"))], CapabilityValue::One { value: Scalar::from(phase) }, "{name}");
             assert_eq!(default_of(provider, &format!("radio.{name}.frequency_hz")), Value::num(hz).unwrap(), "{name}");
         }

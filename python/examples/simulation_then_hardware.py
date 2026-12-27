@@ -22,7 +22,7 @@ import re
 import numpy as np
 
 import ezsdr
-from _common import profile, pyplot, rx_gain_db, save, tx_gains
+from _common import SIM_PATH_DELAY, profile, pyplot, rx_gain_db, save, tx_gains
 
 L = 1024
 AMPLITUDE = 0.05  # the chirp's, so its power is -26 dBFS
@@ -75,10 +75,10 @@ def main(quick=False, runs_dir=None, figures=True):
             print(f"tx gain {g:4.1f} dB, measured: delay {delay} samples, loop gain {gain:.2f} dB, SNR {snr:.1f} dB")
             rows.append((None, None, delay, gain, snr))
             continue
-        want_delay = round(expect["delay_ns"] * 1e-9 * rate) + expect["radio_path_delay_samples"]
+        want_delay = round(expect["delay_ns"] * 1e-9 * rate) + SIM_PATH_DELAY
         want_gain = expect["coupling_db"] + g + rx_gain_db()
         # The chirp's power is 20 log10(AMPLITUDE) dBFS; the noise is referred to the receiver's input, so the SNR is their difference.
-        want_snr = 20 * np.log10(AMPLITUDE) + expect["coupling_db"] + g - expect["noise_dbfs"]  # the receive gain scales signal and noise alike
+        want_snr = 20 * np.log10(AMPLITUDE) + expect["coupling_db"] + g - expect["noise_dbfs_at_0db_gain"]  # the receive gain scales signal and noise alike
         print(f"tx gain {g:4.1f} dB: delay {delay} (set {want_delay}) samples, loop gain {gain:6.2f} (set {want_gain}) dB, SNR {snr:5.1f} (set {want_snr:5.1f}) dB")
         rows.append((want_snr, want_delay, delay, gain, snr))
     reason = refusal(prof, runs_dir)

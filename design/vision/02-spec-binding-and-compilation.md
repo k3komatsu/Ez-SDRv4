@@ -25,10 +25,6 @@ Example:
         "radio.rx.c1.stream":   { "kind": "eq",  "value": 0 },
         "radio.rx.c2.stream":   { "kind": "eq",  "value": 0 },
         "radio.rx.c3.stream":   { "kind": "eq",  "value": 0 },
-        "radio.rx.c0.phase_behavior_on_retune": { "kind": "eq", "value": "random_unless_timed_tune" },
-        "radio.rx.c1.phase_behavior_on_retune": { "kind": "eq", "value": "random_unless_timed_tune" },
-        "radio.rx.c2.phase_behavior_on_retune": { "kind": "eq", "value": "random_unless_timed_tune" },
-        "radio.rx.c3.phase_behavior_on_retune": { "kind": "eq", "value": "random_unless_timed_tune" },
         "radio.tx.c0.stream":   { "kind": "eq",  "value": 0 },
         "radio.full_duplex":    { "kind": "eq",  "value": true },
         "radio.rx.s0.sample_rate_hz": { "kind": "eq", "value": 20000000 },
@@ -40,7 +36,7 @@ Example:
 }
 ```
 
-The keys under `requires` are defined by the Radio Model (Vocabulary), not by the Kernel. Four receive channels belong to stream 0, each with an explicit retune-phase requirement; a single channel count cannot express that layout. The example expresses a coherent sensing-array intent, not just sample alignment: with `random_unless_timed_tune`, coherence holds only for a segment after the Run successfully timed-tunes every channel, and the Provider records the attained basis and validity in its Manifest. The Spec's per-channel capability constraints express the requirement but cannot assert that a particular Run achieved coherence. The Kernel matcher is generic: it compares constraints with declared capabilities and asks the Provider whether a value can be coerced.
+The keys under `requires` are defined by the Radio Model (Vocabulary), not by the Kernel. Four receive channels belong to stream 0; a single channel count cannot express that layout. A Spec can also require a retune-phase behaviour per channel (`radio.rx.c0.phase_behavior_on_retune`). A coherent sensing array needs more than sample alignment: with `random_unless_timed_tune`, coherence holds only for a segment after the Run successfully timed-tunes every channel. No X3x0 radio declares that today, because no timed tune is applied, so such a requirement is refused; a capability constraint expresses the requirement but cannot assert that a particular Run achieved coherence. The Kernel matcher is generic: it compares constraints with declared capabilities and asks the Provider whether a value can be coerced.
 
 ## Resources are composite
 
@@ -101,7 +97,7 @@ environment:
   sim.channel:                           # SimulationChannel: a coupling matrix (§16)
     couplings:                           # one path per TX channel → RX channel, explicit ends
       - { tx: radio, tx_channel: 0, rx: radio, rx_channel: 1, gain_db: -30, delay_ns: 37 }
-    noise_dbfs: { radio: -60 }           # receiver noise power per receiving fragment, not an SNR
+    noise_dbfs_at_0db_gain: { radio: -60 }  # receiver noise power per receiving fragment at 0 dB gain, not an SNR
   sim.faults:                            # fault schedule read by its target Provider (§17)
     - at_ns: 2500000000                  # nanoseconds after T0
       fault: rx_overflow

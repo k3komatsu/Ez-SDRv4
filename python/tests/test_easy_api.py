@@ -1076,7 +1076,7 @@ class EasyApi(unittest.TestCase):
             y = sdr.rx.capture(3000, at=dict(at, ticks=at["ticks"] - 1_000_000))
         self.assertEqual(entry["action"]["at"], at)
         # Silence until `at`, then the waveform from its first sample (1 Msps on a 1 GHz root),
-        # after the `x3xx` 45-sample transmit path delay (MR-3, RM-23); on time, so no TIME_ERROR.
+        # after the `x3xx` 45-sample transmit path delay (MR-44); on time, so no TIME_ERROR.
         start = 1000 + 45
         np.testing.assert_allclose(y[:start], 0, atol=1e-6)
         offset, _ = rotation(y[start:], x)

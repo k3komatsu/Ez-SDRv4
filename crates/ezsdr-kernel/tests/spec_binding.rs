@@ -5451,12 +5451,8 @@ fn sb_30_the_check_sees_each_fragment_s_own_value() {
 }
 
 #[test]
-fn sb_30_an_output_s_params_are_checked_at_validate() {
-    // SB-30's first point is per fragment: one entry per Spec resource, and one per
-    // output holding its `params`. A recorder's `prepare` reports an empty `effective`
-    // (spec 16's Sink), so `validate` is the only point at which a check ever sees an
-    // output's `params`: with the entry gone, a capture whose requested parameters
-    // exceed the envelope was admitted and every check ran over the resources alone.
+fn sb_30_a_check_is_given_the_resources_alone_at_validate() {
+    // An output's `params` are not part of `validate`'s configuration: 40 under a ceiling of 30 is not judged there.
     let mut fx = Fixture::new();
     fx.checks.register(std::sync::Arc::new(TestLimitsCheck::new()));
     let sink = cf32_sink();
@@ -5470,10 +5466,8 @@ fn sb_30_an_output_s_params_are_checked_at_validate() {
     profile.environment = [(ns("test.limits"), serde_json::json!({ "max_grid": 30.0 }))].into_iter().collect();
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("runs");
-    assert!(!admission.is_admitted(), "{admission:?}");
-    assert!(admission.violations.iter().any(|v| v.check == ns("test.limits") && v.reason.starts_with("rec: ") && v.requested == Some(Value::num(40.0).unwrap())), "{:?}", admission.violations);
+    assert!(admission.is_admitted(), "{admission:?}");
 }
 
 #[test]
@@ -5871,7 +5865,7 @@ fn sb_7_a_one_ulp_eq_on_a_non_coercible_key_is_refused_at_validate() {
     let providers = one_provider("radio", &p);
     let spec = one_resource_spec(&[("test.gain", eq_num(next_up(1.0)))], None);
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
-    assert!(admission.rejected.iter().any(|r| r.key == key("test.gain") && r.reason.starts_with("SB-7: ")), "{admission:?}");
+    assert!(admission.rejected.iter().any(|r| r.key == key("test.gain") && r.reason.starts_with("SB-7: the declared capability {\"kind\":\"one\",\"value\":1.0} ")), "{admission:?}");
     assert!(validate(&one_resource_spec(&[("test.gain", eq_num(1.0))], None), &profile, &fx.inputs(&providers)).unwrap().is_admitted());
 }
 

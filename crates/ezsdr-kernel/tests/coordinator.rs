@@ -4354,6 +4354,24 @@ fn kf_03_a_child_records_the_parents_host_clock() {
 }
 
 #[test]
+fn rs_38_a_manifest_records_the_build_its_runtime_gave_and_a_child_the_parents() {
+    // RS-38: `run.build` is what the Assembly gave, absent without one; a child records the parent's, whatever its own Assembly holds.
+    let build = ezsdr_kernel::manifest::BuildInfo { program: "test-program".to_owned(), version: "1.2.3".to_owned(), revision: Some("0".repeat(40)), modified: Some(true) };
+    for given in [Some(build), None] {
+        let mut assembly = child_assembly();
+        assembly.build = given.clone();
+        let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
+        let mut own = child_assembly();
+        own.build = Some(ezsdr_kernel::manifest::BuildInfo { program: "child-program".to_owned(), version: "9".to_owned(), revision: None, modified: None });
+        let (_, child) = run.run_child(&spec_one(), &profile_one(), own, &mut drive_to(100)).unwrap();
+        assert_eq!(child.expect("admitted").run.build, given);
+        let manifest = run.finish_checked();
+        assert_eq!(manifest.run.build, given);
+        assert_eq!(serde_json::to_value(&manifest).unwrap()["run"].get("build").is_some(), given.is_some(), "absent, not null");
+    }
+}
+
+#[test]
 fn kf_03_the_parents_checks_judge_the_child() {
     // A child whose Assembly registers no check is still judged by the parent's, under
     // the section it had to copy (Phase 6 Review H, P1-2).

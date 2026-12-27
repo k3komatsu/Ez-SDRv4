@@ -86,7 +86,7 @@ impl Stage for Panics {
 }
 
 fn test_stage(id: &str, make: Make) -> StageImpl {
-    StageImpl { id: id.to_owned(), hash: format!("{id} 1"), make }
+    StageImpl::new(id, format!("{id} 1"), make)
 }
 
 fn test_stages() -> Vec<StageImpl> {
@@ -98,7 +98,7 @@ fn test_stages() -> Vec<StageImpl> {
 }
 
 fn named(id: &str) -> Value {
-    json!({ "model": id, "hash": format!("{id} 1") })
+    json!({ "model": id, "version": format!("{id} 1") })
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn mr_44_a_stage_make_that_panics_at_prepare_fails_the_prepare() {
 
 #[test]
 fn ch_13_a_stage_run_is_reproduced_by_its_seed() {
-    let chain = || vec![json!({ "model": "lab.phase_noise", "hash": "lab.phase_noise 1", "linewidth_hz": 1.0e4 })];
+    let chain = || vec![json!({ "model": "lab.phase_noise", "version": "lab.phase_noise 1", "linewidth_hz": 1.0e4 })];
     // `ideal` has no random local oscillator, so without a stage the seed changes nothing in the capture: what differs between seeds is the stage's own stream (an `x3xx` LO phase follows the seed too).
     let capture_of = |name: &str, seed: u64, chain: Vec<Value>| {
         let (manifest, _temp) = manifest_of(name, "ideal", seed, "rx", chain.clone(), lab::stages(), Some(8_000));
@@ -200,7 +200,7 @@ fn front_end_run_ended(name: &str, fail_at: usize, panic_at: usize, end: i64, mi
     let environment = json!({
         "sim.seed": 0,
         "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] },
-        "sim.radios": { "radio": { "frontend": { "model": "test.fe", "hash": "test.fe 1", "k": 3 } } },
+        "sim.radios": { "radio": { "frontend": { "model": "test.fe", "version": "test.fe 1", "k": 3 } } },
     });
     let temp = rig::TempDir::new(name);
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, environment);
@@ -219,7 +219,7 @@ fn mr_45_a_front_end_failure_fails_the_run() {
     assert_eq!(reason, "KC-30: radio: MR-45: sim.radios.radio.frontend (test.fe) read tx(9, 0), beyond its 2 transmit channels");
     assert_eq!(manifest.termination.cleanup_failures.len(), 0, "the Run was ended in order");
     assert_eq!(RECEIVES.load(Ordering::SeqCst), 3_000, "nothing called the front end after the failure");
-    assert_eq!(manifest.binding.body["environment"]["sim.radios"]["radio"]["frontend"], json!({ "model": "test.fe", "hash": "test.fe 1", "k": 3 }));
+    assert_eq!(manifest.binding.body["environment"]["sim.radios"]["radio"]["frontend"], json!({ "model": "test.fe", "version": "test.fe 1", "k": 3 }));
 }
 
 /// MR-45, KC-30: a Run that ends in the middle of a block (`advance_to` books the end, then `finish`) publishes the rest of that block in the Orderly Stop's own `stop_at`; a front end that fails there is a
@@ -312,13 +312,13 @@ fn two_readers(x: &str, readers: [&str; 2], ids: [&str; 2], lost: Option<&str>, 
             { "tx": x, "tx_channel": 0, "rx": readers[1], "rx_channel": 0, "gain_db": 0.0, "delay_ns": 1_000 }
         ] },
         "sim.radios": {
-            readers[0]: { "frontend": { "model": "test.fe2", "hash": "test.fe2 1", "radio": readers[0], "how": how } },
-            readers[1]: { "frontend": { "model": "test.fe2", "hash": "test.fe2 1", "radio": readers[1], "how": how } }
+            readers[0]: { "frontend": { "model": "test.fe2", "version": "test.fe2 1", "radio": readers[0], "how": how } },
+            readers[1]: { "frontend": { "model": "test.fe2", "version": "test.fe2 1", "radio": readers[1], "how": how } }
         },
     });
     if how == "radiate-panic" {
         // The transmitter has the front end; the readers have none.
-        environment["sim.radios"] = json!({ x: { "frontend": { "model": "test.fe2", "hash": "test.fe2 1", "radio": x, "how": how } } });
+        environment["sim.radios"] = json!({ x: { "frontend": { "model": "test.fe2", "version": "test.fe2 1", "radio": x, "how": how } } });
     }
     if let Some(target) = lost {
         environment["sim.faults"] = json!([{ "at_ns": 1_999_001, "fault": "device_lost", "target": target }]);

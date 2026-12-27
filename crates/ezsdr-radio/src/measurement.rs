@@ -5,14 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use ezsdr_kernel::module_api::ProfileRef;
 use ezsdr_kernel::spec::{Ident, Key, Value as SelectorValue};
 use ezsdr_kernel::stream::Direction;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::device::Grid;
 use crate::{Concrete, channels, keys};
 
 /// The one measurement-record schema this version reads and writes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Schema {
     /// `ezsdr.radio.measurement.v1`.
     #[serde(rename = "ezsdr.radio.measurement.v1")]
@@ -20,7 +19,7 @@ pub enum Schema {
 }
 
 /// Whether a record came from hardware or a fake device.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// A physical device.
@@ -30,7 +29,7 @@ pub enum Source {
 }
 
 /// The recorded load condition.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Load {
     /// No added load.
@@ -40,7 +39,7 @@ pub enum Load {
 }
 
 /// One device's identifying details in a measurement record.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Device {
     /// The device serial.
@@ -54,7 +53,7 @@ pub struct Device {
 }
 
 /// The host and network-configuration script used for a measurement.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
     /// The host name.
@@ -66,7 +65,7 @@ pub struct Host {
 }
 
 /// One declared stream reference in a condition.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamRef {
     /// The stream direction.
@@ -76,7 +75,7 @@ pub struct StreamRef {
 }
 
 /// The channels and sample rate used by one stream in a condition.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamCondition {
     /// The stream direction.
@@ -90,7 +89,7 @@ pub struct StreamCondition {
 }
 
 /// The active stream layout and concurrency for one measurement condition.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Condition {
     /// The condition's unique identifier within the record.
@@ -104,7 +103,7 @@ pub struct Condition {
 }
 
 /// A finite or stepped set of values measured for a containment key.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GridValue {
     /// An explicit, ascending set.
@@ -163,7 +162,7 @@ impl GridValue {
 }
 
 /// The JSON shape of a measured worst value.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Worst {
     /// A finite numeric result.
@@ -179,7 +178,7 @@ pub enum Worst {
 }
 
 /// A measured value or an explicit statement that it was not measured.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ValueRecord {
     /// The worst observed value for one capability key.
@@ -213,7 +212,7 @@ impl ValueRecord {
 }
 
 /// A non-capability observation kept with its test result.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     /// The observation name.
@@ -233,7 +232,7 @@ pub struct Observation {
 }
 
 /// One hardware measurement run for one device and selector layout.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     /// The exact schema identifier, rejected on deserialization if unsupported.
@@ -321,7 +320,6 @@ pub fn rule(key: &str) -> Option<Rule> {
         Concrete::Channel { leaf: "frequency_hz" | "gain_db" | "antenna", .. } | Concrete::Stream { .. } => Some(Subset),
         Concrete::Channel { leaf: "frequency_step_hz" | "gain_step_db", .. } => Some(LowerBound),
         Concrete::Channel { leaf: "phase_behavior_on_retune", .. } => Some(Guarantee),
-        Concrete::Channel { leaf: "path_delay_samples", .. } => Some(Equal),
         Concrete::Channel { leaf: "stream", .. } => Some(NotCompared),
         _ => None,
     }
@@ -355,7 +353,6 @@ fn profile_value(description: &channels::Description, key: &Key) -> Option<Worst
                     "frequency_step_hz" => Worst::Number(channel.frequency.step()),
                     "gain_step_db" => Worst::Number(channel.gain.step()),
                     "phase_behavior_on_retune" => Worst::Text(channel.phase_behavior_on_retune.clone()),
-                    "path_delay_samples" => Worst::Number(channel.path_delay_samples as f64),
                     _ => return None,
                 })
             }

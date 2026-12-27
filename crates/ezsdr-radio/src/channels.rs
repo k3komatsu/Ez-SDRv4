@@ -93,8 +93,6 @@ pub struct Channel {
     pub phase_behavior_on_retune: String,
     /// RM-30's default frequency.
     pub default_frequency_hz: f64,
-    /// `radio.{rx,tx}.c<n>.path_delay_samples` (RM-23).
-    pub path_delay_samples: i64,
 }
 
 /// A radio description built from a layout (RM-29): the motherboard's values and one
@@ -582,7 +580,6 @@ impl Description {
                 capabilities.insert(channel_setting(direction, number, "frequency_step_hz"), one(num(channel.frequency.step())));
                 capabilities.insert(channel_setting(direction, number, "gain_step_db"), one(num(channel.gain.step())));
                 capabilities.insert(channel_setting(direction, number, "phase_behavior_on_retune"), one(Scalar::from(channel.phase_behavior_on_retune.as_str())));
-                capabilities.insert(channel_setting(direction, number, "path_delay_samples"), one(Scalar::Int(channel.path_delay_samples)));
             }
             for k in 0..channels.len() {
                 capabilities.insert(stream_setting(direction, k as u32), rates(direction.grid(self)));
@@ -716,8 +713,8 @@ impl Description {
                 let capability = match leaf {
                     "frequency_step_hz" => CapabilityValue::One { value: num(channel.frequency.step()) },
                     "gain_step_db" => CapabilityValue::One { value: num(channel.gain.step()) },
-                    "phase_behavior_on_retune" => CapabilityValue::One { value: Scalar::from(channel.phase_behavior_on_retune.as_str()) },
-                    _ => CapabilityValue::One { value: Scalar::Int(channel.path_delay_samples) },
+                    // RM-4: `phase_behavior_on_retune`, the one channel key left.
+                    _ => CapabilityValue::One { value: Scalar::from(channel.phase_behavior_on_retune.as_str()) },
                 };
                 coerce_capability(key, constraint, &capability, report);
                 return;
@@ -933,9 +930,9 @@ impl Channel {
             gain: front_end.gain(),
             antennas: if receive { rx_antennas } else { tx_antennas },
             default_antenna: front_end.default_antenna(receive),
-            phase_behavior_on_retune: front_end.phase_behavior_on_retune().to_owned(),
+            // RM-9: every tune is untimed (UR-12), so no board's phase is repeatable.
+            phase_behavior_on_retune: "random".to_owned(),
             default_frequency_hz: front_end.default_frequency_hz(),
-            path_delay_samples: front_end.path_delay_samples(receive),
         }
     }
 
@@ -948,7 +945,6 @@ impl Channel {
             default_antenna: if receive { "RX2" } else { "TX/RX" }.to_owned(),
             phase_behavior_on_retune: "deterministic".to_owned(),
             default_frequency_hz: 1_000_000_000.0,
-            path_delay_samples: 0,
         }
     }
 }

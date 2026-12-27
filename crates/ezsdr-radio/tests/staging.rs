@@ -140,14 +140,14 @@ fn rm_21_a_peer_stream_s_state_does_not_matter() {
 fn rm_21_a_channel_in_no_stream_an_instant_or_another_key_is_refused() {
     let mut staging = staging();
     let frequency = key("radio.rx.c0.frequency_hz");
-    assert_eq!(staging.set(&key("radio.rx.c2.frequency_hz"), num(2.0e9), false, 0, NEVER, IDLE), Err(Refusal::NoStream(2)));
-    assert_eq!(staging.set(&key("radio.rx.c5.frequency_hz"), num(2.0e9), false, 0, NEVER, IDLE), Err(Refusal::NoStream(5)), "a channel the configuration does not hold is in no stream");
+    assert_eq!(staging.set(&key("radio.rx.c2.frequency_hz"), num(2.0e9), false, 0, NEVER, IDLE), Err(Refusal::NoStream("receive", 2)));
+    assert_eq!(staging.set(&key("radio.rx.c5.frequency_hz"), num(2.0e9), false, 0, NEVER, IDLE), Err(Refusal::NoStream("receive", 5)), "a channel the configuration does not hold is in no stream");
     assert_eq!(staging.set(&frequency, num(2.0e9), true, 0, NEVER, IDLE), Err(Refusal::Instant));
     for other in ["radio.rx.s0.sample_rate_hz", "radio.rx.c0.stream", "radio.rx.c0.frequency_step_hz", "radio.full_duplex", "sim.seed"] {
         assert_eq!(staging.set(&key(other), num(1.0), false, 0, NEVER, IDLE), Err(Refusal::NotStaged), "{other}");
     }
     // A distinct reason per cause, each naming the rule.
-    let reasons: Vec<String> = [Refusal::Instant, Refusal::NotStaged, Refusal::NoStream(2), Refusal::Streaming { channel: 0, stream: 0 }].iter().map(Refusal::reason).collect();
+    let reasons: Vec<String> = [Refusal::Instant, Refusal::NotStaged, Refusal::NoStream("receive", 2), Refusal::Streaming { channel: 0, stream: 0 }].iter().map(Refusal::reason).collect();
     assert!(reasons.iter().all(|reason| reason.starts_with("RM-21: ")), "{reasons:?}");
     assert_eq!(reasons.iter().collect::<std::collections::BTreeSet<_>>().len(), 4);
     assert!(reasons[0].contains("instant") && reasons[1].contains("only") && reasons[2].contains("no stream") && reasons[3].contains("send Stop first"));
@@ -339,7 +339,8 @@ fn rm_21_a_transmit_value_with_an_instant_or_a_rate_or_no_stream_is_refused() {
     let frequency = key("radio.tx.c0.frequency_hz");
     assert_eq!(staging.set(&frequency, num(2.0e9), true, 0, NEVER, IDLE), Err(Refusal::Instant));
     assert_eq!(staging.set(&key("radio.tx.s0.sample_rate_hz"), num(2.0e6), false, 0, NEVER, IDLE), Err(Refusal::NotStaged));
-    assert_eq!(staging.set(&key("radio.tx.c2.frequency_hz"), num(2.0e9), false, 0, NEVER, IDLE), Err(Refusal::NoStream(2)));
+    let refused = staging.set(&key("radio.tx.c2.frequency_hz"), num(2.0e9), false, 0, NEVER, IDLE).unwrap_err();
+    assert_eq!(refused.reason(), "RM-21: transmit channel 2 is in no stream, so no start would use the value");
     assert_eq!(staging.tx_snapshot(0), (0, staging.snapshot()), "nothing was staged");
     assert_eq!(staging.snapshot()[&frequency], num(1.0e9));
 }

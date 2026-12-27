@@ -375,7 +375,7 @@ fn try_step(world: &World, radio: &mut Radio, tick: i64) -> Result<ezsdr_kernel:
 fn loopback(noise: Option<f64>) -> serde_json::Value {
     let mut channel = json!({ "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] });
     if let Some(noise) = noise {
-        channel["noise_dbfs"] = json!({ "radio": noise });
+        channel["noise_dbfs_at_0db_gain"] = json!({ "radio": noise });
     }
     json!({ "sim.channel": channel })
 }
@@ -1170,7 +1170,7 @@ fn ch_09_the_receive_output_does_not_depend_on_the_stepping_order() {
     let run = |a_first: bool| {
         let world = World::new(json!({ "sim.seed": 5, "sim.channel": {
             "couplings": [{ "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": 0.0 }],
-            "noise_dbfs": { "b": -60.0 }
+            "noise_dbfs_at_0db_gain": { "b": -60.0 }
         } }));
         let mut a = prepare(&world, Options { fragment: "a", id: "dev_a", ..Options::default() }).unwrap();
         let mut b = prepare(&world, Options { fragment: "b", id: "dev_b", ..Options::default() }).unwrap();
@@ -1468,7 +1468,7 @@ fn mr_25_a_stop_on_a_sample_instant_does_not_transmit_that_sample() {
 fn mr_31_the_medium_takes_the_run_s_seed() {
     let sigma = (10f64.powf(-20.0 / 10.0) / 2.0).sqrt();
     for seed in [7u64, 8] {
-        let world = World::new(json!({ "sim.seed": seed, "sim.channel": { "couplings": [], "noise_dbfs": { "radio": -20.0 } } }));
+        let world = World::new(json!({ "sim.seed": seed, "sim.channel": { "couplings": [], "noise_dbfs_at_0db_gain": { "radio": -20.0 } } }));
         let mut radio = prepare(&world, Options::default()).unwrap();
         radio.mock.arm().unwrap();
         radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
@@ -1489,25 +1489,27 @@ fn mr_35_the_receive_gain_scales_the_noise_with_the_signal() {
     // 0 dB test cannot tell the two apart — the noise is the only thing here.
     let sigma = (10f64.powf(-20.0 / 10.0) / 2.0).sqrt();
     let seed = 7u64;
-    let world = World::new(json!({ "sim.seed": seed, "sim.channel": { "couplings": [], "noise_dbfs": { "radio": -20.0 } } }));
-    let constraints = [("radio.rx.c0.gain_db", eq(Scalar::try_from(6.0).unwrap()))];
-    let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
-    radio.mock.arm().unwrap();
-    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
-    step(&world, &mut [&mut radio], 0);
-    step(&world, &mut [&mut radio], 2_000_001);
-    let (g1, g2) = ezsdr_sim::channel::gaussian_pair(&mut SimRng::new(seed, "sim.channel/radio/0"));
-    let up = 10f64.powf(6.0 / 20.0);
-    let (k, re, im) = radio.received(0)[0];
-    assert_eq!(k, 0);
-    assert_eq!(
-        (re.to_bits(), im.to_bits()),
-        (wire(up * sigma * g1).to_bits(), wire(up * sigma * g2).to_bits()),
-        "the receive gain must scale the noise: ({re}, {im}) vs ({}, {})",
-        up * sigma * g1,
-        up * sigma * g2
-    );
-    assert_ne!(wire(up * sigma * g1).to_bits(), wire(sigma * g1).to_bits(), "a +6 dB gain must move the noise, or this proves nothing");
+    for gain_db in [0.0f64, 20.0] {
+        let world = World::new(json!({ "sim.seed": seed, "sim.channel": { "couplings": [], "noise_dbfs_at_0db_gain": { "radio": -20.0 } } }));
+        let constraints = [("radio.rx.c0.gain_db", eq(Scalar::try_from(gain_db).unwrap()))];
+        let mut radio = prepare(&world, Options { constraints: &constraints, ..Options::default() }).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+        step(&world, &mut [&mut radio], 0);
+        step(&world, &mut [&mut radio], 2_000_001);
+        let (g1, g2) = ezsdr_sim::channel::gaussian_pair(&mut SimRng::new(seed, "sim.channel/radio/0"));
+        let up = 10f64.powf(gain_db / 20.0);
+        let (k, re, im) = radio.received(0)[0];
+        assert_eq!(k, 0);
+        assert_eq!(
+            (re.to_bits(), im.to_bits()),
+            (wire(up * sigma * g1).to_bits(), wire(up * sigma * g2).to_bits()),
+            "the receive gain must scale the noise: ({re}, {im}) vs ({}, {})",
+            up * sigma * g1,
+            up * sigma * g2
+        );
+        assert!(gain_db == 0.0 || wire(up * sigma * g1).to_bits() != wire(sigma * g1).to_bits(), "a +20 dB gain must move the noise, or this proves nothing");
+    }
 }
 
 #[test]
@@ -2013,4 +2015,62 @@ fn s2_bench_field_cost() {
         }
     }
     eprintln!("\n{}", lines.join("\n"));
+}
+
+/// Noise at both receive channels of one Mock and no coupling.
+fn noise_only(extra: serde_json::Value) -> serde_json::Value {
+    let mut environment = json!({ "sim.seed": 7, "sim.channel": { "couplings": [], "noise_dbfs_at_0db_gain": { "radio": -20.0 } } });
+    environment.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    environment
+}
+
+#[test]
+fn mr_31_lost_samples_change_no_other_sample_s_noise() {
+    let heard = |environment: serde_json::Value| {
+        let world = World::new(environment);
+        let mut radio = prepare(&world, Options::default()).unwrap();
+        radio.mock.arm().unwrap();
+        radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+        for tick in 0..=10 {
+            step(&world, &mut [&mut radio], tick * 2_000_000);
+        }
+        radio.received(0).into_iter().map(|(k, re, im)| (k, (re.to_bits(), im.to_bits()))).collect::<BTreeMap<_, _>>()
+    };
+    let plain = heard(noise_only(json!({})));
+    let faulted = heard(noise_only(json!({ "sim.faults": [{ "at_ns": 3_000_000, "fault": "rx_sequence_error", "target": "radio" }] })));
+    let last = *faulted.keys().next_back().unwrap();
+    assert!(last > 5_000 && faulted.len() < last as usize + 1, "the fault left a gap inside the stream: {} samples up to {last}", faulted.len());
+    assert!(faulted.iter().all(|(k, value)| plain.get(k) == Some(value)), "a later sample's noise changed with the lost samples");
+}
+
+#[test]
+fn mr_31_noise_does_not_repeat_across_a_stop_and_a_start() {
+    let world = World::new(noise_only(json!({})));
+    let mut radio = prepare(&world, Options::default()).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, 0))).unwrap();
+    step(&world, &mut [&mut radio], 0);
+    step(&world, &mut [&mut radio], 4_000_000);
+    radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    step(&world, &mut [&mut radio], 6_000_000);
+    let first = radio.received(0);
+    radio.push(Action::Command { target: tgt("mock/rx/s0"), ns: Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+    for tick in 4..=20 {
+        step(&world, &mut [&mut radio], tick * 2_000_000);
+    }
+    let second = radio.received(0);
+    assert!(first.len() > 1_000 && second.len() > 1_000, "{} {}", first.len(), second.len());
+    let values: Vec<(u32, u32)> = first.iter().chain(&second).map(|(_, re, im)| (re.to_bits(), im.to_bits())).filter(|value| *value != (0, 0)).collect();
+    let distinct: std::collections::BTreeSet<_> = values.iter().collect();
+    // -20 dBFS on an sc16 grid: two equal pairs by chance are about one in 10^6 pairs of samples.
+    assert!(values.len() - distinct.len() < 20, "{} of {} values repeat", values.len() - distinct.len(), values.len());
+}
+
+#[test]
+fn ch_05_a_sample_rate_above_the_root_rate_is_refused() {
+    // CH-5: the noise is indexed by whole root ticks, so no sample is shorter than one.
+    let world = World::with_root(noise_only(json!({})), 1_000_000);
+    let constraints = [("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(2_000_000.0).unwrap()))];
+    let error = prepare(&world, Options { constraints: &constraints, ..Options::default() }).err().expect("refused");
+    assert_eq!(error.message, "MR-7: rate 2000000 is above the root rate 1000000 Hz");
 }

@@ -174,6 +174,7 @@ pub(super) struct Context {
     pub(super) contracts: ContractRegistry,
     pub(super) clocks: Arc<ClockRegistry>,
     pub(super) host_clock: Arc<dyn HostClock>,
+    pub(super) build: Option<crate::manifest::BuildInfo>,
     pub(super) outputs: BTreeSet<Ident>,
 }
 

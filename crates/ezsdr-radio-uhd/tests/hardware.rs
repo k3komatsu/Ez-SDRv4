@@ -554,7 +554,7 @@ fn hw_67_stop_before_origin() {
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_b8_raw_timed_tune_phase() {
-    // `phase_behavior_on_retune: random_unless_timed_tune` (UR-9): after the LOs have been
+    // The boards can do better than the declared `random` (RM-9, KL-32): after the LOs have been
     // elsewhere, is the loop's phase the same when both return by a timed tune, and random
     // when they return untimed? A 100 kHz tone, its phase a function of the device tick.
     let device = raw_uhd();
@@ -1203,8 +1203,8 @@ fn hw_perf_rx_rates() {
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_b6_delay_by_rate() {
-    // The transmit-to-receive delay at each rate the bench may emit at (≤ 2 Msps): the
-    // profile's `tx_path_delay_samples` is one number (45).
+    // The transmit-to-receive delay at each rate the bench may emit at (≤ 2 Msps);
+    // MockRadio's own loop delay is one number (45, MR-44).
     let wave = pn(1_000);
     let (bytes, waveform) = waveform_of(&wave);
     let mut observations = Vec::new();

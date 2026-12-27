@@ -86,6 +86,7 @@ impl Mul<f64> for Iq {
 
 /// Why a stage begins a burst or a receive segment (CH-13).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Why {
     /// A transmit burst begins.
     Burst,
@@ -157,6 +158,8 @@ impl StageContext {
 }
 
 /// One stage in a channel's chain (plan/maintenance/36-sim-impairments.md §7.1).
+///
+/// An instance's random stream is named by where and when it begins: a random transmit stage repeats one realisation on every pass of a `repeat` burst.
 pub trait Stage: Send {
     /// Begins a burst or a receive segment with the given channel values.
     fn begin(&mut self, begin: &Begin);
@@ -212,28 +215,43 @@ impl Make {
 
 /// One stage implementation a server or the Vocabulary offers (plan/maintenance/36-sim-impairments.md §7.1).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct StageImpl {
     /// The model id written in an environment's `model` key.
     pub id: String,
     /// The author's version label of the implementation.
-    pub hash: String,
+    pub version: String,
     /// How to make an instance of the stage.
     pub make: Make,
 }
 
-/// The built-in stages: `gain_table` (CH-13).
-pub fn builtin() -> Vec<StageImpl> {
-    vec![StageImpl { id: "gain_table".to_owned(), hash: "builtin".to_owned(), make: Make::Stage(make_gain_table) }]
+impl StageImpl {
+    /// An implementation under model id `id`; an own id needs a dot, which [`table`] checks (CH-13).
+    pub fn new(id: impl Into<String>, version: impl Into<String>, make: Make) -> StageImpl {
+        StageImpl { id: id.into(), version: version.into(), make }
+    }
 }
 
-/// The built-in stages followed by `extra`; a repeated id, a control character in an id or hash, and the hash `-` (the listing's mark of a built-in) are refused (CH-13).
+/// The built-in stages: `gain_table` (CH-13).
+pub fn builtin() -> Vec<StageImpl> {
+    vec![StageImpl::new("gain_table", "builtin", Make::Stage(make_gain_table))]
+}
+
+/// The built-in stages followed by `extra`; a control character in an id or version, the version `-` (the listing's mark of a built-in), an `extra` id without a dot between two non-empty parts and a repeated id are refused (CH-13).
 pub fn table(extra: &[StageImpl]) -> Result<Vec<StageImpl>, String> {
     let mut table = builtin();
+    let built_ins = table.len();
     table.extend(extra.iter().cloned());
     let mut seen = std::collections::BTreeSet::new();
-    for implementation in &table {
-        if implementation.id.chars().chain(implementation.hash.chars()).any(char::is_control) || implementation.hash == "-" {
-            return Err(format!("stage {}: an id or hash must not contain a control character, and a hash must not be \"-\"", implementation.id.escape_debug()));
+    for (index, implementation) in table.iter().enumerate() {
+        let id = implementation.id.escape_debug();
+        if implementation.id.chars().chain(implementation.version.chars()).any(char::is_control) || implementation.version == "-" {
+            return Err(format!("stage {id}: an id or version must not contain a control character, and a version must not be \"-\""));
+        }
+        let dotted = implementation.id.split_once('.').is_some_and(|(before, after)| !before.is_empty() && !after.is_empty());
+        if index >= built_ins && !dotted && !table[..built_ins].iter().any(|built_in| built_in.id == implementation.id) {
+            let example = if implementation.id.is_empty() || implementation.id.contains('.') { "lab.fir".to_owned() } else { format!("lab.{id}") };
+            return Err(format!("stage {id}: a server's own stage id needs a dot, as in {example}, so that it cannot collide with a built-in"));
         }
         if !seen.insert(implementation.id.as_str()) {
             return Err(format!("two stage implementations are registered as {}", implementation.id));
@@ -370,7 +388,7 @@ fn check_front_end(implementation: &StageImpl, make: MakeFrontEnd, params: &Valu
                 (0..4u16).map(move |rx| Coupling { tx: check_ident(), tx_channel: tx, rx: check_ident(), rx_channel: rx, gain_db: 0.0, delay_ns: 0, phase_deg: f64::from(4 * tx + rx) * 7.0 })
             })
             .collect(),
-        noise_dbfs: Default::default(),
+        noise_dbfs_at_0db_gain: Default::default(),
     };
     let mut spec = spec;
     spec.couplings.extend((0..4u16).map(|port| Coupling { tx: check_ident(), tx_channel: port, rx: plain_ident(), rx_channel: port, gain_db: 0.0, delay_ns: 0, phase_deg: f64::from(port) * 11.0 }));

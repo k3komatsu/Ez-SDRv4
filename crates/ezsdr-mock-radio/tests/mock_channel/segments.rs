@@ -57,7 +57,7 @@ fn loopback_with_pin(pin: bool, noise: Option<f64>) -> serde_json::Value {
     }
     let mut channel = json!({ "couplings": couplings });
     if let Some(noise) = noise {
-        channel["noise_dbfs"] = json!({ "radio": noise });
+        channel["noise_dbfs_at_0db_gain"] = json!({ "radio": noise });
     }
     json!({ "sim.seed": 5, "sim.channel": channel })
 }
@@ -1254,7 +1254,7 @@ fn s1a_d5b_each_reader_keeps_what_the_applied_delay_still_needs() {
     assert_eq!(run_floor(&tx_only), kept_for(16), "without the receive delay the floor retires it after the window alone");
 }
 
-const GOLDEN_T2B: &str = "sha256:a62c4a7634e231d0d3fb84315cdc8b000aed85ea90ad45574d4ba945950defb1";
+const GOLDEN_T2B: &str = "sha256:d055aa5596ad97a464722e4afa4736d099fcedb4865c7d634ae22e7ba3c25651";
 const GOLDEN_T2: &str = "sha256:68bfc3e6c7d55e6cdf2f6cb38806ec95a36f49da247e95619d872cdf4331d5c2";
 
 // ---- sub-step B: the timelines ----------------------------------------------------------------------------------------------------------------------------------

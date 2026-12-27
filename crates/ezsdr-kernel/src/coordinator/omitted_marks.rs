@@ -20,12 +20,14 @@ pub(super) type Span = Option<(i64, i64)>;
 /// Convertible instants first, by converted instant, then by domain and tick.
 type Order = (bool, Option<At>, ClockDomainId, i64);
 
-/// KC-42's one test: whether a mark at `at` (`None`: not convertible) applies to an artifact of `span`.
-pub(super) fn applies(span: Span, at: Option<At>) -> bool {
-    match (span, at) {
-        (Some((start, end)), Some((tick, _))) => start <= tick && tick < end,
-        _ => true,
-    }
+/// KC-42's one test: whether a mark at `time`, `at` on the primary root (`None`: not convertible), applies to an artifact of `span`.
+/// `closing` is a partial artifact's own exclusive end, the first sample it wanted and did not get, which it takes too: compared as an instant of its own clock, so no neighbour is taken with it.
+pub(super) fn applies(span: Span, closing: Option<TimePoint>, time: TimePoint, at: Option<At>) -> bool {
+    closing == Some(time)
+        || match (span, at) {
+            (Some((start, end)), Some((tick, _))) => start <= tick && tick < end,
+            _ => true,
+        }
 }
 
 /// The first and last tick seen in a bucket, and how many instants fell in it.
@@ -86,8 +88,8 @@ struct Converted {
     count: u64,
 }
 
-/// One pair's buckets: the convertible ones in order, and the others.
-type Split = (Vec<Converted>, Vec<Converted>);
+/// One pair's clock and its buckets: the convertible ones in order, and the others.
+type Split = (ClockDomainId, Vec<Converted>, Vec<Converted>);
 
 /// The omitted `mark_artifact` instants of one Run.
 pub(super) struct OmittedMarks {
@@ -122,7 +124,7 @@ impl OmittedMarks {
     }
 
     /// Adds to each artifact, after the delivered marks, what the omitted events of each kind leave on it (RS-30).
-    pub(super) fn mark<'a>(&self, convert: impl Fn(TimePoint) -> Option<At>, artifacts: impl Iterator<Item = (Span, &'a mut Vec<ArtifactMark>)>) {
+    pub(super) fn mark<'a>(&self, convert: impl Fn(TimePoint) -> Option<At>, artifacts: impl Iterator<Item = ((Span, Option<TimePoint>), &'a mut Vec<ArtifactMark>)>) {
         let end = |domain: ClockDomainId, tick: i64| {
             let time = TimePoint::new(domain, tick);
             let at = convert(time);
@@ -137,17 +139,17 @@ impl OmittedMarks {
                 let last = if b.first == b.last { first } else { end(*domain, b.last) };
                 Converted { first, last, count: b.count }
             });
-            let (ordered, apart): Split = converted.partition(|b| b.first.at.is_some() && b.last.at.is_some());
+            let (ordered, apart): (Vec<Converted>, Vec<Converted>) = converted.partition(|b| b.first.at.is_some() && b.last.at.is_some());
             // The buckets with neither end convertible apply to every artifact: one entry holds them all.
-            let (never, mut mixed): Split = apart.into_iter().partition(|b| b.first.at.is_none() && b.last.at.is_none());
+            let (never, mut mixed): (Vec<Converted>, Vec<Converted>) = apart.into_iter().partition(|b| b.first.at.is_none() && b.last.at.is_none());
             mixed.extend(never.into_iter().reduce(|held, b| Converted { count: held.count + b.count, last: b.last, ..held }));
-            kinds.entry(kind).or_default().push((ordered, mixed));
+            kinds.entry(kind).or_default().push((*domain, ordered, mixed));
         }
         // An artifact without a span takes every mark: found once, not per artifact.
-        let whole: Vec<(u64, Option<TimePoint>)> = kinds.values().map(|pairs| left_on(None, pairs)).collect();
-        for (span, marks) in artifacts {
+        let whole: Vec<(u64, Option<TimePoint>)> = kinds.values().map(|pairs| left_on(None, None, pairs)).collect();
+        for ((span, closing), marks) in artifacts {
             for ((kind, pairs), whole) in kinds.iter().zip(&whole) {
-                let (sum, named) = if span.is_none() { *whole } else { left_on(span, pairs) };
+                let (sum, named) = if span.is_none() { *whole } else { left_on(span, closing, pairs) };
                 if sum == 0 {
                     continue;
                 }
@@ -169,21 +171,23 @@ impl OmittedMarks {
 }
 
 /// How many omitted events of one kind certainly fell in `span`, and the instant to name: the earliest bucket end inside, or else the start of the latest bucket around it.
-fn left_on(span: Span, pairs: &[Split]) -> (u64, Option<TimePoint>) {
+fn left_on(span: Span, closing: Option<TimePoint>, pairs: &[Split]) -> (u64, Option<TimePoint>) {
     let mut sum = 0;
     let mut earliest: Option<&End> = None;
     let mut before: Option<&End> = None;
-    for (ordered, apart) in pairs {
+    for (_, ordered, apart) in pairs {
         let overlapping = match span {
             None => &ordered[..],
             Some((start, end)) => {
                 let from = ordered.partition_point(|b| b.last.at.is_some_and(|at| at.0 < start));
                 let to = ordered.partition_point(|b| b.first.at.is_some_and(|at| at.0 < end));
+                // The bucket that begins at the closing instant itself is the next one.
+                let to = to + usize::from(ordered.get(to).is_some_and(|b| closing == Some(b.first.time)));
                 ordered.get(from..to).unwrap_or(&[])
             }
         };
         for b in overlapping.iter().chain(apart) {
-            let (first, last) = (applies(span, b.first.at), applies(span, b.last.at));
+            let (first, last) = (applies(span, closing, b.first.time, b.first.at), applies(span, closing, b.last.time, b.last.at));
             for e in [(first, &b.first), (last, &b.last)].into_iter().filter_map(|(applies, e)| applies.then_some(e)) {
                 if earliest.is_none_or(|held| e.order < held.order) {
                     earliest = Some(e);
@@ -243,13 +247,13 @@ mod tests {
 
     fn marked(store: &OmittedMarks, span: Span, delivered: &[ArtifactMark]) -> Vec<ArtifactMark> {
         let mut marks = delivered.to_vec();
-        store.mark(convert, std::iter::once((span, &mut marks)));
+        store.mark(convert, std::iter::once(((span, None), &mut marks)));
         marks
     }
 
     /// The reference: every instant kept.
     fn reference(times: &[TimePoint], span: Span) -> Option<(TimePoint, bool)> {
-        let mut inside: Vec<TimePoint> = times.iter().copied().filter(|time| applies(span, convert(*time))).collect();
+        let mut inside: Vec<TimePoint> = times.iter().copied().filter(|time| applies(span, None, *time, convert(*time))).collect();
         inside.sort_by_key(|time| (convert(*time).is_none(), convert(*time), time.domain(), time.ticks_in(time.domain()).unwrap())); // own domain: the order is by domain, then tick
         inside.first().map(|first| (*first, inside.len() > 1))
     }
@@ -316,8 +320,11 @@ mod tests {
                 if let Some((time, more)) = got {
                     assert!(times.contains(&time), "a real event: {time:?} of {times:?}");
                     // An end inside the artifact is named before one around it.
-                    let end_inside = store.pairs.iter().any(|((_, d), buckets)| buckets.map.values().any(|b| [b.first, b.last].iter().any(|tick| applies(span, convert(TimePoint::new(*d, *tick))))));
-                    assert!(!end_inside || applies(span, convert(time)), "named {time:?} outside: {times:?} cap {cap} {span:?}");
+                    let end_inside = store
+                        .pairs
+                        .iter()
+                        .any(|((_, d), buckets)| buckets.map.values().any(|b| [b.first, b.last].iter().any(|tick| applies(span, None, TimePoint::new(*d, *tick), convert(TimePoint::new(*d, *tick))))));
+                    assert!(!end_inside || applies(span, None, time, convert(time)), "named {time:?} outside: {times:?} cap {cap} {span:?}");
                     assert!(want.is_some() || wide, "a mark beyond the reference: {times:?} cap {cap} {span:?}");
                     assert!(!more || want.is_some_and(|w| w.1) || wide, "a `more` beyond the reference: {times:?} cap {cap} {span:?}");
                 }
@@ -418,6 +425,25 @@ mod tests {
         let more: Vec<&str> = marks.iter().filter(|mark| mark.more).map(|mark| mark.kind.as_str()).collect();
         assert_eq!(marks.len(), 66, "64 own names, the shared one and the foreseen one");
         assert_eq!(more, [EventKind::UNFORESEEN, "vendor.k0"]);
+    }
+
+    #[test]
+    fn kc_42_a_partial_artifact_takes_its_own_clock_s_instant_at_its_end() {
+        // Domain 0 is primary ticks: a span [0, 5) of a partial artifact of clock 0 takes its own 5, not another clock's 5 and not its own 6.
+        let at = |clock, tick| TimePoint::new(domain(clock), tick);
+        let left = |cap, span, closing, times: &[TimePoint]| {
+            let mut marks = Vec::new();
+            store(cap, times).mark(convert, std::iter::once(((Some(span), closing), &mut marks)));
+            seen(&marks)
+        };
+        let got = |closing: Option<u64>, clock: u64, tick: i64| left(8, (0, 5), closing.map(|clock| at(clock, 5)), &[at(clock, tick)]).is_some();
+        assert_eq!([got(Some(0), 0, 5), got(None, 0, 5), got(Some(0), 4, 5), got(Some(0), 0, 6), got(Some(0), 4, 4)], [true, false, false, false, true]);
+        assert!(!applies(Some((0, 5)), Some(at(0, 5)), at(4, 5), Some((5, None))), "the same tick of another clock, a delivered mark");
+        // The end of the range has a next bucket too, and on a clock finer than the primary root only the instant itself is taken: thirds 4 and 5 share primary tick 1 with 3.
+        assert_eq!(left(8, (0, i64::MAX), Some(at(0, i64::MAX)), &[at(0, i64::MAX)]), Some((at(0, i64::MAX), false)));
+        assert_eq!(left(8, (0, 1), Some(at(1, 3)), &[at(1, 3), at(1, 4), at(1, 5)]), Some((at(1, 3), false)));
+        // In a bucket with later ones it is not lost.
+        assert_eq!(left(1, (0, 5), Some(at(0, 5)), &[at(0, 5), at(0, 6), at(0, 7)]), Some((at(0, 5), true)));
     }
 
     #[test]

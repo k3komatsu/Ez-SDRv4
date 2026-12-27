@@ -12,7 +12,8 @@ use crate::id::DataLinkId;
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
 pub enum BackPressure {
-    /// Publishing is refused as full and nothing is ever dropped.
+    /// Publishing is refused as full: the link drops nothing, and a radio, which
+    /// cannot wait, drops at its source (SC-20a).
     /// The name is the Vision's; the policy produces back-pressure through a
     /// refusal the producer must honour, not by waiting for room (SC-20a).
     Block,

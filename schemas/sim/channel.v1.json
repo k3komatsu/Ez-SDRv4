@@ -73,13 +73,13 @@
       },
       "type": "array"
     },
-    "noise_dbfs": {
+    "noise_dbfs_at_0db_gain": {
       "additionalProperties": {
         "format": "double",
         "type": "number"
       },
       "default": {},
-      "description": "Receiver noise power in dB relative to full scale, in `−400..=100`, per receiving\nfragment, added to every receive channel of that fragment (CH-1, CH-5).",
+      "description": "Receiver noise power in dB relative to full scale at 0 dB receive gain, in `−400..=100`, per receiving\nfragment, added to every receive channel of that fragment; the receive gain scales it, and it does not\nfollow the sample rate (CH-1, CH-5).",
       "type": "object"
     }
   },

@@ -513,20 +513,22 @@ fn rx4_b04_no_common_interval() {
     assert_eq!(o.count("replay_rx_start"), 2, "nothing is issued again: {:?}", o.names());
     assert_eq!((o.events(kinds::LATE_COMMAND).len(), o.stat("rx_record_samples"), o.stat("rx_stops_applied"), o.applied()), (1, 0, 1, 1));
     assert_eq!(o.count("replay_rx_stop"), 1, "the late radio is stopped; the other had recorded its whole short range: {:?}", o.names());
+    assert_eq!(overflows(&o).iter().map(|row| row.1).collect::<Vec<_>>(), [2_000], "no common interval: the whole segment is lost");
     assert!(o.count("replay_play") == 0 && o.taken(0, &[0, 1]).is_empty(), "{:?}", o.names());
     // A Stop before the check, and a Stop between the check and the second read: the cut is not the record's own end, so nothing is told late.
     for stopped in [false, true] {
         let mut o = own(1, 1, 0, vec![]);
         o.start(0, LEN, None);
         o.late(0, 0);
-        o.recording(0);
+        let origin = o.recording(0);
         if stopped {
             o.drive(200, |o| o.count("replay_rx_stop") == 1);
         }
         (o.stop_fn(0))();
         o.finish();
         assert_eq!((o.count("replay_rx_start"), o.events(kinds::LATE_COMMAND).len(), o.stat("rx_record_samples")), (1, 0, 0), "stopped={stopped} {:?}", o.names());
-        assert!(o.events(kinds::RX_OVERFLOW).is_empty(), "a port with no word starts at the cut: nothing of it is lost (stopped={stopped})");
+        let cut = (rx_stops(&o)[0] - origin) / 200;
+        assert_eq!(overflows(&o), [(o.core.at(origin), cut as u64)], "a segment that recorded nothing is lost up to its cut (stopped={stopped})");
     }
     // The record ends after the check and before a second start could: the late radio is given up and the other, still recording, is stopped with it.
     let mut o = own(2, 1, 0, vec![]);
@@ -547,6 +549,7 @@ fn rx4_b04_no_common_interval() {
     });
     o.finish();
     assert_eq!((o.count("replay_rx_start"), o.events(kinds::LATE_COMMAND).len(), o.stat("rx_record_samples")), (3, 1, 0), "{:?}", o.names());
+    assert_eq!(overflows(&o).iter().map(|row| row.1).collect::<Vec<_>>(), [LEN], "one loss for the stream, not one a port");
     // Two late ports, and the first one's second read fails: the segment is given up, so the other is not issued again and nothing is told late.
     let mut o = own(2, 1, 0, vec![]);
     o.start(0, LEN, None);
@@ -566,7 +569,7 @@ fn rx4_b04_no_common_interval() {
     (o.end_fn(StopMode::Orderly))();
     o.finish();
     assert_eq!((o.count("replay_rx_start"), o.events(kinds::LATE_COMMAND).len()), (1, 0), "{:?}", o.names());
-    // T8: the Run ends before the check: the rows, no event.
+    // T8: the Run ends before the check: the rows and the one loss, no other event.
     let mut o = own(1, 1, 0, vec![]);
     o.start(0, LEN, None);
     o.late(0, 0);
@@ -574,6 +577,46 @@ fn rx4_b04_no_common_interval() {
     (o.end_fn(StopMode::Orderly))();
     o.finish();
     assert_eq!((o.states(), o.events(kinds::LATE_COMMAND).len(), o.events(kinds::RX_UNREAD).len(), o.applied()), (vec!["ended"], 0, 0, 1));
+    assert_eq!(o.events(kinds::RX_OVERFLOW).len(), 1);
+}
+
+/// The time and `lost` of each `RX_OVERFLOW`, which must name an overrun.
+fn overflows(o: &Own) -> Vec<(TimePoint, u64)> {
+    o.events(kinds::RX_OVERFLOW)
+        .iter()
+        .map(|event| {
+            let payload = RxOverflowPayload::from_payload(&event.payload).unwrap();
+            assert_eq!(payload.cause, ezsdr_radio::payloads::RxOverflowCause::Overrun);
+            (event.time, payload.lost)
+        })
+        .collect()
+}
+
+#[test]
+fn rx4_b04_a_second_start_that_did_not_run_either_loses_the_whole_segment() {
+    // KL-64: a radio that runs neither start command records nothing. The loss is told, with one segment booked and with a second behind it, which records as usual.
+    for segments in [1, 2] {
+        let mut o = own(1, 1, 0, vec![]);
+        o.start(0, LEN, None);
+        if segments == 2 {
+            o.start(0, 400, None);
+        }
+        o.late(0, 0);
+        let (core, time, fake) = (o.core.clone(), o.rig._time.clone(), o.fake.clone());
+        let lead = core.ticks(ezsdr_radio::timeline::start_lead_ns(&core.description.timing));
+        o.spy.on_call_after("replay_rx_start", 1, move || {
+            let past = fake.time_now().unwrap() + lead + MS;
+            go(&core, &time, &fake, past);
+        });
+        let origin = o.recording(0);
+        o.finish();
+        if segments == 2 {
+            o.drive(2_000, |o| o.stat("rx_record_samples") > 0 && o.states()[0] == "idle");
+        }
+        assert_eq!((o.events(kinds::LATE_COMMAND).len(), o.stat("rx_record_samples")), (1, if segments == 2 { 400 } else { 0 }), "{:?}", o.names());
+        assert_eq!(overflows(&o), [(o.core.at(origin), LEN)], "segments={segments}");
+        assert_eq!(o.taken(0, &[0]).iter().map(|got| got.len).sum::<i64>(), if segments == 2 { 400 } else { 0 });
+    }
 }
 
 #[test]
@@ -745,7 +788,9 @@ fn rx4_b08_a_loss_and_a_failure_at_every_call() {
                 assert!(o.core.is_lost(), "{what}");
                 assert_eq!(o.states(), ["lost"], "{what}");
                 assert_eq!(o.names().iter().enumerate().filter(|(_, n)| *n == name).nth(nth).unwrap().0 + 1, o.names().len(), "no call after the lost one: {what}");
-                assert!(o.events(kinds::RX_UNREAD).is_empty() && o.events(kinds::RX_OVERFLOW).is_empty(), "{what}");
+                // The record had nothing in common with the late port: its loss is told as it heads the queue, so a call lost after the settling drain is lost after the tail.
+                assert!(o.events(kinds::RX_UNREAD).is_empty(), "{what}");
+                assert_eq!(o.events(kinds::RX_OVERFLOW).len(), usize::from(i > drain), "{what}");
                 continue;
             }
             assert!(!o.core.is_lost(), "{what}");
@@ -2287,7 +2332,9 @@ fn model(case: &Case, seen: &Seen) -> Expected {
             // A tail is on the segment's clock once a block was built, else on the root.
             let on = registered.then_some(seg.origin);
             let ran_out = chunks == done && read.is_some() || chunks == 0 && !matches!(finish, Some((_, at)) if at <= clock_end);
-            let unrecorded = a.max(b);
+            // Nothing common: the whole segment is lost, told as it heads the queue, which is at once, so an abort at its cut's very instant comes after.
+            let unrecorded = if b > a { a.max(b) } else { 0 };
+            let ran_out = ran_out || b <= a && !matches!(finish, Some((_, at)) if at < clock_end);
             if gave_up {
                 let cause = if b < c { "overrun" } else { "sequence" };
                 out.told[k].push((format!("{} {cause}", kinds::RX_OVERFLOW), p, (c - p) as u64, on));

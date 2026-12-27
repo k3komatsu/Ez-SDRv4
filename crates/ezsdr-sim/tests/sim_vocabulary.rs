@@ -55,9 +55,15 @@ fn se_01_register_adds_the_descriptor_and_the_three_checks() {
 fn se_02_seed_reader() {
     assert_eq!(ezsdr_sim::seed(&BTreeMap::new()).unwrap(), 0);
     assert_eq!(ezsdr_sim::seed(&section("sim.seed", json!(42))).unwrap(), 42);
-    assert_eq!(ezsdr_sim::seed(&section("sim.seed", json!(u64::MAX))).unwrap(), u64::MAX);
-    for value in [json!(-1), json!("42"), json!(1.5)] {
-        assert!(ezsdr_sim::seed(&section("sim.seed", value)).is_err());
+    assert_eq!(ezsdr_sim::seed(&section("sim.seed", json!(1_u64 << 53))).unwrap(), 1 << 53);
+    for (value, reason) in [
+        (json!((1_u64 << 53) + 1), "a larger JSON number is not read exactly by every JSON reader"),
+        (json!(u64::MAX), "a larger JSON number is not read exactly by every JSON reader"),
+        (json!(-1), "it is negative"),
+        (json!(42.0), "write it as a whole number, without a decimal point, exponent or quotes"),
+        (json!("1"), "write it as a whole number, without a decimal point, exponent or quotes"),
+    ] {
+        assert_eq!(ezsdr_sim::seed(&section("sim.seed", value.clone())).unwrap_err(), format!("SE-2: sim.seed must be an integer in 0..=2^53, not {value}: {reason}"));
     }
 }
 
@@ -155,4 +161,11 @@ fn se_12_schema_freeze() {
     let update = std::env::var("EZSDR_UPDATE_SCHEMAS").is_ok();
     let problems = ezsdr_kernel::schema::check_committed(&schemas_dir(), &ezsdr_sim::document_schemas(), update, ezsdr_kernel::schema::FROZEN);
     assert!(problems.is_empty(), "SE-12: schema freeze failed:\n{}", problems.join("\n"));
+}
+
+/// An entry written as an array is one serde would read and no check that looks for `target` would.
+#[test]
+fn se_03_a_fault_written_as_an_array_is_refused() {
+    let error = ezsdr_sim::faults(&section("sim.faults", json!([[1000, "rx_overflow", "radio"]]))).unwrap_err();
+    assert_eq!(error, "SE-3: each sim.faults entry must be a JSON object");
 }

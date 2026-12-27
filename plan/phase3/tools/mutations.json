@@ -113,8 +113,8 @@
   "id": "M12",
   "name": "CH-5 one stream per receiver",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": ".or_insert_with(|| SimRng::new(seed, &format!(\"sim.channel/{rx}/{channel}\")));",
-  "new": ".or_insert_with(|| SimRng::new(seed, &format!(\"sim.channel/{rx}\")));",
+  "old": "let rng = SimRng::new(state.seed, &format!(\"sim.channel/{rx}/{channel}\"));",
+  "new": "let rng = SimRng::new(state.seed, &format!(\"sim.channel/{rx}\"));",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "ch_05_noise"
@@ -212,7 +212,7 @@
  {
   "name": "CH-2 named omits noise keys",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "names.extend(spec.noise_dbfs.keys().cloned());",
+  "old": "names.extend(spec.noise_dbfs_at_0db_gain.keys().cloned());",
   "new": "",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
@@ -222,8 +222,8 @@
  {
   "name": "CH-5 noise only when a path contributes",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "        if let Some(sigma) = sigma {\n",
-  "new": "        if let Some(sigma) = sigma.filter(|_| re != 0.0 || im != 0.0) {\n",
+  "old": "        if let Some((sigma, mut rng)) = noise {\n",
+  "new": "        if let Some((sigma, mut rng)) = noise.filter(|_| re != 0.0 || im != 0.0) {\n",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "",

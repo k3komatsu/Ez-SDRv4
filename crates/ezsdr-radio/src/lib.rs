@@ -135,7 +135,7 @@ pub mod keys {
     /// The segment a stream key numbers: `s` followed by the stream number (RM-27).
     pub const STREAM: &str = "s";
     /// The leaves of the channel keys (RM-27).
-    pub const CHANNEL_LEAVES: [&str; 8] = ["frequency_hz", "gain_db", "antenna", "stream", "frequency_step_hz", "gain_step_db", "phase_behavior_on_retune", "path_delay_samples"];
+    pub const CHANNEL_LEAVES: [&str; 7] = ["frequency_hz", "gain_db", "antenna", "stream", "frequency_step_hz", "gain_step_db", "phase_behavior_on_retune"];
     /// The leaf of the stream keys (RM-27).
     pub const STREAM_LEAF: &str = "sample_rate_hz";
 
@@ -260,7 +260,6 @@ pub(crate) fn radio_keys() -> Vec<KeyDecl> {
         declarations.push(indexed_key_decl(&declaration(keys::CHANNEL, "frequency_step_hz"), Num, false, Reject, None));
         declarations.push(indexed_key_decl(&declaration(keys::CHANNEL, "gain_step_db"), Num, false, Reject, None));
         declarations.push(indexed_key_decl(&declaration(keys::CHANNEL, "phase_behavior_on_retune"), Str, false, Reject, None));
-        declarations.push(indexed_key_decl(&declaration(keys::CHANNEL, "path_delay_samples"), Int, false, Reject, None));
         declarations.push(indexed_key_decl(&declaration(keys::STREAM, keys::STREAM_LEAF), Num, true, Reject, None));
     }
     declarations
@@ -505,6 +504,11 @@ pub fn addressed(device: &ezsdr_kernel::id::ResourceId, node: Option<&ezsdr_kern
     Addressed::Other
 }
 
+/// RM-21: the refusal of a channel's setting addressed to a stream of the Spec resource `resource`; both Providers call it.
+pub fn stream_setting_refusal(resource: &str, addressed: &Addressed) -> Option<String> {
+    matches!(addressed, Addressed::Stream { .. }).then(|| format!("RM-21: a channel's setting is addressed to the radio, not to a stream: address it to resource `{resource}` with no stream path"))
+}
+
 /// RM-33's per-channel judgement of a configuration that holds RM-27 channel keys.
 /// `tolerant` is the `validate` stage (RM-19, SB-6a): a written value within the tolerance of a limit is judged as that limit, since the value `coerce` applies is the grid value it names; `prepare` and `runtime` judge the applied value exactly.
 fn check_numbered_configuration(
@@ -673,7 +677,6 @@ pub struct RadioEnvelope {
 
 /// Payload documents for Radio Model events (RM-22).
 pub mod payloads {
-    use ezsdr_kernel::spec::Key;
     use ezsdr_kernel::time::TimePoint;
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
@@ -855,8 +858,6 @@ pub mod payloads {
     #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct LateCommandPayload {
-        /// The changed key, or null for a stream start (RM-22).
-        pub key: Option<Key>,
         /// The requested instant (RM-22).
         pub requested: TimePoint,
         /// The actual instant applied (RM-22).
@@ -892,7 +893,7 @@ pub mod payloads {
     }
 }
 
-/// Generates the twelve committed Radio Model schemas (RM-20, RM-22, RM-35).
+/// Generates the eleven committed Radio Model schemas (RM-20, RM-22).
 pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     use payloads::{
         AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorPayload, TxUnderflowPayload,
@@ -904,7 +905,6 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     BTreeMap::from([
         ("rf_envelope", of::<RfEnvelope>()),
         ("envelope", of::<RadioEnvelope>()),
-        ("measurement", of::<measurement::Record>()),
         ("rx_overflow_payload", of::<RxOverflowPayload>()),
         ("rx_unread_payload", of::<RxUnreadPayload>()),
         ("time_error_payload", of::<TimeErrorPayload>()),

@@ -464,7 +464,7 @@ fn ur_09_the_obx_is_one_channel_from_10_mhz_to_8_4_ghz_defaulting_to_1_ghz() {
     assert_eq!(capability("radio.rx.c0.stream"), range(Scalar::from(-1), Scalar::from(0)));
     assert_eq!(capability("radio.tx.c0.frequency_hz"), range(Scalar::try_from(1e7).unwrap(), Scalar::try_from(8.4e9).unwrap()));
     assert_eq!(capability("radio.tx.c0.stream"), range(Scalar::from(-1), Scalar::from(0)));
-    assert_eq!(capability("radio.rx.c0.phase_behavior_on_retune"), ezsdr_kernel::spec::CapabilityValue::One { value: Scalar::from("random_unless_timed_tune".to_owned()) });
+    assert_eq!(capability("radio.rx.c0.phase_behavior_on_retune"), ezsdr_kernel::spec::CapabilityValue::One { value: Scalar::from("random".to_owned()) });
     assert!(!radio.instance().tree.capabilities.contains_key(&Key::parse("radio.rx.coherent").unwrap()));
     assert_eq!(radio.instance().profile.as_ref().unwrap().name, "x3xx");
     let dir = TempDir::new();
@@ -1003,7 +1003,6 @@ fn ur_09_profile_values_reach_the_capabilities_and_the_envelope_section() {
     assert_eq!(capability("radio.tx.repeat_align_samples"), one(Scalar::from(1)));
     assert_eq!(capability("radio.rx.block_len"), one(Scalar::from(2_000)));
     assert_eq!(capability("radio.perf.wire_bytes_per_sample"), one(Scalar::from(4)));
-    assert_eq!(capability("radio.tx.c0.path_delay_samples"), one(Scalar::from(45)));
     let envelope = &section_of(instance, "envelope");
     assert_eq!(envelope["profile"]["name"], "x3xx");
     assert_eq!(envelope["timing"]["min_timed_command_lead_ns"], 5_000_000);
@@ -17096,22 +17095,41 @@ fn ur_26_a_start_rx_of_another_namespace_is_refused_and_starts_nothing() {
     direct.finish();
 }
 
-/// UR-12: a `sim.*` section that names the real radio would do nothing, so `prepare` refuses it.
+/// UR-12: no `sim.*` section has an effect on a real radio, so `prepare` refuses it for an embedding that did not ask before opening the device.
 #[test]
-fn ur_12_a_sim_section_naming_the_radio_is_refused() {
+fn ur_12_a_sim_section_is_refused_on_a_real_radio() {
     let dir = TempDir::new();
     let receive = receive_spec(1, 1e6, 1e9, None);
-    for (name, value) in [
-        ("sim.channel", json!({ "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] })),
-        ("sim.channel", json!({ "couplings": [], "noise_dbfs": { "radio": -60.0 } })),
-        ("sim.radios", json!({ "radio": {} })),
-        ("sim.faults", json!([{ "at_ns": 1_000, "fault": "rx_overflow", "target": "radio" }])),
-    ] {
+    for (name, value) in [("sim.seed", json!(7)), ("sim.channel", json!({ "couplings": [] })), ("sim.radios", json!({})), ("sim.faults", json!([]))] {
         let mut environment = json!({});
         environment[name] = value;
         let manifest = spec_run_ended(&receive, &profile(&dir, json!({}), environment, false), fake(FakeConfig::default()), BTreeMap::new());
         assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Prepare, .. }), "{name}: {:?}", manifest.termination.reason);
-        let refusal = format!("UR-12: {name} names `radio`, a real radio, and nothing simulates one; remove the entry");
+        let refusal = format!("UR-12: `{name}` has no effect on a real radio; remove it");
         assert!(failure(&manifest).contains(&refusal), "{name}: {}", failure(&manifest));
     }
+}
+
+#[test]
+fn ur_26_a_setting_addressed_to_a_stream_is_refused() {
+    use ezsdr_kernel::module_api::UpdateClass::Cold;
+    let mut direct = Direct::build(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0))], vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector());
+    direct.settle(Wall::from_millis(30));
+    let calls = direct.device.calls().len();
+    for node in ["usrp/tx/s0", "usrp/rx/s0"] {
+        direct.update_at(node, "radio.tx.c0.gain_db", Value::num(3.0).unwrap(), Cold, None);
+    }
+    direct.settle(Wall::from_millis(10));
+    let reasons: Vec<Json> = direct.of("radio.COMMAND_REJECTED").into_iter().map(|event| event.payload["reason"].clone()).collect();
+    let why = "UR-26: RM-21: a channel's setting is addressed to the radio, not to a stream: address it to resource `radio` with no stream path";
+    assert_eq!(reasons, [why, why]);
+    assert_eq!(direct.device.calls().len(), calls, "a refusal makes no device call: {:?}", direct.device.calls());
+    direct.update_at("usrp", "radio.tx.c0.gain_db", Value::num(3.0).unwrap(), Cold, None);
+    direct.settle(Wall::from_millis(10));
+    assert_eq!(direct.of("radio.COMMAND_REJECTED").len(), 2, "the radio's own address is taken");
+    // With an instant as well, the instant is refused first: the radio's address would not take it either.
+    direct.update_at("usrp/tx/s0", "radio.tx.c0.gain_db", Value::num(3.0).unwrap(), Cold, Some(1_000_000_000));
+    direct.settle(Wall::from_millis(10));
+    assert_eq!(direct.of("radio.COMMAND_REJECTED")[2].payload["reason"], "UR-26: RM-21: a staged value takes effect at the next start, never at an instant");
+    let _ = direct.finish();
 }

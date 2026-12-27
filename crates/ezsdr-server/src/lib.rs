@@ -53,6 +53,7 @@ use ezsdr_exec_native::Implementation;
 use ezsdr_kernel::binding::BindingProfile;
 use ezsdr_kernel::coordinator::{self, Assembly, RunHandle, RunHandleError};
 use ezsdr_kernel::hash::ContentHash;
+use ezsdr_kernel::manifest::BuildInfo;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::run::RunState;
@@ -84,12 +85,14 @@ pub struct Config {
     /// The BindingProfile document `connect` without a profile uses; `None` is the
     /// built-in simulated default (EA-9).
     pub default_profile: Option<PathBuf>,
+    /// The program and source every Run's Manifest records as `run.build` (RS-38); [`run_process`] fills it.
+    pub build: Option<BuildInfo>,
 }
 
 impl Config {
     /// A Config with `runs_dir` and nothing else configured.
     pub fn new(runs_dir: PathBuf) -> Config {
-        Config { runs_dir, implementations: Vec::new(), stages: Vec::new(), open_device: None, find_device: None, default_profile: None }
+        Config { runs_dir, implementations: Vec::new(), stages: Vec::new(), open_device: None, find_device: None, default_profile: None, build: None }
     }
 }
 
@@ -334,7 +337,10 @@ impl Server {
 
     /// Builds a Run's Assembly with the server's catalogue and `Config.stages` (EA-7).
     fn assemble(&self, profile: &serde_json::Value, inputs: BTreeMap<ContentHash, Vec<u8>>, store: Option<&CaptureStore>) -> Result<Assembly, String> {
-        catalogue::assemble(profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), store, self.config.stages.clone())
+        let mut assembly =
+            catalogue::assemble(profile, inputs, self.config.implementations.clone(), self.config.open_device.as_ref(), self.config.find_device.as_ref(), store, self.config.stages.clone())?;
+        assembly.build = self.config.build.clone();
+        Ok(assembly)
     }
 
     fn connect(

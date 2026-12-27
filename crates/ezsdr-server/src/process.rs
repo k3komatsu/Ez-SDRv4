@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ezsdr_exec_native::Implementation;
+use ezsdr_kernel::manifest::BuildInfo;
 use ezsdr_sim::stage::StageImpl;
 
 use crate::{Config, Exit, serve_watched};
@@ -39,7 +40,7 @@ impl<R: Read> Read for Backstop<R> {
     }
 }
 
-/// Writes the stage table to `out`, one `<id>\t<hash>\t<kind>` line per entry (a built-in's hash is `-`, the kind `stage` or `frontend`), and exits 0; a refused table writes the refusal to `err`, nothing to `out`, and exits 2 (EA-7).
+/// Writes the stage table to `out`, one `<id>\t<version>\t<kind>` line per entry (a built-in's version is `-`, the kind `stage` or `frontend`), and exits 0; a refused table writes the refusal to `err`, nothing to `out`, and exits 2 (EA-7).
 fn list_stage_table(program: &str, stages: &[StageImpl], out: &mut impl Write, err: &mut impl Write) -> ExitCode {
     let table = match ezsdr_sim::stage::table(stages) {
         Ok(table) => table,
@@ -51,18 +52,18 @@ fn list_stage_table(program: &str, stages: &[StageImpl], out: &mut impl Write, e
     // `table` puts the built-ins first (CH-13).
     let builtin = table.len() - stages.len();
     for (index, implementation) in table.iter().enumerate() {
-        let hash = if index < builtin { "-" } else { implementation.hash.as_str() };
+        let version = if index < builtin { "-" } else { implementation.version.as_str() };
         let kind = implementation.make.kind().name();
-        let _ = writeln!(out, "{}\t{}\t{}", implementation.id, hash, kind);
+        let _ = writeln!(out, "{}\t{}\t{}", implementation.id, version, kind);
     }
     ExitCode::SUCCESS
 }
 
 /// Serves one Session over standard input and output as `program` (`--runs-dir <path>`, `--list-stages`, `--help`), with `implementations` compiled into its native Executor (EA-7) and `stages`
-/// registered for `sim.radios` (CH-13, MR-44). `--list-stages` prints the stage table, one line per entry (`<id>\t<hash>\t<kind>`, a built-in's hash `-`), and exits 0 without reading its input;
-/// a table `ezsdr_sim::stage::table` refuses (a control character, a hash of `-`, a repeated id) writes `<program>: EA-7: <its refusal>` to standard error and exits 2.
+/// registered for `sim.radios` (CH-13, MR-44). `--list-stages` prints the stage table, one line per entry (`<id>\t<version>\t<kind>`, a built-in's version `-`), and exits 0 without reading its input;
+/// a table `ezsdr_sim::stage::table` refuses (a control character, a version of `-`, a repeated id) writes `<program>: EA-7: <its refusal>` to standard error and exits 2.
 /// `EZSDR_PROFILE`, when set, names the BindingProfile `connect` without a profile uses (EA-9); `EZSDR_SERVER_FAILSTOP_SECS` (default 60) is how long the process may outlive
-/// the end of its input before it calls `fail_stop`, which must end the process with status 3 and no cleanup (EA-15). That is a cutoff, not a bound on cleanup: RS-8a bounds
+/// the end of its input before it calls `fail_stop`, which must end the process with status 3 and no cleanup (EA-15). The Manifest's `run.build` names `program` with this library's version and commit, not those of the caller's own code (RS-38). That is a cutoff, not a bound on cleanup: RS-8a bounds
 /// each cleanup step, not the whole cleanup, so a cleanup still running when the delay ends is cut and writes no Manifest. Diagnostics go to standard error.
 pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementations: Vec<Implementation>, stages: Vec<StageImpl>, fail_stop: fn() -> !) -> ExitCode {
     let usage = |message: &str| {
@@ -94,6 +95,13 @@ pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementa
     config.stages = stages;
     // The lab server's own default profile (EA-9, VE-5); the library's `Config` reads no environment.
     config.default_profile = std::env::var_os("EZSDR_PROFILE").filter(|path| !path.is_empty()).map(PathBuf::from);
+    // RS-38: `revision` and `modified` come from `build.rs`; the version is this library's, which every server binary is built with.
+    config.build = Some(BuildInfo {
+        program: program.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        revision: option_env!("EZSDR_GIT_REVISION").map(str::to_owned),
+        modified: option_env!("EZSDR_GIT_MODIFIED").map(|modified| modified == "true"),
+    });
     let after = match std::env::var("EZSDR_SERVER_FAILSTOP_SECS") {
         Ok(secs) => match secs.parse() {
             Ok(secs) => Duration::from_secs(secs),
@@ -126,12 +134,12 @@ mod tests {
         Err("not made".to_owned())
     }
 
-    fn entry(id: &str, hash: &str) -> StageImpl {
-        StageImpl { id: id.to_owned(), hash: hash.to_owned(), make: Make::Stage(no_stage) }
+    fn entry(id: &str, version: &str) -> StageImpl {
+        StageImpl::new(id, version, Make::Stage(no_stage))
     }
 
-    fn front_end_entry(id: &str, hash: &str) -> StageImpl {
-        StageImpl { id: id.to_owned(), hash: hash.to_owned(), make: Make::FrontEnd(no_front_end) }
+    fn front_end_entry(id: &str, version: &str) -> StageImpl {
+        StageImpl::new(id, version, Make::FrontEnd(no_front_end))
     }
 
     fn list(stages: &[StageImpl]) -> (ExitCode, String, String) {
@@ -155,7 +163,7 @@ mod tests {
     fn ea_07_list_stages_refuses_a_line_it_cannot_keep_to_three_columns() {
         let (code, out, err) = list(&[entry("lab.x", "1\tnext\nline")]);
         assert_eq!((format!("{code:?}"), out.as_str()), (format!("{:?}", ExitCode::from(2)), ""));
-        assert_eq!(err, "ezsdr-test: EA-7: stage lab.x: an id or hash must not contain a control character, and a hash must not be \"-\"\n");
+        assert_eq!(err, "ezsdr-test: EA-7: stage lab.x: an id or version must not contain a control character, and a version must not be \"-\"\n");
     }
 
     #[test]

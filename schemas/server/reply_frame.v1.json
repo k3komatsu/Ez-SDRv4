@@ -155,7 +155,7 @@
       "oneOf": [
         {
           "const": "block",
-          "description": "Publishing is refused as full and nothing is ever dropped.\nThe name is the Vision's; the policy produces back-pressure through a\nrefusal the producer must honour, not by waiting for room (SC-20a).",
+          "description": "Publishing is refused as full: the link drops nothing, and a radio, which\ncannot wait, drops at its source (SC-20a).\nThe name is the Vision's; the policy produces back-pressure through a\nrefusal the producer must honour, not by waiting for room (SC-20a).",
           "type": "string"
         },
         {
@@ -185,6 +185,39 @@
       "required": [
         "hash",
         "body"
+      ],
+      "type": "object"
+    },
+    "BuildInfo": {
+      "additionalProperties": false,
+      "description": "The program that ran and the source it was built from (RS-38). The Kernel records it and reads nothing of it.",
+      "properties": {
+        "modified": {
+          "description": "Whether that library's sources had local changes; absent with `revision`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "program": {
+          "description": "The program that ran.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "The full git commit that library was built from; absent when the build could not read one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "The version of the runtime library it runs, which for `ezsdr-server` is its own.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "program",
+        "version"
       ],
       "type": "object"
     },
@@ -2997,6 +3030,17 @@
       "additionalProperties": false,
       "description": "The `run` section of the envelope (RS-38).",
       "properties": {
+        "build": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BuildInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which code ran, as the runtime that built the Assembly gave it; absent when it gave none (RS-38)."
+        },
         "children": {
           "default": [],
           "description": "The child Runs this Session created, in creation order (RS-25a).",

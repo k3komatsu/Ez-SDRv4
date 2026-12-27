@@ -195,16 +195,6 @@ impl Board {
         (vec!["RX2".to_owned(), "TX/RX".to_owned()], vec!["TX/RX".to_owned()])
     }
 
-    /// `radio.{rx,tx}.c<n>.phase_behavior_on_retune` (RM-9, design 33 D13).
-    pub fn phase_behavior_on_retune(self) -> &'static str {
-        match self {
-            // UHD's timed LO phase synchronisation is the UBX's and the OBX's only
-            // (`db_ubx.cpp`, `obx/obx_expert.cpp`); a CBX has none.
-            Board::Ubx | Board::Obx => "random_unless_timed_tune",
-            Board::Cbx => "random",
-        }
-    }
-
     /// RM-5's default frequency for each direction (design 33 D12).
     pub fn default_frequency_hz(self) -> f64 {
         match self {
@@ -213,12 +203,6 @@ impl Board {
         }
     }
 }
-
-/// The path delay from a transmit sample's timestamp to the antenna, in samples (RM-23):
-/// the value every board of this stage declares.
-pub const TX_PATH_DELAY: i64 = 45;
-/// The receive path delay, in samples (RM-23).
-pub const RX_PATH_DELAY: i64 = 0;
 
 /// A daughterboard kind a layout may name (RM-28): the three boards that transmit and
 /// receive, and the four Basic/LF boards, which carry one direction each.
@@ -337,27 +321,12 @@ impl FrontEnd {
         }
     }
 
-    /// `radio.{rx,tx}.c<n>.phase_behavior_on_retune` (RM-9, RM-29): the board's value, and
-    /// the weaker of the two phase guarantees for Basic/LF until a measurement confirms
-    /// the stronger one.
-    pub fn phase_behavior_on_retune(self) -> &'static str {
-        match self.board() {
-            Some(board) => board.phase_behavior_on_retune(),
-            None => "random_unless_timed_tune",
-        }
-    }
-
     /// RM-5's default frequency for the board (RM-29).
     pub fn default_frequency_hz(self) -> f64 {
         match self.board() {
             Some(board) => board.default_frequency_hz(),
             None => 0.0,
         }
-    }
-
-    /// The path delay of one direction, in samples (RM-23).
-    pub fn path_delay_samples(self, receive: bool) -> i64 {
-        if receive { RX_PATH_DELAY } else { TX_PATH_DELAY }
     }
 }
 

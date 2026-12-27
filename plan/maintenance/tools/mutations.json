@@ -3205,13 +3205,13 @@
  },
  {
   "id": "T09",
-  "name": "SB-30: an output's `params` are not a fragment entry at validate",
+  "name": "SB-30: an output is a fragment entry at validate",
   "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "    for o in &spec.outputs {\n        requested.insert(o.id.clone(), o.params.clone());\n    }",
-  "new": "    for o in &spec.outputs {\n        requested.insert(o.id.clone(), BTreeMap::new());\n    }",
+  "old": "    out.extend(inputs.checks.run(&profile.environment, &requested, &BTreeMap::new(), CheckStage::Validate));\n",
+  "new": "    let mut requested = requested;\n    for o in &spec.outputs {\n        requested.insert(o.id.clone(), o.params.clone());\n    }\n    out.extend(inputs.checks.run(&profile.environment, &requested, &BTreeMap::new(), CheckStage::Validate));\n",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
-  "filter": "sb_30_an_output_s_params_are_checked_at_validate"
+  "filter": "sb_30_a_check_is_given_the_resources_alone_at_validate"
  },
  {
   "id": "T10",
@@ -3579,13 +3579,13 @@
   },
   {
    "id": "P18",
-   "name": "a CBX is given timed phase synchronization (RM-9, design 33 D13)",
+   "name": "the x3xx boards are given timed phase synchronization (RM-9, design 33 D13)",
    "file": "crates/ezsdr-radio/src/channels.rs",
-   "old": "            phase_behavior_on_retune: front_end.phase_behavior_on_retune().to_owned(),",
+   "old": "            phase_behavior_on_retune: \"random\".to_owned(),",
    "new": "            phase_behavior_on_retune: \"random_unless_timed_tune\".to_owned(),",
    "crate": "ezsdr-acceptance",
    "test_bin": "x3xx",
-   "filter": "d3_a_cbx_layout_is_not_coherent_on_either_provider"
+   "filter": "d3_no_layout_is_coherent_on_either_provider"
  },
  {
   "id": "P19",
@@ -4443,24 +4443,14 @@
    "filter": "mr_34_a_layout_deterministic_channel_keeps_its_phase_and_coherence_through_entry"
   },
   {
-   "id": "P186",
-   "name": "a receive stream with no link takes an untimed tune on its enable (MR-34)",
-   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-   "old": "if !self.rx[k].linked() { return; }",
-   "new": "let _ = self.rx[k].linked();",
-   "crate": "ezsdr-mock-radio",
-   "test_bin": "mock_layout",
-   "filter": "mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune"
-  },
-  {
    "id": "P196",
    "name": "a stream's first segment takes the untimed tunes of its channels at T0 (MR-34)",
    "file": "crates/ezsdr-mock-radio/src/lib.rs",
    "old": "        if segment.by.is_none() { return; }",
    "new": "        if false { return; }",
    "crate": "ezsdr-mock-radio",
-   "test_bin": "mock_layout",
-   "filter": "mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune"
+   "test_bin": "mock_channel",
+   "filter": "mr_32_the_transmit_path_delay_shifts_a_loopback"
   },
   {
    "id": "P197",
@@ -11407,27 +11397,7 @@
       "new": "if model.phase_behavior == \"random_unless_timed_tune\" {",
       "crate": "ezsdr-mock-radio",
       "test_bin": "mock_layout",
-      "filter": "mr_34_a_restart_redraws_each_random_channel_in_channel_order"
-    },
-    {
-      "id": "P190",
-      "name": "an untimed tune takes a segment's channels in reverse order, so the phases of two channels swap (MR-30, MR-34)",
-      "file": "crates/ezsdr-mock-radio/src/lib.rs",
-      "old": "        let channels: Vec<u32> = segment.config.channels.iter().collect();",
-      "new": "        let mut channels: Vec<u32> = segment.config.channels.iter().collect();\n        channels.reverse();",
-      "crate": "ezsdr-mock-radio",
-      "test_bin": "mock_layout",
-      "filter": "mr_34_a_restart_redraws_each_random_channel_in_channel_order"
-    },
-    {
-      "id": "P191",
-      "name": "the untimed tunes of one origin take the streams in reverse number order (MR-30, MR-34)",
-      "file": "crates/ezsdr-mock-radio/src/lib.rs",
-      "old": "fn tune_order(k: usize) -> u64 { k as u64 + 1 }",
-      "new": "fn tune_order(k: usize) -> u64 { (1 << 31) - k as u64 }",
-      "crate": "ezsdr-mock-radio",
-      "test_bin": "mock_layout",
-      "filter": "mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order"
+      "filter": "mr_34_a_restart_redraws_each_random_channel_from_its_own_stream"
     },
     {
       "id": "P1394",
@@ -11497,7 +11467,7 @@
       "new": "let (sin, cos) = model.phase.at(RootInstant::tick(i64::MIN)).sin_cos();",
       "crate": "ezsdr-mock-radio",
       "test_bin": "mock_layout",
-      "filter": "mr_34_a_restart_redraws_each_random_channel_in_channel_order"
+      "filter": "mr_34_a_restart_redraws_each_random_channel_from_its_own_stream"
     },
     {
       "id": "N47S3-01",
@@ -11657,7 +11627,7 @@
       "new": "self.staging.set(&key, value, false, receipt, |k|",
       "crate": "ezsdr-radio-uhd",
       "test_bin": "lib",
-      "filter": "ur_26_a_staged_value_with_an_instant_or_another_target_is_refused_and_the_instance_and_its_streams_are_accepted"
+      "filter": "ur_26_a_staged_value_with_an_instant_or_another_target_is_refused_and_the_instance_is_accepted"
     },
     {
       "id": "N47S3-17",
@@ -41236,8 +41206,8 @@
   "id": "PC25",
   "name": "NX-5: applying an Action is not progress",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "apply(components, run, dispatched.action, until)?; progressed = true;",
-  "new": "apply(components, run, dispatched.action, until)?;",
+  "old": "apply(components, run, dispatched.id, dispatched.action, until)?; progressed = true;",
+  "new": "apply(components, run, dispatched.id, dispatched.action, until)?;",
   "crate": "ezsdr-exec-native",
   "test_bin": "apply",
   "filter": "nx_05_applying_an_action_is_progress"
@@ -41326,7 +41296,7 @@
   "id": "PC35",
   "name": "NX-7: a Command or an Emit for a stopped component is dropped, not refused",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "Action::UpdateParameter { .. } | Action::SetTimer { .. } | Action::Stop { .. } if slot.stopped => Ok(()),",
+  "old": "Action::Stop { .. } if slot.stopped => Ok(()),",
   "new": "_ if slot.stopped => Ok(()),",
   "crate": "ezsdr-exec-native",
   "test_bin": "apply",
@@ -41917,8 +41887,8 @@
   "id": "PCP22",
   "name": "NX-6: every component of an Island reports its refusals on the Island's first component's row",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "let refusal = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, \"NX-6\")?;",
-  "new": "let refusal = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, \"NX-6\")?; let refusal = if id == &island.components[0].component { refusal } else { Self::row(&ctx, &island.components[0].component, EventKind::COMPONENT_ACTION_REFUSED, \"NX-6\")? };",
+  "old": "let (component_source, refusal) = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, \"NX-6\")?;",
+  "new": "let (component_source, refusal) = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, \"NX-6\")?; let refusal = if id == &island.components[0].component { refusal } else { Self::row(&ctx, &island.components[0].component, EventKind::COMPONENT_ACTION_REFUSED, \"NX-6\")?.1 };",
   "crate": "ezsdr-acceptance",
   "test_bin": "component_actions",
   "filter": "nx_06_two_components_each_get_their_own_first_event"
@@ -57895,8 +57865,8 @@
     "id": "U-5",
     "name": "CH-13 the stage hash comparison is inverted",
     "file": "crates/ezsdr-sim/src/radios.rs",
-    "old": "if hash != implementation.hash {",
-    "new": "if hash == implementation.hash {",
+    "old": "if version != implementation.version {",
+    "new": "if version == implementation.version {",
     "crate": "ezsdr-sim",
     "test_bin": "sim_radios",
     "filter": "ch_13_reader_checks_the_stage_hash"
@@ -57905,8 +57875,8 @@
     "id": "U-6",
     "name": "CH-13 a missing stage hash is accepted as an Other stage",
     "file": "crates/ezsdr-sim/src/radios.rs",
-    "old": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Err(format!(\"CH-13: {path}: hash is required for model {model} (this server's is \\\"{}\\\")\", implementation.hash));\n    };",
-    "new": "    let Some(hash_value) = object.get(\"hash\") else {\n        return Ok(implementation);\n    };",
+    "old": "    let Some(version_value) = object.get(\"version\") else {\n        if object.contains_key(\"hash\") {\n",
+    "new": "    let Some(version_value) = object.get(\"version\") else {\n        return Ok(implementation);\n        if object.contains_key(\"hash\") {\n",
     "crate": "ezsdr-sim",
     "test_bin": "sim_radios",
     "filter": "ch_13_reader_checks_the_stage_hash"
@@ -57995,8 +57965,8 @@
     "id": "U-15",
     "name": "EA-7 --list-stages prints nothing",
     "file": "crates/ezsdr-server/src/process.rs",
-    "old": "let _ = writeln!(out, \"{}\\t{}\\t{}\", implementation.id, hash, kind);",
-    "new": "let _ = (&implementation.id, hash, kind);",
+    "old": "let _ = writeln!(out, \"{}\\t{}\\t{}\", implementation.id, version, kind);",
+    "new": "let _ = (&implementation.id, version, kind);",
     "crate": "ezsdr-server",
     "test_bin": "protocol",
     "filter": "ea_07_list_stages_prints_the_table"
@@ -58113,7 +58083,7 @@
     "id": "U-27",
     "name": "CH-13 the stage table ignores a control character in a hash",
     "file": "crates/ezsdr-sim/src/stage.rs",
-    "old": "implementation.id.chars().chain(implementation.hash.chars()).any(char::is_control)",
+    "old": "implementation.id.chars().chain(implementation.version.chars()).any(char::is_control)",
     "new": "implementation.id.chars().any(char::is_control)",
     "crate": "ezsdr-sim",
     "test_bin": "sim_radios",
@@ -58123,7 +58093,7 @@
     "id": "U-28",
     "name": "CH-13 the stage table accepts the hash -",
     "file": "crates/ezsdr-sim/src/stage.rs",
-    "old": "|| implementation.hash == \"-\" {",
+    "old": "|| implementation.version == \"-\" {",
     "new": "{",
     "crate": "ezsdr-sim",
     "test_bin": "sim_radios",
@@ -58259,10 +58229,10 @@
  },
  {
   "id": "C-05",
-  "name": "CH-5 a receiver with a front end draws its noise before receive as well",
+  "name": "CH-5 a receiver with a front end has no noise",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "let value = own.front_end.receive(channel, frequency_hz, &rf, &air);",
-  "new": "{ let mut state = lock(&self.state); let seed = state.seed; let rng = state.noise.entry((rx.clone(), channel)).or_insert_with(|| SimRng::new(seed, &format!(\"sim.channel/{rx}/{channel}\"))); let _ = gaussian_pair(rng); } let value = own.front_end.receive(channel, frequency_hz, &rf, &air);",
+  "old": "if let Some((sigma, mut rng)) = noise {",
+  "new": "if let Some((sigma, mut rng)) = noise.filter(|_| evaluation.own.is_none()) {",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "ch_14_noise_is_drawn_once_per_sample"
@@ -62720,16 +62690,6 @@
   "filter": "rx4_b09"
  },
  {
-  "id": "RX4-37",
-  "name": "RX-4 4b: a port left with no sample is settled, not never",
-  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
-  "old": "rec.state = if words == 0 { PortState::Never }",
-  "new": "rec.state = if false { PortState::Never }",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "lib",
-  "filter": "rx4_b04"
- },
- {
   "id": "RX4-38",
   "name": "RX-4 4b: the other ports go on when one records nothing",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
@@ -65622,53 +65582,13 @@
  },
  {
   "id": "DS09",
-  "name": "UR-12: a sim section naming the radio is accepted",
+  "name": "UR-12: prepare accepts a sim section on a real radio",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "if let Some(section) = simulation_of(&ctx.environment, &f.id) {",
-  "new": "if let Some(section) = None::<&str> {",
+  "old": "        check_simulation(&ctx.environment)?;\n",
+  "new": "",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
-  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
- },
- {
-  "id": "DS10",
-  "name": "UR-12: a sim.channel coupling naming the radio passes",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "&[\"tx\", \"rx\"]",
-  "new": "&[]",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
- },
- {
-  "id": "DS11",
-  "name": "UR-12: a sim.channel noise entry naming the radio passes",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "c[\"noise_dbfs\"].get(radio).is_some()",
-  "new": "false",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
- },
- {
-  "id": "DS12",
-  "name": "UR-12: a sim.radios entry naming the radio passes",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "radios.get(radio).is_some()",
-  "new": "false",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
- },
- {
-  "id": "DS13",
-  "name": "UR-12: a sim.faults target naming the radio passes",
-  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "&[\"target\"]",
-  "new": "&[]",
-  "crate": "ezsdr-radio-uhd",
-  "test_bin": "fake",
-  "filter": "ur_12_a_sim_section_naming_the_radio_is_refused"
+  "filter": "ur_12_a_sim_section_is_refused_on_a_real_radio"
  },
  {
   "id": "DS14",
@@ -65979,5 +65899,425 @@
   "crate": "ezsdr-kernel",
   "test_bin": "stream_contract",
   "filter": "sc_08_host_bytes_end_where_the_block_does"
+ },
+ {
+  "id": "RC01",
+  "name": "MockRadio takes a setting addressed to a stream (RM-21)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "stream_setting_refusal(&self.resource, &addressed).filter(|_| !has_at) {",
+  "new": "stream_setting_refusal(&self.resource, &addressed).filter(|_| false) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_18_a_setting_addressed_to_a_stream_is_refused"
+ },
+ {
+  "id": "RC02",
+  "name": "the UHD Module takes a setting addressed to a stream (RM-21)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "stream_setting_refusal(&self.resource, &addressed).filter(|_| at.is_none()) {",
+  "new": "stream_setting_refusal(&self.resource, &addressed).filter(|_| false) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_26_a_setting_addressed_to_a_stream_is_refused"
+ },
+ {
+  "id": "RC03",
+  "name": "MockRadio's refusal names no Spec resource (RM-21)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "        self.resource = f.id.to_string();\n",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_18_a_setting_addressed_to_a_stream_is_refused"
+ },
+ {
+  "id": "RC04",
+  "name": "the UHD Module's refusal names the instance and not the Spec resource (RM-21)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "        control.resource = self.resource.clone();\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_26_a_setting_addressed_to_a_stream_is_refused"
+ },
+ {
+  "id": "RC06",
+  "name": "a Provider may replace a required phase behaviour with a weaker one (SB-7, RM-27)",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "\"phase_behavior_on_retune\"), Str, false, Reject, None));",
+  "new": "\"phase_behavior_on_retune\"), Str, true, Reject, None));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "refused_setting",
+  "filter": "rm_09_a_spec_that_requires_a_repeatable_phase_fails_validate"
+ },
+ {
+  "id": "RC07",
+  "name": "MockRadio's own transmit path delay is one sample short (MR-44)",
+  "file": "crates/ezsdr-mock-radio/src/profile.rs",
+  "old": "const X3XX_TX_PATH_DELAY: i64 = 45;",
+  "new": "const X3XX_TX_PATH_DELAY: i64 = 44;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_32_a_layout_transmit_path_delay_silences_samples_before_the_antenna"
+ },
+ {
+  "id": "RC08",
+  "name": "MockRadio answers a timed stream setting with the address, not the instant (RM-21)",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "stream_setting_refusal(&self.resource, &addressed).filter(|_| !has_at) {",
+  "new": "stream_setting_refusal(&self.resource, &addressed) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_18_a_setting_addressed_to_a_stream_is_refused"
+ },
+ {
+  "id": "RC09",
+  "name": "the UHD Module answers a timed stream setting with the address, not the instant (RM-21)",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "stream_setting_refusal(&self.resource, &addressed).filter(|_| at.is_none()) {",
+  "new": "stream_setting_refusal(&self.resource, &addressed) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_26_a_setting_addressed_to_a_stream_is_refused"
+ },
+ {
+  "id": "RC10",
+  "name": "a transmit channel in no stream is called a receive channel (RM-21)",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "Refusal::NoStream(if rx { \"receive\" } else { \"transmit\" }, number)",
+  "new": "Refusal::NoStream(\"receive\", number)",
+  "crate": "ezsdr-radio",
+  "test_bin": "staging",
+  "filter": "rm_21_a_transmit_value_with_an_instant_or_a_rate_or_no_stream_is_refused"
+ },
+ {
+  "id": "SIM01",
+  "name": "CH-1: the old noise key is not named",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if value.get(\"noise_dbfs\").is_some() {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_01_the_old_noise_key_is_refused_naming_the_new_one"
+ },
+ {
+  "id": "SIM02",
+  "name": "CH-5: noise ignores the instant",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "rng.skip((at.num.div_euclid(at.den) as u64).wrapping_mul(2));",
+  "new": "rng.skip(0);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_05_noise_has_its_power"
+ },
+ {
+  "id": "SIM03",
+  "name": "CH-5: neighbouring instants share a draw",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "rng.skip((at.num.div_euclid(at.den) as u64).wrapping_mul(2));",
+  "new": "rng.skip(at.num.div_euclid(at.den) as u64);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_05_noise_has_its_power"
+ },
+ {
+  "id": "SIM04",
+  "name": "SE-2: a seed above 2^53 is taken",
+  "file": "crates/ezsdr-sim/src/lib.rs",
+  "old": ".filter(|seed| *seed <= MAX_SEED)",
+  "new": ".filter(|_| true)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_02_seed_reader"
+ },
+ {
+  "id": "SIM05",
+  "name": "SE-3: a fault written as an array is taken",
+  "file": "crates/ezsdr-sim/src/lib.rs",
+  "old": "!entries.iter().all(serde_json::Value::is_object)",
+  "new": "false && entries.is_empty()",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_03_a_fault_written_as_an_array_is_refused"
+ },
+ {
+  "id": "SIM11",
+  "name": "CH-13: loop_delay beside rx_delay is taken",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "if let (Some((tx, _)), Some((rx, _))) = (loop_tx, delayed_rx) {",
+  "new": "if let (Some((tx, _)), Some((rx, _)), false) = (loop_tx, delayed_rx, true) {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_loop_delay_beside_rx_delay_is_refused"
+ },
+ {
+  "id": "SIM12",
+  "name": "CH-13: an own stage id without a dot is taken",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "index >= built_ins && !dotted",
+  "new": "false && !dotted",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_an_own_stage_id_needs_a_dot"
+ },
+ {
+  "id": "SIM13",
+  "name": "CH-13: the old hash key is not named",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "if object.contains_key(\"hash\") {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_an_own_stage_id_needs_a_dot"
+ },
+ {
+  "id": "SIM14",
+  "name": "UR-12: the server opens before judging sim sections",
+  "file": "crates/ezsdr-server/src/catalogue.rs",
+  "old": "                ezsdr_radio_uhd::check_simulation(&profile.environment).map_err(|e| built(&e))?;\n",
+  "new": "",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_12_a_sim_section_refuses_a_usrp_connect_and_run_before_any_open"
+ },
+ {
+  "id": "SIM15",
+  "name": "MR-34: a tune's phase ignores the instant",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "lo.skip(tick as u64);",
+  "new": "lo.skip(0);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_restart_redraws_each_random_channel_from_its_own_stream"
+ },
+ {
+  "id": "SIM16",
+  "name": "MR-34: every channel tunes from one stream",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "\"{device}/lo/retune/{direction}/{number}\"",
+  "new": "\"{device}/lo/retune/{direction}/0\"",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_restart_redraws_each_random_channel_from_its_own_stream"
+ },
+ {
+  "id": "SIM17",
+  "name": "MR-7: an ideal rate above the root rate is taken",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "ProfileKind::Ideal if rate as u64 > root_rate.num() =>",
+  "new": "ProfileKind::Ideal if rate < 0.0 =>",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "ch_05_a_sample_rate_above_the_root_rate_is_refused"
+ },
+ {
+  "id": "SIM18",
+  "name": "SE-2: a seed above 2^53 is called something else",
+  "file": "crates/ezsdr-sim/src/lib.rs",
+  "old": "if value.is_u64() {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_02_seed_reader"
+ },
+ {
+  "id": "SIM19",
+  "name": "SE-2: a negative seed is called something else",
+  "file": "crates/ezsdr-sim/src/lib.rs",
+  "old": "} else if value.is_i64() {",
+  "new": "} else if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_02_seed_reader"
+ },
+ {
+  "id": "SIM20",
+  "name": "CH-13: a stage id with an empty side of the dot is taken",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "!before.is_empty() && !after.is_empty()",
+  "new": "!before.is_empty() || !after.is_empty()",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_an_own_stage_id_needs_a_dot"
+ },
+ {
+  "id": "SIM21",
+  "name": "MR-34: a transmit value change tunes nothing",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let retuned = held.generation != self.tx[k].configured;",
+  "new": "let retuned = false;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_burst_after_a_transmit_value_change_takes_a_new_phase"
+ },
+ {
+  "id": "SIM22",
+  "name": "MR-34: every burst tunes the transmitter",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let retuned = held.generation != self.tx[k].configured;",
+  "new": "let retuned = true;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_burst_after_a_transmit_value_change_takes_a_new_phase"
+ },
+ {
+  "id": "SIM23",
+  "name": "MR-34: the configured generation is not kept",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.tx[k].configured = held.generation;\n",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_burst_after_a_transmit_value_change_takes_a_new_phase"
+ },
+ {
+  "id": "SIM24",
+  "name": "MR-34: a deterministic transmit channel is tuned",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if let Some((seed, tick)) = tune.filter(|_| model.phase_behavior != \"deterministic\") {",
+  "new": "if let Some((seed, tick)) = tune {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_deterministic_transmit_channel_keeps_its_phase_after_a_value_change"
+ },
+ {
+  "id": "SIM25",
+  "name": "MR-34: a transmit tune takes the receive side's stream",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "tuned_phase(seed, self.selector_id(), \"tx\", value.channel, tick)",
+  "new": "tuned_phase(seed, self.selector_id(), \"rx\", value.channel, tick)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_34_a_burst_after_a_transmit_value_change_takes_a_new_phase"
+ },
+ {
+  "id": "NL01",
+  "name": "NX-8: an update or a timer for a stopped component is dropped, not refused",
+  "file": "crates/ezsdr-exec-native/src/lib.rs",
+  "old": "Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => refuse_stopped(slot, &target, id, &action, until),",
+  "new": "Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => Ok(()),",
+  "crate": "ezsdr-exec-native",
+  "test_bin": "apply",
+  "filter": "nx_08_an_update_or_a_timer_for_a_stopped"
+ },
+ {
+  "id": "NL02",
+  "name": "NX-8: a second Stop is refused",
+  "file": "crates/ezsdr-exec-native/src/lib.rs",
+  "old": "Action::Stop { .. } if slot.stopped => Ok(()),",
+  "new": "Action::Stop { .. } if slot.stopped => refuse_stopped(slot, &target, id, &action, until),",
+  "crate": "ezsdr-exec-native",
+  "test_bin": "apply",
+  "filter": "nx_08_an_update_or_a_timer_for_a_stopped"
+ },
+ {
+  "id": "NL03",
+  "name": "NX-8: the refused value stays in effective",
+  "file": "crates/ezsdr-exec-native/src/lib.rs",
+  "old": "slot.view.emit_refusal(id, event)",
+  "new": "slot.view.emit_answer(id, event)",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "component_actions",
+  "filter": "nx_08_a_session_update_for_a_stopped"
+ },
+ {
+  "id": "NL04",
+  "name": "RM-40: a segment with nothing common to its ports tells nothing of its head",
+  "file": "crates/ezsdr-radio/src/replay.rs",
+  "old": "if intervals.b <= intervals.a {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "replay",
+  "filter": "rp_28_tails_by_how_the_segment_ended"
+ },
+ {
+  "id": "NL05",
+  "name": "KC-42: a partial artifact's span excludes its own clock's end",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "closing == Some(time)",
+  "new": "false",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "v58",
+  "filter": "v58_05_a_loss_after_an_overrun"
+ },
+ {
+  "id": "NL06",
+  "name": "KC-42: a partial artifact takes every clock's instant one tick past its end",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "closing == Some(time)",
+  "new": "closing.is_some_and(|end| end.ticks_in(end.domain()) == time.ticks_in(time.domain()))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "kc_42_a_partial_artifact_takes_its_own_clock"
+ },
+ {
+  "id": "NL07",
+  "name": "KC-42: a capture that filled takes a mark at its exclusive end",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "artifact.partial.then(|| artifact.continuity.last()).flatten()",
+  "new": "artifact.continuity.last()",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "v58",
+  "filter": "v58_05_a_capture_that_filled_where"
+ },
+ {
+  "id": "NL08",
+  "name": "KC-42: an omitted mark ignores a partial artifact's end",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "(applies(span, closing, b.first.time, b.first.at), applies(span, closing, b.last.time, b.last.at))",
+  "new": "(applies(span, None, b.first.time, b.first.at), applies(span, None, b.last.time, b.last.at))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "kc_42_a_partial_artifact_takes_its_own_clock"
+ },
+ {
+  "id": "NL09",
+  "name": "RS-38: the Manifest's build is not the Assembly's",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "build: assembly.build,",
+  "new": "build: None,",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_38_a_manifest_records_the_build"
+ },
+ {
+  "id": "NL10",
+  "name": "RS-38: a child Run records its own Assembly's build",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "assembly.build = run.shared.ctx.build.clone();",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_38_a_manifest_records_the_build"
+ },
+ {
+  "id": "NL11",
+  "name": "RS-38: the server gives its Assembly no build",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "assembly.build = self.config.build.clone();",
+  "new": "",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "rs_38_the_shipped_server"
+ },
+ {
+  "id": "NL12",
+  "name": "RS-38: the server program names no build",
+  "file": "crates/ezsdr-server/src/process.rs",
+  "old": "config.build = Some(BuildInfo {",
+  "new": "let _ = Some(BuildInfo {",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "rs_38_the_shipped_server"
+ },
+ {
+  "id": "NL13",
+  "name": "KC-42: a bucket that begins at the closing instant is not looked at",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "to + usize::from(ordered.get(to).is_some_and(|b| closing == Some(b.first.time)))",
+  "new": "to",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "kc_42_a_partial_artifact_takes_its_own_clock"
  }
 ]

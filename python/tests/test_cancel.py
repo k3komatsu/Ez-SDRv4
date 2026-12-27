@@ -680,7 +680,7 @@ class Connect(unittest.TestCase):
         self.assertNotIn("NX-3", text)
         text = message("MR-44: sim.radios.radio.tx.0.stages[0] (lab.phase_noise): unknown field `--list-stages`")
         self.assertNotIn(ezsdr.session.STAGE_HINT, text, "a refusal that merely contains the word is not a missing stage")
-        text = message("CH-13: sim.radios.radio.tx.0.stages[0]: hash is required for model lab.memory_polynomial (this server's is \"lab.memory_polynomial 1\")")
+        text = message("CH-13: sim.radios.radio.tx.0.stages[0]: version is required for model lab.memory_polynomial (this server's is \"lab.memory_polynomial 1\")")
         self.assertNotIn(ezsdr.session.STAGE_HINT, text)
         self.assertNotIn("EZSDR_SERVER", text)
         text = message(f"KC-12: fragment island_0: NX-3: component sq names implementation ezsdr.acceptance.squelch, which this Executor does not have; {listed}")

@@ -36,7 +36,6 @@
     { "status": "measured", "key": "radio.rx.c0.frequency_step_hz", "worst": 1, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "measured", "key": "radio.rx.c0.gain_step_db", "worst": 0.5, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "measured", "key": "radio.rx.c0.phase_behavior_on_retune", "worst": "random_unless_timed_tune", "trials": 1, "condition": "baseline", "test": "fixture" },
-    { "status": "measured", "key": "radio.rx.c0.path_delay_samples", "worst": 0, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "unmeasured", "key": "radio.rx.s0.sample_rate_hz", "reason": "rate grid not measured in this fixture" },
     { "status": "measured", "key": "radio.tx.c0.frequency_hz", "worst": { "kind": "step", "lo": 10000000, "hi": 6000000000, "step": 1 }, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "measured", "key": "radio.tx.c0.gain_db", "worst": { "kind": "step", "lo": 0, "hi": 31.5, "step": 0.5 }, "trials": 1, "condition": "baseline", "test": "fixture" },
@@ -44,7 +43,6 @@
     { "status": "measured", "key": "radio.tx.c0.frequency_step_hz", "worst": 1, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "measured", "key": "radio.tx.c0.gain_step_db", "worst": 0.5, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "measured", "key": "radio.tx.c0.phase_behavior_on_retune", "worst": "random_unless_timed_tune", "trials": 1, "condition": "baseline", "test": "fixture" },
-    { "status": "measured", "key": "radio.tx.c0.path_delay_samples", "worst": 45, "trials": 1, "condition": "baseline", "test": "fixture" },
     { "status": "unmeasured", "key": "radio.tx.s0.sample_rate_hz", "reason": "rate grid not measured in this fixture" }
   ],
   "observations": [

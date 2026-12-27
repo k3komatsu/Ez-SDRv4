@@ -15,7 +15,7 @@ mod params;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ezsdr_kernel::event::{Action, ComponentActionRefusedPayload, EventHandle, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity, Target};
+use ezsdr_kernel::event::{Action, ActionId, ComponentActionRefusedPayload, Event, EventHandle, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, MemoryDomainId, ModuleId};
 use ezsdr_kernel::module_api::{
@@ -36,6 +36,8 @@ pub const MODULE_ID: &str = "ezsdr.exec.native";
 pub const EXECUTOR_KIND: &str = "ezsdr.exec.native";
 /// The one implementation kind this Executor loads (NX-2).
 pub const IMPL_KIND: &str = "ezsdr.impl.native";
+/// The check of the refusal of an Action for a component a `Stop` stopped (NX-8).
+const STOPPED_CHECK: &str = "ezsdr.component_stopped";
 
 fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse(MODULE_ID).expect("a valid Module id"), version: Version::new(1, 0, 0) }
@@ -189,6 +191,8 @@ struct Slot {
     component: Box<dyn Component>,
     view: Arc<dyn EventSink>,
     refusal: EventHandle,
+    /// The component's own event source, under which the refusal of an Action for it goes (NX-8).
+    source: EventSource,
     budget: Option<Budget>,
     params: ParamTable,
     /// Pending timers: the token, and in the Simulation class the handle of the wake booked for it (NX-12).
@@ -288,10 +292,19 @@ impl Executor for NativeExecutor {
             built.insert(id.clone(), implementation.hash.clone());
             let budget = Self::budget(&ctx, &descriptor)?;
             let params = ParamTable::new(&descriptor)?;
-            let refusal = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, "NX-6")?;
+            let (component_source, refusal) = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, "NX-6")?;
             // Kept before its `prepare` runs, so that `stop` and `cleanup` reach a component
             // whose `prepare` failed as MA-7 has them reach every instance that reached it.
-            let slot = self.components.entry(id.clone()).or_insert_with(|| Slot { component: make(), view: ctx.events.clone(), refusal, budget, params, timers: Ordered::default(), stopped: false });
+            let slot = self.components.entry(id.clone()).or_insert_with(|| Slot {
+                component: make(),
+                view: ctx.events.clone(),
+                refusal,
+                source: component_source,
+                budget,
+                params,
+                timers: Ordered::default(),
+                stopped: false,
+            });
             slot.component.prepare(ComponentContext {
                 descriptor,
                 class: ctx.class,
@@ -325,7 +338,7 @@ impl Executor for NativeExecutor {
         // NX-5: the whole queue first, then each component's turn.
         if let Some(actions) = actions {
             while let Some(dispatched) = actions.recv() {
-                apply(components, run, dispatched.action, until)?;
+                apply(components, run, dispatched.id, dispatched.action, until)?;
                 progressed = true;
             }
         }
@@ -394,13 +407,14 @@ impl Executor for NativeExecutor {
 impl NativeExecutor {
     /// The handle of component `id`'s `kind` row, resolved once at `prepare` on this Island's own view: the component
     /// is the one of the Island `ctx.source` names, and `rule` (NX-6, NX-10) names the rule that refuses otherwise.
-    fn row(ctx: &PrepareContext, id: &Ident, kind: &str, rule: &str) -> Result<EventHandle, ModuleError> {
+    fn row(ctx: &PrepareContext, id: &Ident, kind: &str, rule: &str) -> Result<(EventSource, EventHandle), ModuleError> {
         let EventSource::Island { island } = &ctx.source else {
             return Err(ModuleError::rejected(format!("{rule}: component {id}'s {kind} row needs its Island's event source, and it is {}, not an island", ctx.source)));
         };
         let source = EventSource::Component { island: *island, component: id.clone() };
         let kind = EventKind::parse(kind).expect("Kernel event kind");
-        ctx.events.resolve(&source, &kind).map_err(|e| ModuleError::rejected(format!("{rule}: component {id}'s {kind} source was refused: {e}")))
+        let handle = ctx.events.resolve(&source, &kind).map_err(|e| ModuleError::rejected(format!("{rule}: component {id}'s {kind} source was refused: {e}")))?;
+        Ok((source, handle))
     }
 
     /// NX-10: the budget `descriptor` declares, in a device-paced class only, with the handle of its miss row.
@@ -410,7 +424,7 @@ impl NativeExecutor {
         };
         // `RelativeBudget::new` guarantees a positive duration in `host.monotonic` (TM-15).
         let ns = u64::try_from(declared.duration().ticks_in(ClockDomainId::HOST_MONOTONIC).expect("TM-15: a budget is in host.monotonic")).expect("TM-15: a budget is positive");
-        let handle = Self::row(ctx, &descriptor.id, EventKind::PROCESSOR_DEADLINE_MISS, "NX-10")?;
+        let (_, handle) = Self::row(ctx, &descriptor.id, EventKind::PROCESSOR_DEADLINE_MISS, "NX-10")?;
         Ok(Some(Budget { ns, time: ctx.time.clone(), handle }))
     }
 
@@ -439,7 +453,7 @@ impl NativeExecutor {
 }
 
 /// NX-7: applies one Action addressed to a component of this Executor, at the step whose `until` is given.
-fn apply(components: &mut BTreeMap<Ident, Slot>, run: &RunHandles, action: Action, until: TimePoint) -> Result<(), ModuleError> {
+fn apply(components: &mut BTreeMap<Ident, Slot>, run: &RunHandles, id: ActionId, action: Action, until: TimePoint) -> Result<(), ModuleError> {
     let name = action_name(&action);
     let Some(Target::Component { component: target }) = action.target().cloned() else {
         return Err(ModuleError::rejected(format!(
@@ -451,8 +465,10 @@ fn apply(components: &mut BTreeMap<Ident, Slot>, run: &RunHandles, action: Actio
     // An instant this Executor cannot order against `until` names the Action that carried it.
     let ordered = |at: TimePoint| not_after(&run.clocks, at, until).map_err(|e| ModuleError::rejected(format!("{}; {name} for component {target}", e.message)));
     match action {
-        // A component stopped by a Stop takes no more of these Actions; they are dropped (NX-8).
-        Action::UpdateParameter { .. } | Action::SetTimer { .. } | Action::Stop { .. } if slot.stopped => Ok(()),
+        // A component stopped by a Stop takes no more of these: an update or a timer is refused at receipt, so that its value leaves the configuration (NX-8, MA-14),
+        // and a second Stop asks for what already holds.
+        Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => refuse_stopped(slot, &target, id, &action, until),
+        Action::Stop { .. } if slot.stopped => Ok(()),
         Action::UpdateParameter { key, value, at, .. } => {
             let at = at.map_or(until, |a| a.time_point);
             ordered(at)?;
@@ -473,6 +489,20 @@ fn apply(components: &mut BTreeMap<Ident, Slot>, run: &RunHandles, action: Actio
         // Every other kind, a Command or an Emit included, is refused whatever the component's state.
         _ => Err(ModuleError::rejected(format!("NX-7: ezsdr.exec.native 1.0.0 applies no {name} for component {target}"))),
     }
+}
+
+/// NX-8: the refusal of an Action for a stopped component, on the component's `COMPONENT_ACTION_REFUSED` row.
+fn refuse_stopped(slot: &Slot, target: &Ident, id: ActionId, action: &Action, until: TimePoint) -> Result<(), ModuleError> {
+    let payload = ComponentActionRefusedPayload { action: ComponentActionRefusedPayload::action_code(action), violations: 1, check: STOPPED_CHECK.to_owned() };
+    let event = Event {
+        source: slot.source.clone(),
+        time: until,
+        severity: Severity::Warning,
+        kind: EventKind::parse(EventKind::COMPONENT_ACTION_REFUSED).expect("Kernel event kind"),
+        payload: serde_json::to_value(payload).expect("a refusal payload is JSON"),
+    };
+    let name = action_name(action);
+    slot.view.emit_refusal(id, event).map_err(|e| internal(format!("NX-8: the refused {name} for stopped component {target} could not be reported: {e}")))
 }
 
 /// NX-12: books a no-op wake at the first root tick at or after `at`, so that the Simulation reaches it.

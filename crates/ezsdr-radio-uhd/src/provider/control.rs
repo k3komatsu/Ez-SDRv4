@@ -153,6 +153,8 @@ impl Planned {
 
 pub(crate) struct Control {
     pub core: Arc<Core>,
+    /// The Spec resource a refusal names (RM-21); `start` sets it from the fragment.
+    pub resource: String,
     pub actions: Arc<dyn ActionReceiver>,
     /// The receive values of record: the Run's configuration and the values a stopped stream accepted,
     /// which a `start_rx` snapshots at its booking (RM-21, UR-26).
@@ -387,7 +389,7 @@ impl Control {
         }
         let watch = monitored.into_iter().map(|monitored| Watch { monitored, clock_lost: false, failing_since: None }).collect();
         let staging = Staging::new(config, &core.description);
-        Control { core, actions, staging, watch, poller: None, host, share: InputShare::default() }
+        Control { resource: core.id.path().to_string(), core, actions, staging, watch, poller: None, host, share: InputShare::default() }
     }
 
     pub fn run(mut self) {
@@ -445,9 +447,12 @@ impl Control {
             // cause otherwise. The Kernel refuses a classless key first; its refusal here is the Provider's
             // own guard for a harness that calls it directly.
             Action::UpdateParameter { key, value, at, .. } => {
-                // RM-12: the node selects what the update may reach: the instance and its streams.
+                // RM-21: a channel's setting is addressed to the instance.
                 if matches!(addressed, Addressed::Other) {
                     return self.core.command_rejected(Some(id), "update_parameter", "UR-26: the target is not this device");
+                }
+                if let Some(why) = ezsdr_radio::stream_setting_refusal(&self.resource, &addressed).filter(|_| at.is_none()) {
+                    return self.core.command_rejected(Some(id), "update_parameter", &format!("UR-26: {why}"));
                 }
                 let streams = lock(&self.core.streams);
                 // UR-29: looked again under the lock, as a `Stop` does: a loss published since the loop's check must not stage a value on a dead device.
@@ -2552,7 +2557,7 @@ mod tests {
     }
 
     #[test]
-    fn ur_26_a_staged_value_with_an_instant_or_another_target_is_refused_and_the_instance_and_its_streams_are_accepted() {
+    fn ur_26_a_staged_value_with_an_instant_or_another_target_is_refused_and_the_instance_is_accepted() {
         let (core, mut control, _device, events, _guard) = staging_rig();
         book_stop(&mut control, &core, 1);
         book_value(&mut control, &core, 2, "radio.rx.c0.frequency_hz", frequency(2.0e9), Some(core.ticks(5_000_000)));
@@ -2572,8 +2577,8 @@ mod tests {
         assert_eq!(refused.len(), 2);
         assert!(refused[0].payload["reason"].as_str().unwrap().contains("instant"));
         assert_eq!(refused[1].payload["reason"], "UR-26: the target is not this device");
-        // The instance's node and a stream's node both accept (RM-12: the key decides what changes).
-        for (id, node) in [(4, core.id.clone()), (5, core.rx_id.clone())] {
+        // The instance's node accepts and a stream's node is refused (RM-21).
+        for (id, node) in [(4, core.rx_id.clone()), (5, core.id.clone())] {
             control.book(Dispatched::new(
                 ActionId(id),
                 Action::UpdateParameter {
@@ -2586,7 +2591,9 @@ mod tests {
                 Some(node),
             ));
         }
-        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty());
+        let refused = events_of(&events, kinds::COMMAND_REJECTED);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].payload["reason"].as_str().unwrap().starts_with("UR-26: RM-21: a channel's setting is addressed to the radio, not to a stream"), "{refused:?}");
         book_start(&mut control, &core, 6, None);
         assert_eq!(snapshots(&core), [2.0e9 + 5.0], "the later value, the refused ones kept nothing");
     }

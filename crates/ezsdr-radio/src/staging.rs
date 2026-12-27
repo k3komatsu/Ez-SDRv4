@@ -118,7 +118,7 @@ pub enum Refusal {
     /// The key is not a receive channel's frequency, gain or antenna.
     NotStaged,
     /// The channel is in no stream: nothing would ever use the value.
-    NoStream(u32),
+    NoStream(&'static str, u32),
     /// The channel's own stream is streaming.
     Streaming {
         /// The channel's number.
@@ -143,7 +143,7 @@ impl Refusal {
         match self {
             Refusal::Instant => "RM-21: a staged value takes effect at the next start, never at an instant".to_owned(),
             Refusal::NotStaged => "RM-21: only a channel's frequency, gain or antenna is staged".to_owned(),
-            Refusal::NoStream(channel) => format!("RM-21: receive channel {channel} is in no stream, so no start would use the value"),
+            Refusal::NoStream(direction, channel) => format!("RM-21: {direction} channel {channel} is in no stream, so no start would use the value"),
             Refusal::Streaming { channel, stream } => format!("RM-21: receive channel {channel}'s stream {stream} is streaming; send Stop first, then the value, then start_rx"),
             Refusal::StartWhileStreaming(stream) => format!("RM-21: stream {stream} has a start without radio.rx.samples running or booked; send Stop at or after that start's origin, then start_rx"),
             Refusal::TxBusy { until: Until::At(end) } => format!("RM-21: the transmit stream is busy until tick {end}; a value is taken once its last booked burst has ended"),
@@ -2538,7 +2538,7 @@ impl Staging {
         let stream_key = Key::parse(&crate::keys::channel(if rx { "rx" } else { "tx" }, number, "stream")).expect("a declared radio key");
         let stream = match self.values.get(&stream_key).and_then(Value::as_scalar) {
             Some(ezsdr_kernel::spec::Scalar::Int(stream)) if *stream >= 0 => *stream as u32,
-            _ => return Err(Refusal::NoStream(number)),
+            _ => return Err(Refusal::NoStream(if rx { "receive" } else { "transmit" }, number)),
         };
         if rx && streaming(stream) {
             return Err(Refusal::Streaming { channel: number, stream });

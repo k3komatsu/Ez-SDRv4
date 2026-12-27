@@ -34,6 +34,9 @@ pub struct Profile {
     defaults: BTreeMap<Key, Value>,
 }
 
+/// MR-44: the transmit path delay of the `x3xx` profile, in samples.
+const X3XX_TX_PATH_DELAY: i64 = 45;
+
 impl Profile {
     /// The profile of a binding, with the description built once from its layout (RM-29).
     pub(crate) fn new(kind: ProfileKind, layout: channels::Layout) -> Profile {
@@ -54,13 +57,14 @@ impl Profile {
         }
     }
 
-    /// A channel's LO behaviour and fixed path delay (RM-29, RM-23).
+    /// A channel's LO behaviour (RM-29) and MockRadio's own path delay (MR-44).
     pub(crate) fn channel_model_terms(&self, direction: Direction, channel: usize) -> (&str, i64) {
-        let channel = match direction {
-            Direction::Rx => &self.description.rx[channel],
-            Direction::Tx => &self.description.tx[channel],
+        // MR-44: the `x3xx` loop delay is a value of this simulation, not a claim about a radio; it is all on the transmit side.
+        let (channel, delay) = match direction {
+            Direction::Rx => (&self.description.rx[channel], 0),
+            Direction::Tx => (&self.description.tx[channel], if self.kind == ProfileKind::X3xx { X3XX_TX_PATH_DELAY } else { 0 }),
         };
-        (&channel.phase_behavior_on_retune, channel.path_delay_samples)
+        (&channel.phase_behavior_on_retune, delay)
     }
 
     /// RM-30's defaults of this profile's key set (MR-5).

@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use ezsdr_acceptance::{experiments, rig};
@@ -26,6 +26,8 @@ const MS: i64 = 1_000_000;
 thread_local! {
     /// What the `poker` sends to the radio at its next step (the Simulation class steps on the test's own thread).
     static POKES: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(Vec::new()) };
+    /// The node the `poker` sends to.
+    static POKE_AT: Cell<&'static str> = const { Cell::new("radio") };
     /// What each `reader` last read of its `k`.
     static READ: RefCell<BTreeMap<String, i64>> = const { RefCell::new(BTreeMap::new()) };
 }
@@ -41,7 +43,7 @@ impl Component for Poker {
         // Progress when something was sent, so that the radio takes it in this round.
         let progressed = !pokes.is_empty();
         for (key, value) in pokes {
-            out.push(Action::UpdateParameter { target: resource("radio"), key: Key::parse(key).unwrap(), value: Value::num(value).unwrap(), class: UpdateClass::Cold, at: None });
+            out.push(Action::UpdateParameter { target: resource(POKE_AT.get()), key: Key::parse(key).unwrap(), value: Value::num(value).unwrap(), class: UpdateClass::Cold, at: None });
         }
         Ok(StepOutcome { progressed })
     }
@@ -248,7 +250,7 @@ fn set_component(run: &mut RunHandle, component: &str, value: i64) {
 
 #[test]
 fn kc_27_an_islands_shared_key_shows_the_last_value_dispatched() {
-    // KC-27's Ceiling: one value a key per Island, so A's value stands over B's, whether or not the Executor drops it because A was stopped (NX-8).
+    // KC-27's Ceiling: one value a key per Island, so A's value stands over B's. A stopped A's update is refused (NX-8) and B's value stands again.
     for stop_a in [true, false] {
         READ.take();
         let temp = rig::TempDir::new("kc-27-x4");
@@ -263,7 +265,7 @@ fn kc_27_an_islands_shared_key_shows_the_last_value_dispatched() {
         clock.pass(&mut run, 5 * MS);
         assert_eq!(READ.with_borrow(|read| read["b"]), 5, "stop_a {stop_a}: B works with its own value");
         let shown = run.effective().values().find_map(|values| values.get(&Key::parse(K).unwrap()).cloned());
-        assert_eq!(shown, Some(Value::from(7)), "stop_a {stop_a}");
+        assert_eq!(shown, Some(Value::from(if stop_a { 5 } else { 7 })), "stop_a {stop_a}");
         let _ = support::finish_checked(run);
     }
 }
@@ -313,4 +315,43 @@ fn mr_20_a_policy_on_refusals_is_the_first_cause_before_the_loss() {
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: EventKind::parse(ezsdr_radio::kinds::COMMAND_REJECTED).unwrap() } });
     assert!(manifest.termination.also.iter().any(|also| format!("{also:?}").contains(EventKind::DEVICE_LOST)), "the loss is named: {:?}", manifest.termination.also);
     check_loss(&manifest, gain);
+}
+
+#[test]
+fn kc_27_a_setting_addressed_to_a_stream_is_refused_from_a_session_and_a_component() {
+    // RM-21: the Run keeps its value, and the reason names the address that takes one.
+    let temp = rig::TempDir::new("kc-27-stream-target");
+    let mut run = session(&temp, &[("poker", poker())]);
+    let mut clock = Clock::of(&run);
+    clock.pass(&mut run, 5 * MS);
+    stop_rx(&mut run);
+    clock.pass(&mut run, 5 * MS);
+    let before = eff(&run, "radio.rx.c0.gain_db");
+    for path in ["radio/rx/s0", "radio/tx/s0"] {
+        submit(&mut run, SessionAction::SetParameter { target: resource(path), key: Key::parse("radio.rx.c0.gain_db").unwrap(), value: Value::num(3.0).unwrap(), at: None }, None);
+        clock.pass(&mut run, MS);
+    }
+    POKE_AT.set("radio/rx/s0");
+    poke(&mut run, "radio.rx.c0.gain_db", 4.0);
+    clock.pass(&mut run, MS);
+    POKE_AT.set("radio");
+    assert_eq!(eff(&run, "radio.rx.c0.gain_db"), before);
+    let manifest = support::end_session(run, clock.0, clock.1 + MS);
+    let reasons: Vec<_> = support::delivered_of(&manifest, ezsdr_radio::kinds::COMMAND_REJECTED).iter().map(|event| event.payload["reason"].as_str().unwrap().to_owned()).collect();
+    let why = "MR-18: RM-21: a channel's setting is addressed to the radio, not to a stream: address it to resource `radio` with no stream path";
+    assert_eq!(reasons, [why, why, why]);
+}
+
+#[test]
+fn rm_09_a_spec_that_requires_a_repeatable_phase_fails_validate() {
+    let temp = rig::TempDir::new("rm-09-phase");
+    let mut spec = experiments::receive(1, 1.0e6, 1.0e9, Some(1_000));
+    spec["resources"]["radio"]["requires"]["radio.rx.c0.phase_behavior_on_retune"] = json!({ "kind": "eq", "value": "random_unless_timed_tune" });
+    let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
+    let run = ezsdr_kernel::coordinator::start_spec_run(&spec, &profile, rig::assemble(&profile, BTreeMap::new())).expect("a Spec starts");
+    let RunState::CleanedUp { termination: Termination::Failed { reason, .. }, .. } = run.state() else { panic!("{:?}", run.state()) };
+    assert_eq!(
+        reason,
+        "KC-7: not admitted: radio radio.rx.c0.phase_behavior_on_retune (\"random_unless_timed_tune\"): SB-7: the declared capability {\"kind\":\"one\",\"value\":\"random\"} does not satisfy it and the key is not coercible"
+    );
 }

@@ -3,7 +3,6 @@
 
 use super::*;
 use ezsdr_hostmem::{dequantize, quantize};
-use ezsdr_kernel::spec::CapabilityValue;
 use ezsdr_kernel::time::TimeAuthority;
 use ezsdr_sim::channel::TxGrid;
 
@@ -59,10 +58,9 @@ fn s1a_d1_a_measured_loop_delay_moves_the_loopback() {
     let measured = run(true);
     let declared_first = first_nonzero(&declared.received(0));
     let measured_first = first_nonzero(&measured.received(0));
+    assert_eq!(measured.mock.instance().tree, declared.mock.instance().tree, "the override changes what the simulation does, not what the radio declares");
     assert_eq!(measured_first, declared_first - 1, "a measured loop delay of 44 moves the first received sample one earlier than 45");
     assert_eq!(delays_section(&measured), json!([delay_row("rx", 0, 1_000_000, 0, 0, "declared"), delay_row("tx", 0, 1_000_000, 45, 44, "measured"),]));
-    let key = Key::parse("radio.tx.c0.path_delay_samples").unwrap();
-    assert_eq!(measured.mock.instance().tree.capabilities[&key], CapabilityValue::One { value: Scalar::Int(45) });
     assert_eq!(measured.section("stats")["impairment_outside"], 0);
 }
 
@@ -108,25 +106,6 @@ fn s1a_d3_the_key_is_the_transmit_rate() {
     let radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, ..Options::default() }).unwrap();
     assert_eq!(delays_section(&radio), json!([delay_row("rx", 0, 1_000_000, 0, 0, "declared"), delay_row("tx", 0, 2_000_000, 45, 36, "measured"),]));
     assert_eq!(radio.section("stats")["impairment_outside"], 0);
-}
-
-#[test]
-fn s1a_d4_a_spec_constraint_reads_the_declared_delay() {
-    let run = |declared_constraint: i64, overridden: bool| {
-        let mut environment = loopback(None);
-        if overridden {
-            environment["sim.radios"] = json!({"radio": {"tx": {"0": {"loop_delay_samples": {"1000000": 44}}}}});
-        }
-        let world = World::new(environment);
-        let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.path_delay_samples", Constraint::Eq { value: Scalar::Int(declared_constraint) })];
-        prepare(&world, Options { profile: "x3xx", constraints: &constraints, ..Options::default() })
-    };
-    let refused = run(44, true).err().expect("a Constraint of 44 is judged against the declared 45");
-    assert!(refused.message.starts_with("MR-7: rejected requests"), "{}", refused.message);
-    let overridden = run(45, true).expect("a Constraint of 45 is admitted with the override");
-    assert_eq!(delays_section(&overridden)[1], delay_row("tx", 0, 1_000_000, 45, 44, "measured"));
-    let plain = run(45, false).expect("a Constraint of 45 is admitted without the override");
-    assert_eq!(overridden.mock.instance().tree, plain.mock.instance().tree, "the capability tree does not depend on the override");
 }
 
 #[test]
@@ -582,7 +561,7 @@ fn make_refuse(_: &serde_json::Value, _: StageContext) -> Result<Box<dyn Stage>,
 }
 
 pub(super) fn test_stages() -> Vec<StageImpl> {
-    let entry = |id: &str, make| StageImpl { id: id.to_owned(), hash: "test".to_owned(), make: Make::Stage(make) };
+    let entry = |id: &str, make| StageImpl::new(id, "test", Make::Stage(make));
     vec![
         entry("test.recorder", make_recorder),
         entry("test.memory1", make_memory1),
@@ -599,19 +578,19 @@ fn gain_stage(db: f64, deg: f64) -> serde_json::Value {
 }
 
 pub(super) fn recorder(tag: &str) -> serde_json::Value {
-    json!({ "model": "test.recorder", "hash": "test", "log": tag })
+    json!({ "model": "test.recorder", "version": "test", "log": tag })
 }
 
 fn add_stage(c: f64) -> serde_json::Value {
-    json!({ "model": "test.add", "hash": "test", "c": c })
+    json!({ "model": "test.add", "version": "test", "c": c })
 }
 
 fn bad_stage(tag: &str, at: usize, what: &str, call: usize, memory: usize) -> serde_json::Value {
-    json!({ "model": "test.bad", "hash": "test", "log": tag, "at": at, "what": what, "call": call, "memory": memory })
+    json!({ "model": "test.bad", "version": "test", "log": tag, "at": at, "what": what, "call": call, "memory": memory })
 }
 
 fn model_stage(model: &str) -> serde_json::Value {
-    json!({ "model": model, "hash": "test" })
+    json!({ "model": model, "version": "test" })
 }
 
 /// An `ideal` loopback of the radio `radio` with these transmit and receive chains on its channel 0.

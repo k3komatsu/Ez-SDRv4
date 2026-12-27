@@ -703,7 +703,7 @@ fn mr_02_the_tree_has_the_radio_model_shape() {
 
 #[test]
 fn mr_03_profile_values_reach_the_capabilities_and_the_envelope_section() {
-    for (name, expected) in [("x3xx", "random_unless_timed_tune"), ("ideal", "deterministic")] {
+    for (name, expected) in [("x3xx", "random"), ("ideal", "deterministic")] {
         let radio = MockRadio::from_binding(&binding(name)).unwrap();
         let capabilities = &radio.instance().tree.capabilities;
         let one = |value| ezsdr_kernel::spec::CapabilityValue::One { value };
@@ -762,9 +762,6 @@ fn mr_03_profile_values_reach_the_capabilities_and_the_envelope_section() {
         assert_eq!(envelope["profile"]["name"], name);
         let version = if name == "x3xx" { serde_json::json!({ "major": 0, "minor": 1, "patch": 0 }) } else { serde_json::json!({ "major": 2, "minor": 0, "patch": 0 }) };
         assert_eq!(envelope["profile"]["version"], version);
-        let (tx_delay, rx_delay) = if name == "x3xx" { (45, 0) } else { (0, 0) };
-        assert_eq!(capabilities[&key("radio.tx.c0.path_delay_samples")], one(Scalar::from(tx_delay)));
-        assert_eq!(capabilities[&key("radio.rx.c0.path_delay_samples")], one(Scalar::from(rx_delay)));
         assert_eq!(envelope["timing"]["min_timed_command_lead_ns"], lead);
         assert_eq!(envelope["timing"]["startup_latency_ns"], startup);
         assert_eq!(envelope["timing"]["overflow_restart_gap_ns"], gap);

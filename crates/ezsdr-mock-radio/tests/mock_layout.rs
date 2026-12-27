@@ -390,6 +390,13 @@ fn phase(rng: &mut ezsdr_sim::SimRng) -> f64 {
     2.0 * std::f64::consts::PI * ((rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64)
 }
 
+/// MR-34: the LO phase an untimed tune at root tick `origin` gives receive channel `channel`, seed 7.
+fn tuned(channel: usize, origin: i64) -> f64 {
+    let mut rng = ezsdr_sim::SimRng::new(7, &format!("mock/lo/retune/rx/{channel}"));
+    rng.skip(origin as u64);
+    phase(&mut rng)
+}
+
 fn rotated(amplitude: f64, phase: f64) -> (f32, f32) {
     ((amplitude * phase.cos()) as f32, (amplitude * phase.sin()) as f32)
 }
@@ -476,8 +483,7 @@ fn mr_38_the_tree_and_capabilities_are_the_layout_s() {
     assert_eq!(tree.capabilities[&key("radio.rx.c1.gain_db")], range(0.0, 0.0));
     assert_eq!(tree.capabilities[&key("radio.rx.c1.antenna")], ezsdr_kernel::spec::CapabilityValue::AnyOf { values: ["A", "B", "AB", "BA"].into_iter().map(Scalar::from).collect() });
     assert_eq!(tree.capabilities[&key("radio.rx.c0.antenna")], ezsdr_kernel::spec::CapabilityValue::AnyOf { values: ["RX2", "TX/RX"].into_iter().map(Scalar::from).collect() });
-    assert_eq!(tree.capabilities[&key("radio.rx.c1.phase_behavior_on_retune")], one(Scalar::from("random_unless_timed_tune")));
-    assert_eq!(tree.capabilities[&key("radio.rx.c0.path_delay_samples")], one(Scalar::from(0)));
+    assert_eq!(tree.capabilities[&key("radio.rx.c1.phase_behavior_on_retune")], one(Scalar::from("random")));
     assert_eq!(tree.capabilities[&key("radio.tx.c0.frequency_hz")], range(10_000_000.0, 6_000_000_000.0));
     assert_eq!(tree.capabilities[&key("radio.rx.c2.stream")], range(-1.0, 2.0));
     // Every stream's rate is the motherboard's grid, and the current keys are gone.
@@ -1276,7 +1282,6 @@ fn mr_32_a_layout_transmit_path_delay_silences_samples_before_the_antenna() {
         Layout { profile: "x3xx", id: "mock", rx: elements(&["0:A:ubx:0"]), tx: elements(&["0:A:ubx:0"]), selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] },
         BTreeMap::from([(waveform.hash.clone(), bytes)]),
     );
-    assert_eq!(harness.mock.instance().tree.capabilities[&key("radio.tx.c0.path_delay_samples")], ezsdr_kernel::spec::CapabilityValue::One { value: Scalar::from(45) });
     harness.arm_start(T0).unwrap();
     harness.step(T0 + 2_100_001).unwrap();
     let now = T0 + 10_000_000;
@@ -1460,9 +1465,8 @@ fn mr_34_a_layout_deterministic_channel_keeps_its_phase_and_coherence_through_en
 
 #[test]
 fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
-    // Receive stream 1 has no link and holds channel 1. Its enable takes no untimed tune, so
-    // the enable of stream 0 after it, which retunes channel 0 untimed, is the first draw of
-    // the retune stream.
+    // Receive stream 1 has no link and holds channel 1. Its enable takes no untimed tune and leaves
+    // nothing; the enable of stream 0 after it retunes channel 0 untimed.
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [("sim.seed", serde_json::json!(7)), ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
     let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
@@ -1477,8 +1481,6 @@ fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
     harness.step(T0 + 2_100_001).unwrap();
     let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
     let (_, _, tx_phase) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
-    let mut retune = ezsdr_sim::SimRng::new(7, "mock/lo/retune");
-    let enabled = phase(&mut retune);
     harness.push(start_rx("mock/rx/s1", Some(T0 + 3_000_000)));
     harness.step(T0 + 3_000_000).unwrap();
     // The Stop and the restart are booked in one step and the next step passes the restart's origin (after the stop's start lead), so the line still holds the stopped segment when the restart is tuned (a step's end
@@ -1492,7 +1494,7 @@ fn mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune() {
     let origin = restarted.origin.ticks_in(ROOT).unwrap();
     harness.step(T0 + 106_000_000).unwrap();
     let blocks = harness.blocks("rx0");
-    assert_near(heard(&blocks, &restarted, origin + 100_000), rotated(f64::from(HALF), tx_phase - enabled));
+    assert_near(heard(&blocks, &restarted, origin + 100_000), rotated(f64::from(HALF), tx_phase - tuned(0, origin)));
     assert_eq!(harness.rejected(), Vec::<String>::new());
     // The `start_rx` on the stream with no link was accepted and carries out nothing: no clock, no segment row (D14).
     assert!(harness.clocks_of("mock/rx/s1").is_empty(), "{:?}", harness.clocks_of("mock/rx/s1"));
@@ -1539,9 +1541,9 @@ fn mr_27_a_segment_row_holds_its_channel_order_and_its_end() {
 }
 
 #[test]
-fn mr_34_a_restart_redraws_each_random_channel_in_channel_order() {
+fn mr_34_a_restart_redraws_each_random_channel_from_its_own_stream() {
     // MR-34: the untimed tune at a `start_rx` origin redraws every channel whose phase is not deterministic (CBX is
-    // random), in the segment's channel order, from the retune stream.
+    // random), each from its own stream at the origin.
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [
         ("sim.seed", serde_json::json!(7)),
@@ -1562,8 +1564,6 @@ fn mr_34_a_restart_redraws_each_random_channel_in_channel_order() {
     harness.step(T0 + 2_100_001).unwrap();
     let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
     let (_, _, tx_phase) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
-    let mut retune = ezsdr_sim::SimRng::new(7, "mock/lo/retune");
-    let (first, second) = (phase(&mut retune), phase(&mut retune));
     harness.push(stop("mock/rx/s0"));
     harness.step(T0 + 6_000_000).unwrap();
     harness.push(start_rx("mock/rx/s0", Some(T0 + 8_000_000)));
@@ -1573,13 +1573,13 @@ fn mr_34_a_restart_redraws_each_random_channel_in_channel_order() {
     let origin = restarted.origin.ticks_in(ROOT).unwrap();
     harness.step(T0 + 106_000_000).unwrap();
     let blocks = harness.blocks("rx0");
-    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 0), rotated(f64::from(HALF), tx_phase - first));
-    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 1), rotated(f64::from(HALF), tx_phase - second));
+    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 0), rotated(f64::from(HALF), tx_phase - tuned(0, origin)));
+    assert_near(heard_channel(&blocks, &restarted, origin + 100_000, 1), rotated(f64::from(HALF), tx_phase - tuned(1, origin)));
 }
 
 #[test]
-fn mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order() {
-    // MR-34: when two receive streams restart at one origin their untimed tunes are drawn in stream order.
+fn mr_34_two_streams_restarted_at_one_origin_draw_by_channel() {
+    // MR-34: when two receive streams restart at one origin each channel takes its own stream's phase there.
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [
         ("sim.seed", serde_json::json!(7)),
@@ -1600,8 +1600,6 @@ fn mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order() {
     harness.step(T0 + 2_100_001).unwrap();
     let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
     let (_, _, tx_phase) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
-    let mut retune = ezsdr_sim::SimRng::new(7, "mock/lo/retune");
-    let (first, second) = (phase(&mut retune), phase(&mut retune));
     harness.push(stop("mock/rx/s0"));
     harness.push(stop("mock/rx/s1"));
     harness.step(T0 + 6_000_000).unwrap();
@@ -1614,8 +1612,8 @@ fn mr_34_two_streams_restarted_at_one_origin_draw_in_stream_order() {
     let origin = r0.origin.ticks_in(ROOT).unwrap();
     harness.step(T0 + 106_000_000).unwrap();
     let (b0, b1) = (harness.blocks("rx0"), harness.blocks("rx1"));
-    assert_near(heard(&b0, &r0, origin + 100_000), rotated(f64::from(HALF), tx_phase - first));
-    assert_near(heard(&b1, &r1, origin + 100_000), rotated(f64::from(HALF), tx_phase - second));
+    assert_near(heard(&b0, &r0, origin + 100_000), rotated(f64::from(HALF), tx_phase - tuned(0, origin)));
+    assert_near(heard(&b1, &r1, origin + 100_000), rotated(f64::from(HALF), tx_phase - tuned(1, origin)));
 }
 
 // ---------------------------------------------------------------- note 47 stage 3: receive values on a stopped stream
@@ -1711,8 +1709,8 @@ fn mr_18_a_refused_value_is_not_heard_by_the_next_segment() {
 
 #[test]
 fn mr_34_a_start_draws_one_phase_per_random_channel_whatever_the_values_and_a_cancelled_start_draws_nothing() {
-    // Q4: each segment a `start_rx` begins draws one fresh phase per `random` channel in channel order, whether the values changed or not
-    // (starts A: unchanged, B: changed); a start cancelled by a `Stop` before its origin draws nothing, so the next start takes the next draws.
+    // Q4: each segment a `start_rx` begins takes a fresh phase per `random` channel, whether the values changed or not
+    // (starts A: unchanged, B: changed); a start cancelled by a `Stop` before its origin changes nothing.
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [
         ("sim.seed", serde_json::json!(7)),
@@ -1733,8 +1731,6 @@ fn mr_34_a_start_draws_one_phase_per_random_channel_whatever_the_values_and_a_ca
     harness.step(T0 + 2_100_001).unwrap();
     let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
     let (_, _, tx_phase) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
-    let mut retune = ezsdr_sim::SimRng::new(7, "mock/lo/retune");
-    let draws: Vec<f64> = (0..8).map(|_| phase(&mut retune)).collect();
     // A: same values.
     harness.push(stop("mock/rx/s0"));
     harness.step(T0 + 6_000_000).unwrap();
@@ -1762,14 +1758,14 @@ fn mr_34_a_start_draws_one_phase_per_random_channel_whatever_the_values_and_a_ca
     let clocks = harness.clocks_of("mock/rx/s0");
     assert_eq!(clocks.len(), 4, "connect, A, B and E (D never began)");
     let blocks = harness.blocks("rx0");
-    for (segment, expected) in [(1, (0, 1)), (2, (2, 3)), (3, (4, 5))] {
-        let origin = clocks[segment].origin.ticks_in(ROOT).unwrap();
+    for (segment, clock) in clocks.iter().enumerate().skip(1) {
+        let origin = clock.origin.ticks_in(ROOT).unwrap();
         // The staged gain stays the configuration of record for every later start (RM-21).
         let amplitude = if segment >= 2 { 10f64.powf(3.0 / 20.0) } else { 1.0 };
-        let c0 = heard_channel(&blocks, &clocks[segment], origin + 100_000, 0);
-        let c1 = heard_channel(&blocks, &clocks[segment], origin + 100_000, 1);
-        assert_near(c0, rotated(f64::from(HALF) * amplitude, tx_phase - draws[expected.0]));
-        assert_near(c1, rotated(f64::from(HALF), tx_phase - draws[expected.1]));
+        let c0 = heard_channel(&blocks, clock, origin + 100_000, 0);
+        let c1 = heard_channel(&blocks, clock, origin + 100_000, 1);
+        assert_near(c0, rotated(f64::from(HALF) * amplitude, tx_phase - tuned(0, origin)));
+        assert_near(c1, rotated(f64::from(HALF), tx_phase - tuned(1, origin)));
     }
 }
 
@@ -2043,7 +2039,7 @@ fn n74_s2_a_layout_stream_k_is_rx_k_and_rx_k_sc16() {
 #[test]
 fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment() {
     // MR-34, RM-21: a stream whose only link is on `rx<k>_sc16` runs, stops and restarts like a cf32-linked one: it takes the restart's untimed tune (the restarted segment's phase
-    // is the retune stream's first draw, as the cf32-linked and the unlinked-neighbour case in `mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune`), registers a new clock
+    // is that of its channel's stream at the origin, as the cf32-linked and the unlinked-neighbour case in `mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune`), registers a new clock
     // and its blocks carry the restarted segment's values.
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
     let env = [("sim.seed", serde_json::json!(7)), ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}]}))];
@@ -2059,8 +2055,6 @@ fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment() {
     harness.step(T0 + 2_100_001).unwrap();
     let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
     let (_, _, tx_phase) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
-    let mut retune = ezsdr_sim::SimRng::new(7, "mock/lo/retune");
-    let enabled = phase(&mut retune);
     harness.push(start_rx("mock/rx/s1", Some(T0 + 3_000_000)));
     harness.step(T0 + 3_000_000).unwrap();
     harness.push(stop("mock/rx/s0"));
@@ -2078,7 +2072,7 @@ fn n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment() {
     assert!(blocks.len() > 10, "{}", blocks.len());
     assert!(blocks.iter().all(|block| block.header().contract.as_str() == "ezsdr.stream.sc16"));
     let code = heard_code(&blocks, &restarted, origin + 100_000, 0);
-    assert_near((d(code.0), d(code.1)), rotated(f64::from(HALF), tx_phase - enabled));
+    assert_near((d(code.0), d(code.1)), rotated(f64::from(HALF), tx_phase - tuned(0, origin)));
     assert_eq!(harness.rejected(), Vec::<String>::new());
     assert!(harness.clocks_of("mock/rx/s1").is_empty());
 }
@@ -2124,4 +2118,150 @@ fn n74_s2_a_full_block_link_discards_alike_on_either_view() {
     assert!(cf32.1 >= 4_000, "the later blocks were discarded: {}", cf32.1);
     assert_eq!(cf32.2.len(), 1, "one event per segment");
     assert_eq!(sc16, cf32, "the sc16 view discards as the cf32 view does");
+}
+
+#[test]
+fn mr_18_a_setting_addressed_to_a_stream_is_refused() {
+    // RM-21: a channel's setting is the radio's; sent to either stream it is refused with the radio's address and nothing is staged.
+    let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
+    let mut harness = built_with_inputs(Layout { profile: "ideal", id: "mock", rx: count(1), tx: count(1), selector: &[], constraints: &constraints, env: &[], ports: &["rx0"] }, BTreeMap::new());
+    harness.arm_start(0).unwrap();
+    harness.push(stop("mock/rx/s0"));
+    harness.step(1_000_000).unwrap();
+    for (node, key) in [("mock/rx/s0", "radio.rx.c0.gain_db"), ("mock/tx/s0", "radio.rx.c0.gain_db"), ("mock/rx/s0", "radio.tx.c0.gain_db")] {
+        let mut update = set_value(key, 3.0);
+        if let Action::UpdateParameter { target, .. } = &mut update {
+            *target = tgt(node);
+        }
+        harness.push(update);
+    }
+    harness.step(2_000_000).unwrap();
+    let why = "MR-18: RM-21: a channel's setting is addressed to the radio, not to a stream: address it to resource `radio` with no stream path";
+    assert_eq!(harness.rejected(), [why, why, why]);
+    harness.push(set_value("radio.rx.c0.gain_db", 3.0));
+    harness.step(3_000_000).unwrap();
+    assert_eq!(harness.rejected().len(), 3, "the radio's own address is taken");
+    // With an instant as well, the instant is refused first: the radio's address would not take it either.
+    let mut timed = set_value("radio.rx.c0.gain_db", 3.0);
+    if let Action::UpdateParameter { target, at, .. } = &mut timed {
+        *target = tgt("mock/rx/s0");
+        *at = Some(AbsoluteDeadline::new(TimePoint::new(ROOT, 10_000_000)));
+    }
+    harness.push(timed);
+    harness.step(4_000_000).unwrap();
+    assert_eq!(harness.rejected()[3], "MR-18: RM-21: a staged value takes effect at the next start, never at an instant");
+}
+
+#[test]
+fn mr_34_an_earlier_restart_of_either_stream_changes_no_later_sample() {
+    // MR-34: a tune's phase is that of its channel and instant, so restarts in between change nothing heard after the last one.
+    let constraints = [("radio.rx.c1.stream", eq(Scalar::from(1))), ("radio.tx.c0.stream", eq(Scalar::from(0)))];
+    let env = [
+        ("sim.seed", serde_json::json!(7)),
+        ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}],"noise_dbfs_at_0db_gain":{"radio":-30.0}})),
+    ];
+    let heard = |extra: Option<&str>| {
+        let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 150_000]);
+        let mut harness = built_with_inputs(
+            Layout {
+                profile: "x3xx",
+                id: "mock",
+                rx: elements(&["0:A:cbx:0", "0:B:cbx:0"]),
+                tx: elements(&["0:A:cbx:0"]),
+                selector: &[],
+                constraints: &constraints,
+                env: &env,
+                ports: &["rx0", "rx1"],
+            },
+            BTreeMap::from([(waveform.hash.clone(), bytes)]),
+        );
+        harness.arm_start(T0).unwrap();
+        let tx = harness.clocks_of("mock/tx/s0")[0].domain;
+        harness.push(burst_with_waveform("mock/tx/s0", tx, 2_000_000, waveform));
+        harness.step(0).unwrap();
+        harness.step(T0 + 2_100_001).unwrap();
+        if let Some(stream) = extra {
+            harness.push(stop(stream));
+            harness.step(T0 + 6_000_000).unwrap();
+            harness.push(start_rx(stream, Some(T0 + 20_000_000)));
+            harness.step(T0 + 30_000_000).unwrap();
+        }
+        harness.push(stop("mock/rx/s0"));
+        harness.step(T0 + 40_000_000).unwrap();
+        harness.push(start_rx("mock/rx/s0", Some(T0 + 80_000_000)));
+        harness.step(T0 + 41_000_000).unwrap();
+        harness.step(T0 + 106_000_000).unwrap();
+        let last = harness.clocks_of("mock/rx/s0").last().unwrap().clone();
+        let origin = last.origin.ticks_in(ROOT).unwrap();
+        let blocks = harness.blocks("rx0");
+        [100_000, 100_005, 110_000].map(|offset| heard_channel(&blocks, &last, origin + offset, 0))
+    };
+    let plain = heard(None);
+    assert_eq!(heard(Some("mock/rx/s1")), plain, "a restart of the other stream");
+    assert_eq!(heard(Some("mock/rx/s0")), plain, "a restart of the same stream");
+}
+
+/// The samples a layout loopback hears from the bursts at T0 + 10, 30, 50 and 70 ms, one transmit value change (or none) before each, and one sample with nothing on the air.
+fn loop_bursts(profile: &str, noise: bool, changes: [&[(&str, f64)]; 4]) -> ([(f32, f32); 4], (f32, f32)) {
+    let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.frequency_hz", num(2.0e9)), ("radio.rx.c0.frequency_hz", num(2.0e9))];
+    let noise = if noise { serde_json::json!({"radio": -30.0}) } else { serde_json::json!({}) };
+    let env = [
+        ("sim.seed", serde_json::json!(7)),
+        ("sim.channel", serde_json::json!({"couplings":[{"tx":"radio","tx_channel":0,"rx":"radio","rx_channel":0,"gain_db":0.0,"delay_ns":0}],"noise_dbfs_at_0db_gain":noise})),
+    ];
+    let (waveform, bytes) = waveform_values(&vec![(HALF, 0.0); 2_000]);
+    let (rx, tx) = if profile == "x3xx" { (elements(&["0:A:cbx:0", "0:B:cbx:0"]), elements(&["0:A:cbx:0"])) } else { (count(2), count(1)) };
+    let mut harness = built_with_inputs(Layout { profile, id: "mock", rx, tx, selector: &[], constraints: &constraints, env: &env, ports: &["rx0"] }, BTreeMap::from([(waveform.hash.clone(), bytes)]));
+    harness.arm_start(T0).unwrap();
+    let clock = harness.clocks_of("mock/tx/s0")[0].clone();
+    let mut heard_at = [(0.0, 0.0); 4];
+    let mut quiet = (0.0, 0.0);
+    for (burst, change) in changes.iter().enumerate() {
+        let begin = T0 + 10_000_000 + 20_000_000 * burst as i64;
+        for (key, value) in change.iter() {
+            harness.push(set_value(key, *value));
+        }
+        harness.push(burst_with_waveform("mock/tx/s0", clock.domain, sample_of(&clock, begin), waveform.clone()));
+        // Sent 8 ms ahead, past the start lead, so the burst begins at its instant.
+        harness.step(begin - 8_000_000).unwrap();
+        let rx_clock = harness.clocks_of("mock/rx/s0")[0].clone();
+        if burst == 3 {
+            quiet = heard(&harness.blocks("rx0"), &rx_clock, begin - 11_000_000);
+        }
+        harness.step(begin + 5_000_000).unwrap();
+        // 1.5 ms after the booked instant: inside the burst on either profile's path delay.
+        heard_at[burst] = heard(&harness.blocks("rx0"), &rx_clock, begin + 1_500_000);
+    }
+    assert_eq!(harness.rejected(), Vec::<String>::new());
+    (heard_at, quiet)
+}
+
+#[test]
+fn mr_34_a_burst_after_a_transmit_value_change_takes_a_new_phase() {
+    // MR-34, UR-26: the USRP tunes its transmitter untimed at a burst whose values are of another generation, whatever changed. Retune and back, then a gain alone, then nothing.
+    let changes: [&[(&str, f64)]; 4] = [&[], &[("radio.tx.c0.frequency_hz", 2.1e9), ("radio.tx.c0.frequency_hz", 2.0e9)], &[("radio.tx.c0.gain_db", 6.0)], &[]];
+    let (heard_at, _) = loop_bursts("x3xx", false, changes);
+    let mut lo = ezsdr_sim::SimRng::new(7, "mock/lo");
+    let (rx_phase, _, drawn) = (phase(&mut lo), phase(&mut lo), phase(&mut lo));
+    let tuned_tx = |burst: i64| {
+        let mut rng = ezsdr_sim::SimRng::new(7, "mock/lo/retune/tx/0");
+        rng.skip((T0 + 10_000_000 + 20_000_000 * burst) as u64);
+        phase(&mut rng)
+    };
+    let half = f64::from(HALF);
+    let up = half * 10f64.powf(6.0 / 20.0);
+    for (burst, (amplitude, tx_phase)) in [(half, drawn), (half, tuned_tx(1)), (up, tuned_tx(2)), (up, tuned_tx(2))].into_iter().enumerate() {
+        assert_near(heard_at[burst], rotated(amplitude, tx_phase - rx_phase));
+    }
+    // The receiver's noise and phase are not the transmitter's to move.
+    let quiet = |changes| loop_bursts("x3xx", true, changes).1;
+    let still = quiet([&[], &[], &[], &[]]);
+    assert_ne!(still, (0.0, 0.0));
+    assert_eq!(quiet(changes), still);
+}
+
+#[test]
+fn mr_34_a_deterministic_transmit_channel_keeps_its_phase_after_a_value_change() {
+    let (heard_at, _) = loop_bursts("ideal", false, [&[], &[("radio.tx.c0.frequency_hz", 2.1e9), ("radio.tx.c0.frequency_hz", 2.0e9)], &[], &[]]);
+    assert_eq!(heard_at, [(HALF, 0.0); 4]);
 }

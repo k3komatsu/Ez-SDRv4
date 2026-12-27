@@ -729,13 +729,13 @@ fn gap_ns() -> i64 {
 
 /// One Provider's Manifest as S2c reads it: the capture holds exactly the delivered prefix
 /// `[0, kf)` and is partial, one `RX_OVERFLOW` sits at sample `kf` of the segment's
-/// SampleClock with `lost` the distance to the clock's end, the capture carries no mark, and the
+/// SampleClock with `lost` the distance to the clock's end, the cut capture carries its mark, and the
 /// counter row for the stream's node counts one. `horizon` is the sample the Run's end cuts at;
 /// `exact` pins it where the Provider's own clock is stepped (the Mock), while a device-paced
 /// Provider's end follows the horizon by the coordinator's own work in real time, which the
 /// manual clock counts (host.rs M5), so it is read from the record with only its lower bound
 /// asserted. That the cut is inside the gap and not at the restart is pinned without wall time:
-/// the capture holds exactly `[0, kf)` and no mark, and the one tail's `lost` is the positive
+/// the capture holds exactly `[0, kf)`, and the one tail's `lost` is the positive
 /// distance from `kf` to the recorded end.
 fn assert_cut_overflow(manifest: &Manifest, node: &str, kf: i64, horizon: i64, exact: bool, what: &str) {
     let capture = artifact(manifest, "rec", 0);
@@ -745,7 +745,6 @@ fn assert_cut_overflow(manifest: &Manifest, node: &str, kf: i64, horizon: i64, e
     let map = &capture.continuity[0];
     assert_eq!((map.first.ticks_in(map.first.domain()).unwrap(), map.end.ticks_in(map.end.domain()).unwrap()), (0, kf), "{what}: one run, [0, {kf})");
     assert_eq!(capture.continuity.len(), 1, "{what}: the prefix is contiguous");
-    assert!(capture.marks.is_empty(), "{what}: the tail is stamped at the capture's exclusive end (RS-30): {:?}", capture.marks);
     let overflows = support::delivered_of(manifest, ezsdr_radio::kinds::RX_OVERFLOW);
     assert_eq!(overflows.len(), 1, "{what}: one tail: {:?}", manifest.events.delivered);
     let event = overflows[0];
@@ -756,6 +755,11 @@ fn assert_cut_overflow(manifest: &Manifest, node: &str, kf: i64, horizon: i64, e
     let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == node)).unwrap_or_else(|| panic!("{what}: no receive clock"));
     assert_eq!(event.time.domain(), clock.domain, "{what}: the tail is stamped in the segment's SampleClock");
     assert_eq!(event.time.ticks_in(clock.domain).unwrap(), kf, "{what}: at the first sample not delivered");
+    assert_eq!(
+        capture.marks.iter().map(|mark| (mark.kind.as_str(), mark.time)).collect::<Vec<_>>(),
+        [(ezsdr_radio::kinds::RX_OVERFLOW, event.time)],
+        "{what}: the tail at the cut capture's end marks it (KC-42)"
+    );
     let origin = clock.origin.ticks_in(clock.origin.domain()).unwrap();
     let at = clock.ended_at.unwrap_or_else(|| panic!("{what}: the Run's end ends the clock")).ticks_in(clock.root).unwrap();
     let sample = (at - origin) / clock.root_ticks_per_tick.num() as i64;
@@ -781,12 +785,12 @@ fn assert_one_mark(manifest: &Manifest, what: &str) {
 }
 
 #[test]
-fn uhd_59_a_cut_overflow_reaches_the_manifest_and_marks_no_capture_alike() {
+fn uhd_59_a_cut_overflow_reaches_the_manifest_and_marks_the_cut_capture_alike() {
     // S2c: one Spec with a capture, an overrun early in the first segment, and the Run ended
     // inside the 140 ms gap, so the segment is cut with the report unspent. On both Providers the
     // report reaches the Manifest as one `RX_OVERFLOW` at the first sample not
     // delivered (`kf`), the capture holds the prefix `[0, kf)`, and the tail's stamp is the
-    // capture's exclusive end: no mark (RS-30). A fault is the fake's device time since its
+    // cut capture's exclusive end: one mark (KC-42). A fault is the fake's device time since its
     // zero, so its placement comes from a throwaway Run's T0 — and the fake reports it only at a
     // receive call's start, so that call's size is the window the placement may drift in:
     // 20 000 samples = 20 ms at 1 MS/s, with the fault at its middle, survives 10 ms of the
@@ -849,11 +853,15 @@ fn uhd_59_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     assert_eq!(event.time.domain(), clock.domain);
     assert_eq!(event.time.ticks_in(clock.domain).unwrap(), kf, "the first sample not delivered");
     // The shape: the capture is partial and holds exactly that prefix, and the tail's stamp is
-    // its exclusive end, so it carries no mark (RS-30).
+    // its exclusive end, so it marks it (KC-42).
     let capture = artifact(&manifest, "rec", 0);
     assert!(capture.partial, "the loss ends the Run while the capture is open");
     assert_eq!(capture.size_bytes, 160_000, "the capture holds the delivered prefix [0, 20 000)");
-    assert!(capture.marks.is_empty(), "the tail is stamped at the capture's exclusive end: {:?}", capture.marks);
+    assert_eq!(
+        capture.marks.iter().map(|mark| (mark.kind.as_str(), mark.time)).collect::<Vec<_>>(),
+        [(ezsdr_radio::kinds::RX_OVERFLOW, event.time)],
+        "the tail at the cut capture's end marks it (KC-42)"
+    );
     let origin = clock.origin.ticks_in(clock.origin.domain()).unwrap();
     let end = clock.ended_at.expect("the loss ends the stream").ticks_in(clock.root).unwrap();
     let sample = (end - origin) / clock.root_ticks_per_tick.num() as i64;

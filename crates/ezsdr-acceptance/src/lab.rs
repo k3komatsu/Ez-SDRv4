@@ -2,7 +2,7 @@
 //! front end (CH-14, MR-45), `lab.iq_mixer`, an external IQ mixer driven by one channel's local oscillator.
 //! They are examples, not a promise of the Vocabulary: the ids and the parameters may change, and more models may be added. A stage of one's own goes in one's own crate,
 //! into a server that calls `ezsdr_server::run_process` (as `ezsdr-example-server`'s `main` does), and is tried with `ezsdr_sim::stage::check` in one's own test.
-//! `hash` is the author's label of the implementation: change it when the stage's output changes (KL-18).
+//! `version` is the author's label of the implementation: change it when the stage's output changes (KL-18).
 
 use ezsdr_sim::SimRng;
 use ezsdr_sim::channel::gaussian_pair;
@@ -25,16 +25,16 @@ const MAX_DB: f64 = 400.0;
 /// The example stages `lab.memory_polynomial` and `lab.phase_noise`, and the example front end `lab.iq_mixer`.
 pub fn stages() -> Vec<StageImpl> {
     vec![
-        StageImpl { id: "lab.memory_polynomial".to_owned(), hash: "lab.memory_polynomial 1".to_owned(), make: Make::Stage(make_memory_polynomial) },
-        StageImpl { id: "lab.phase_noise".to_owned(), hash: "lab.phase_noise 1".to_owned(), make: Make::Stage(make_phase_noise) },
-        StageImpl { id: "lab.iq_mixer".to_owned(), hash: "lab.iq_mixer 1".to_owned(), make: Make::FrontEnd(make_iq_mixer) },
+        StageImpl::new("lab.memory_polynomial", "lab.memory_polynomial 1", Make::Stage(make_memory_polynomial)),
+        StageImpl::new("lab.phase_noise", "lab.phase_noise 1", Make::Stage(make_phase_noise)),
+        StageImpl::new("lab.iq_mixer", "lab.iq_mixer 1", Make::FrontEnd(make_iq_mixer)),
     ]
 }
 
-/// Refuses a key that is not `model`, `hash` or one of `known`.
+/// Refuses a key that is not `model`, `version` or one of `known`.
 fn only_keys(params: &Value, known: &[&str]) -> Result<(), String> {
     let object = params.as_object().ok_or("the stage's parameters must be an object")?;
-    match object.keys().find(|key| !["model", "hash"].contains(&key.as_str()) && !known.contains(&key.as_str())) {
+    match object.keys().find(|key| !["model", "version"].contains(&key.as_str()) && !known.contains(&key.as_str())) {
         Some(key) => Err(format!("unknown field `{key}`")),
         None => Ok(()),
     }

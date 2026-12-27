@@ -17,19 +17,19 @@
       "additionalProperties": true,
       "description": "A server-registered RF front end and its parameters (CH-13, CH-14).",
       "properties": {
-        "hash": {
-          "type": "string"
-        },
         "model": {
           "not": {
             "const": "gain_table"
           },
           "type": "string"
+        },
+        "version": {
+          "type": "string"
         }
       },
       "required": [
         "model",
-        "hash"
+        "version"
       ],
       "type": "object"
     },
@@ -185,19 +185,19 @@
           "additionalProperties": true,
           "description": "A server-registered stage and its parameters (CH-13).",
           "properties": {
-            "hash": {
-              "type": "string"
-            },
             "model": {
               "not": {
                 "const": "gain_table"
               },
               "type": "string"
+            },
+            "version": {
+              "type": "string"
             }
           },
           "required": [
             "model",
-            "hash"
+            "version"
           ],
           "type": "object"
         }
@@ -238,7 +238,7 @@
   "additionalProperties": {
     "$ref": "#/$defs/Radio"
   },
-  "description": "The `sim.radios` document: per-radio stages and measured delays (CH-13).",
+  "description": "The `sim.radios` document: per-radio stages and measured delays (CH-13).\n\nProvisional in v4.0: until the tool that measures these values has landed, a `sim` minor may change this shape or its numbers; an old shape is then refused with the new one named, never read differently.",
   "title": "RadiosSpec",
   "type": "object"
 }

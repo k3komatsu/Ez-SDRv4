@@ -148,15 +148,15 @@ impl FrontEnd for Half {
 
 pub(super) fn fe_stages() -> Vec<StageImpl> {
     vec![
-        StageImpl { id: "test.fe".to_owned(), hash: "test.fe 1".to_owned(), make: Make::FrontEnd(make_probe) },
-        StageImpl { id: "test.default".to_owned(), hash: "test.default 1".to_owned(), make: Make::FrontEnd(|_, _| Ok(Box::new(Identity))) },
-        StageImpl { id: "test.half".to_owned(), hash: "test.half 1".to_owned(), make: Make::FrontEnd(|_, _| Ok(Box::new(Half))) },
+        StageImpl::new("test.fe", "test.fe 1", Make::FrontEnd(make_probe)),
+        StageImpl::new("test.default", "test.default 1", Make::FrontEnd(|_, _| Ok(Box::new(Identity)))),
+        StageImpl::new("test.half", "test.half 1", Make::FrontEnd(|_, _| Ok(Box::new(Half)))),
     ]
 }
 
 /// The `frontend` object of `sim.radios.<radio>` for a probe: the parameters `extra` writes, the model and the hash.
 pub(super) fn fe(tag: &str, extra: Json) -> Json {
-    let mut object = json!({ "model": "test.fe", "hash": "test.fe 1", "tag": tag });
+    let mut object = json!({ "model": "test.fe", "version": "test.fe 1", "tag": tag });
     for (name, value) in extra.as_object().expect("parameters are an object") {
         object[name] = value.clone();
     }
@@ -237,7 +237,7 @@ fn c_a_receive_only_front_end() {
     let samples = ramp(100);
     let received = |with_front_end: bool| {
         let mut environment = self_loop("b1", json!({}));
-        environment["sim.radios"]["radio"]["frontend"] = json!({ "model": "test.half", "hash": "test.half 1" });
+        environment["sim.radios"]["radio"]["frontend"] = json!({ "model": "test.half", "version": "test.half 1" });
         if !with_front_end {
             environment.as_object_mut().unwrap().remove("sim.radios");
         }
@@ -1032,7 +1032,7 @@ fn c_the_default_front_end_equals_no_front_end_with_delays() {
     let samples = ramp(100);
     let received = |front_end: bool, delays: bool| {
         let mut environment = self_loop("m5", json!({}));
-        environment["sim.radios"]["radio"]["frontend"] = json!({ "model": "test.default", "hash": "test.default 1" });
+        environment["sim.radios"]["radio"]["frontend"] = json!({ "model": "test.default", "version": "test.default 1" });
         if !front_end {
             environment.as_object_mut().unwrap().remove("sim.radios");
         }

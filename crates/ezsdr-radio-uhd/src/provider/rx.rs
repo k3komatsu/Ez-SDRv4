@@ -627,7 +627,7 @@ impl Rx {
                     Ok(restart) => restart,
                     Err(error) => return self.core.command_rejected(None, "start", &format!("UR-17: {error}")),
                 };
-                let payload = serde_json::to_value(LateCommandPayload { key: None, requested: self.core.at(stream.start), applied: self.core.at(restart) }).expect("a payload");
+                let payload = serde_json::to_value(LateCommandPayload { requested: self.core.at(stream.start), applied: self.core.at(restart) }).expect("a payload");
                 // UR-17: a restart at or past the segment's own bound would deliver nothing: no command, the segment ends at its bound.
                 let past_bound = own_bound.filter(|bound| restart >= *bound);
                 if past_bound.is_none() {

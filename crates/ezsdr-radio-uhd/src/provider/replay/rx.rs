@@ -600,7 +600,7 @@ impl ReplayRx {
                 }
                 PortState::Stopped { s, words, from, deadline } if host_now >= from + w => match self.answer(call.fullness_local(rec.port))? {
                     Some(bytes) if self.words(bytes) == words => {
-                        rec.state = if words == 0 { PortState::Never } else { PortState::Settled { s, g: replay::guaranteed_end(s as u64, words, samples as u64, false, align) as i64 } };
+                        rec.state = PortState::Settled { s, g: replay::guaranteed_end(s as u64, words, samples as u64, false, align) as i64 };
                     }
                     // Another window only if it ends by the deadline.
                     Some(bytes) if host.now() + w <= deadline => rec.state = PortState::Stopped { s, words: self.words(bytes), from: host.now(), deadline },
@@ -670,7 +670,7 @@ impl ReplayRx {
         let behind = now.saturating_add(lead).saturating_sub(seg.origin).max(0);
         let i1 = ((behind + seg.n - 1) / seg.n + align_i - 1) / align_i * align_i;
         let t1 = seg.tick(i1);
-        let payload = LateCommandPayload { key: None, requested: core.at(seg.origin), applied: core.at(t1) };
+        let payload = LateCommandPayload { requested: core.at(seg.origin), applied: core.at(t1) };
         core.emit(&core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, serde_json::to_value(payload).expect("a payload"));
         for at in empty {
             let rec = &mut seg.ports[at];

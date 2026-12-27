@@ -237,6 +237,7 @@ hash::ContentHasher = NEW: OV-17's hash of raw bytes fed in pieces, so a Module 
 hash::HashError = NEW: the refusal set of OV-15's canonicaliser.
 hash::canonical_json = content hashes
 manifest::RunSection = Manifest envelope
+manifest::BuildInfo = NEW: RS-38's record of which code ran, given by the runtime, since two builds share every Module version.
 manifest::ModuleSection = Manifest envelope
 manifest::RunKind = NEW: RS-12 distinguishes a Session's implicit Spec from a Spec Run in the envelope.
 manifest::SpecSection = Manifest envelope

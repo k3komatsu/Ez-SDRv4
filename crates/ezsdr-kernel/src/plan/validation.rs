@@ -66,9 +66,6 @@ pub(super) fn requested_violations(spec: &ExperimentSpec, profile: &BindingProfi
     for (name, r) in &spec.resources {
         requested.insert(name.clone(), eq_values(&r.requires).into_iter().collect());
     }
-    for o in &spec.outputs {
-        requested.insert(o.id.clone(), o.params.clone());
-    }
     let mut out = unknown_sections(profile, inputs);
     out.extend(inputs.checks.run(&profile.environment, &requested, &BTreeMap::new(), CheckStage::Validate));
     out

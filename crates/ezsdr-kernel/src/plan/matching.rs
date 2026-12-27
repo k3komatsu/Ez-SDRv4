@@ -93,7 +93,10 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
                 resource: name.clone(),
                 key: key.clone(),
                 constraint: constraint.clone(),
-                reason: "SB-7: the declared capability does not satisfy it and the key is not coercible".to_owned(),
+                reason: match cap {
+                    Some(cap) => format!("SB-7: the declared capability {} does not satisfy it and the key is not coercible", serde_json::json!(cap)),
+                    None => "SB-7: no capability of this key is declared and the key is not coercible".to_owned(),
+                },
             });
             continue;
         }

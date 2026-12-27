@@ -100,12 +100,15 @@ fn rm_35_each_value_rule_accepts_equal_or_stricter_claims_and_rejects_looser_one
     set_worst(&mut record, key, Worst::Number(1.0));
 
     let key = "radio.rx.c0.phase_behavior_on_retune";
+    // RM-9: the profile declares `random`, so the rule is tried on a description that claims more.
+    let mut claims = description.clone();
+    claims.rx[0].phase_behavior_on_retune = "random_unless_timed_tune".to_owned();
     set_worst(&mut record, key, Worst::Text("random_unless_timed_tune".to_owned()));
-    assert_clear(&record, &description);
+    assert_clear(&record, &claims);
     set_worst(&mut record, key, Worst::Text("deterministic".to_owned()));
-    assert_clear(&record, &description);
+    assert_clear(&record, &claims);
     set_worst(&mut record, key, Worst::Text("random".to_owned()));
-    assert_rejected(&record, &description, key, "stronger");
+    assert_rejected(&record, &claims, key, "stronger");
     set_worst(&mut record, key, Worst::Text("random_unless_timed_tune".to_owned()));
 
     let key = "radio.full_duplex";
@@ -150,7 +153,7 @@ fn rm_35_invalid_comparison_fixture_is_rejected_for_each_rule() {
         ("radio.rx.c0.antenna", "not a subset"),
         ("radio.rx.s0.sample_rate_hz", "not a subset"),
         ("radio.tx.repeat_align_samples", "not a positive multiple"),
-        ("radio.rx.c0.phase_behavior_on_retune", "stronger"),
+        ("radio.rx.c0.phase_behavior_on_retune", "unknown phase-behavior guarantee"),
         ("radio.perf.wire_bytes_per_sample", "differs from measured"),
     ] {
         assert!(violations.iter().any(|violation| violation.key == key && violation.reason.contains(reason)), "expected {key} / {reason:?}, got {violations:?}");
@@ -296,7 +299,7 @@ fn rm_35_values_must_cover_each_comparable_capability_once() {
     let desc = description(&record);
     assert_clear(&record, &desc);
 
-    let missing = "radio.tx.c0.path_delay_samples";
+    let missing = "radio.tx.c0.gain_step_db";
     record.values.retain(|value| key_of(value) != missing);
     assert_rejected(&record, &desc, missing, "missing");
 
@@ -657,7 +660,6 @@ fn rm_35_rule_labels_match_the_declared_comparison_classes() {
         ("radio.perf.rx_bytes_per_s", measurement::Rule::UpperBound),
         ("radio.perf.tx_bytes_per_s", measurement::Rule::NotCompared),
         ("radio.perf.wire_bytes_per_sample", measurement::Rule::Equal),
-        ("radio.tx.c1.path_delay_samples", measurement::Rule::Equal),
         ("radio.tx.c0.stream", measurement::Rule::NotCompared),
         ("radio.rx.block_len", measurement::Rule::NotCompared),
         ("radio.rx.s1.sample_rate_hz", measurement::Rule::Subset),

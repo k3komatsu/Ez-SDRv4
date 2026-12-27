@@ -887,10 +887,15 @@ fn rp_28_tails_by_how_the_segment_ended() {
     let full = intervals(&[10], &[100], 100, 25);
     assert_eq!(rx_tails(full, 100, SegmentEnd::Delivered, false), RxTails { unread: None, overflow: None });
     assert_eq!(rx_tails(full, 100, SegmentEnd::RunEnd, false), RxTails { unread: Some((25, 75)), overflow: None });
-    // A > B: the unrecorded tail begins at A, and P is clamped to A
+    // A > B: nothing is common, so no block carries the head [0, A): the whole segment is lost, and P is clamped to A
     let short = intervals(&[50], &[20], 100, 10);
     assert_eq!((short.a, short.b, short.p), (50, 20, 50));
-    assert_eq!(rx_tails(short, 100, SegmentEnd::RunEnd, false), RxTails { unread: None, overflow: Some((50, 50, RxOverflowCause::Overrun)) });
+    for end in [SegmentEnd::Delivered, SegmentEnd::RunEnd] {
+        assert_eq!(rx_tails(short, 100, end, false), RxTails { unread: None, overflow: Some((0, 100, RxOverflowCause::Overrun)) });
+    }
+    // Every port missed its start: each starts at the cut.
+    assert_eq!(rx_tails(intervals(&[100], &[100], 100, 0), 100, SegmentEnd::Delivered, false), RxTails { unread: None, overflow: Some((0, 100, RxOverflowCause::Overrun)) });
+    assert_eq!(rx_tails(intervals(&[0], &[0], 0, 0), 0, SegmentEnd::Delivered, false), RxTails { unread: None, overflow: None });
     // retries exhausted with everything read: no tail
     assert_eq!(rx_tails(intervals(&[10], &[100], 100, 100), 100, SegmentEnd::Delivered, true), RxTails { unread: None, overflow: None });
     // retries exhausted: one tail [P, c), cause overrun when B < c and sequence when B == c

@@ -217,7 +217,7 @@ fn s4a_a_timed_start_begins_at_its_instant_with_the_head() {
 fn s4a_a_head_is_counted_in_samples_whatever_the_root() {
     // A 400 MHz root: the sample clock at 100 MS/s (D = 2, class 1: 13) is 4 root ticks a sample, which is class 2's (18) when mistaken for the decimation.
     let world = World::with_root(
-        json!({ "sim.seed": SEED, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }], "noise_dbfs": { "radio": -40.0 } } }),
+        json!({ "sim.seed": SEED, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }], "noise_dbfs_at_0db_gain": { "radio": -40.0 } } }),
         400_000_000,
     );
     let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), rx_rate(2)];
@@ -233,8 +233,9 @@ fn s4a_a_head_is_counted_in_samples_whatever_the_root() {
 
 /// The Run's first segment on `profile` at decimation `d`, with the receiver's noise only (a coupling from a transmit stream that never transmits).
 fn first_segment(profile: &str, d: u64) -> Vec<(f32, f32)> {
-    let world =
-        World::new(json!({ "sim.seed": SEED, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }], "noise_dbfs": { "radio": -40.0 } } }));
+    let world = World::new(
+        json!({ "sim.seed": SEED, "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }], "noise_dbfs_at_0db_gain": { "radio": -40.0 } } }),
+    );
     let constraints = [("radio.tx.c0.stream", eq(Scalar::from(0))), rx_rate(d)];
     let ten = ten_gbe();
     let mut radio = prepare(&world, Options { profile, constraints: &constraints, selector: if profile == "x3xx" { &ten } else { &[] }, ..Options::default() }).unwrap();
