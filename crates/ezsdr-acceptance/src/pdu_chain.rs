@@ -16,7 +16,7 @@ use ezsdr_hostmem::HOST_MEMORY;
 use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::event::Target;
 use ezsdr_kernel::hash::ContentHash;
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{Endpoint, GeneratedWaveform, ModuleError, StepOutcome};
 use ezsdr_kernel::spec::{Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, DataLink, Direction, LatePolicy, PublishOutcome, SampleBlock};
@@ -229,7 +229,7 @@ struct Reactor {
     clocks: Option<Arc<ClockRegistry>>,
     turnaround_ns: i64,
     target: Option<Target>,
-    waveforms: Vec<ArtifactRef>,
+    waveforms: Vec<InputRef>,
     /// The base length of the generated PONG; `None` chooses among `waveforms`.
     generate: Option<usize>,
     late_policy: Option<LatePolicy>,
@@ -313,7 +313,7 @@ impl Component for Reactor {
 /// `block` link of capacity 16, and the receive link that fed `responder` feeds `detect`. `pongs` are the class-0 and class-1 PONG waveforms (both become Spec inputs, their bytes the caller's); the
 /// detector keeps the responder's `threshold` and `rearm_samples`, the Reactor its `turnaround_ns`, `target` and `late_policy`. `producer` stands in for the detector when given: a test component with
 /// the same two ports (it reads the same parameters or none).
-pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&ArtifactRef; 2], class_threshold: f64, producer: Option<&Implementation>) {
+pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&InputRef; 2], class_threshold: f64, producer: Option<&Implementation>) {
     let responder = spec["graph"]["components"].as_object_mut().expect("a graph").remove("responder").expect("the Spec has a responder");
     let default_of = |key: &str| responder["params"].as_array().unwrap().iter().find(|p| p["key"] == key).unwrap_or_else(|| panic!("the responder has no parameter {key}"))["default"].clone();
     let declare = |key: &str, default: Json| json!({ "key": key, "schema": {}, "default": default });
@@ -358,7 +358,7 @@ pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&ArtifactRef; 2], clas
     let inputs = spec["inputs"].as_array_mut().expect("Spec inputs");
     for pong in pongs {
         if !inputs.iter().any(|input| input["hash"] == json!(pong.hash)) {
-            inputs.push(serde_json::to_value(pong).expect("an ArtifactRef serialises"));
+            inputs.push(serde_json::to_value(pong).expect("an InputRef serialises"));
         }
     }
     // The profile: the same two components in the Island, and a placement for each of the two links.

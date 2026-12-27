@@ -639,7 +639,7 @@ pub(super) fn clock_of(world: &World, id: &str, direction: &str) -> (i64, Ration
     (record.origin.ticks_in(ROOT).unwrap(), record.root_ticks_per_tick)
 }
 
-pub(super) fn switch_burst(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64) -> Action {
+pub(super) fn switch_burst(radio: &Radio, world: &World, waveform: InputRef, at: i64) -> Action {
     let mut action = burst(radio, world, waveform, at, true);
     if let Action::TxBurst { metadata, .. } = &mut action {
         metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
@@ -2358,7 +2358,7 @@ fn tx_clock_of(world: &World, id: &str, stream: usize) -> (i64, Rational) {
 }
 
 /// A burst on transmit stream `stream` at sample `at` of that stream's clock.
-fn tx_burst_on(radio: &Radio, world: &World, stream: usize, waveform: ArtifactRef, at: i64) -> Action {
+fn tx_burst_on(radio: &Radio, world: &World, stream: usize, waveform: InputRef, at: i64) -> Action {
     let node = rid(&format!("{}/tx/s{stream}", radio.id));
     let domain = world.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&node)).expect("the transmit stream's clock record").domain;
     Action::TxBurst {

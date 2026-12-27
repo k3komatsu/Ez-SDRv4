@@ -7,7 +7,7 @@ use ezsdr_kernel::binding::{AdmissionCheckRegistry, Binding, Violation};
 use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Severity, Target, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId, RunId};
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ExecutionClass, Factories, KERNEL_API, ModuleError, ModuleRef, Pacing, PrepareContext, ProfileRef, Provider, Role, StopMode, UpdateClass,
     Version,
@@ -44,20 +44,11 @@ impl ezsdr_kernel::module_api::InputStore for Inputs {
     }
 }
 
-fn waveform(samples: usize) -> ArtifactRef {
+fn waveform(samples: usize) -> InputRef {
     let bytes = vec![0; samples * 8];
     let hash = ContentHash::of_bytes(&bytes);
     ZEROS.lock().unwrap().insert(hash.clone(), bytes.clone().into());
-    ArtifactRef {
-        id: Ident::parse("waveform").unwrap(),
-        kind: Namespace::parse("ezsdr.input").unwrap(),
-        uri: format!("mem:{hash}"),
-        hash: Some(hash),
-        size_bytes: bytes.len() as u64,
-        partial: false,
-        marks: Vec::new(),
-        continuity: Vec::new(),
-    }
+    InputRef { id: Ident::parse("waveform").unwrap(), kind: Namespace::parse("ezsdr.input").unwrap(), uri: format!("mem:{hash}"), hash, size_bytes: bytes.len() as u64 }
 }
 
 fn tx_action(domain: ClockDomainId, target: i64, samples: usize, repeat: bool, late_policy: LatePolicy) -> Action {
@@ -1201,12 +1192,12 @@ fn rm_13_waveform_bytes_are_refused_at_receipt_outside_channel_mode() {
     let domain = tx_domain(&harness);
     let stored = |bytes: Vec<u8>| {
         let mut reference = waveform(2);
-        reference.hash = Some(ContentHash::of_bytes(&bytes));
-        ZEROS.lock().unwrap().insert(reference.hash.clone().unwrap(), bytes.into());
+        reference.hash = ContentHash::of_bytes(&bytes);
+        ZEROS.lock().unwrap().insert(reference.hash.clone(), bytes.into());
         reference
     };
     let mut absent = waveform(2);
-    absent.hash = Some(ContentHash::of_bytes(b"never stored"));
+    absent.hash = ContentHash::of_bytes(b"never stored");
     let mut short = stored(vec![0; 8]);
     short.size_bytes = 16;
     let mut nan = f32::NAN.to_le_bytes().to_vec();
@@ -1293,13 +1284,13 @@ fn mr_32_a_burst_records_its_waveform_length_and_hash() {
     let records = bursts(&harness);
     assert_eq!(records.len(), 3, "{records:?}");
     assert_eq!(records.iter().map(|r| (r.samples, r.waveform_len)).collect::<Vec<_>>(), [(100, Some(100)), (100, Some(100)), (100, Some(100))], "samples per channel");
-    assert_eq!(records[0].waveform_hash, input_hash, "an input's hash, in every mode (Q4)");
+    assert_eq!(records[0].waveform_hash, Some(input_hash), "an input's hash, in every mode (Q4)");
     assert_eq!(records[1].waveform_hash, Some(ContentHash::of_bytes(&bytes)), "the hash the Kernel wrote");
     assert_eq!(records[2].waveform_hash, None, "count: the Kernel wrote none");
 }
 
 /// The input a test's burst names, to change what it declares.
-fn input_mut(waveform: &mut WaveformRef) -> &mut ArtifactRef {
+fn input_mut(waveform: &mut WaveformRef) -> &mut InputRef {
     match waveform {
         WaveformRef::Input { artifact } => artifact,
         WaveformRef::Generated { .. } => panic!("this burst names an input"),
@@ -1314,7 +1305,7 @@ fn rm_13_the_metadata_refusal_comes_before_the_waveform_bytes() {
     let domain = tx_domain(&harness);
     let mut action = tx_action(domain, 2_010_000, 2, false, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { waveform, metadata, .. } = &mut action {
-        input_mut(waveform).hash = Some(ContentHash::of_bytes(b"never stored"));
+        input_mut(waveform).hash = ContentHash::of_bytes(b"never stored");
         metadata.insert(key("test.tag"), Value::from(true));
     }
     harness.actions.push(action);

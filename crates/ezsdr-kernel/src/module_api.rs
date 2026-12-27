@@ -1159,7 +1159,7 @@ pub trait ActionSubmitter: Send + Sync {
 /// Where a Module reads a Run input by its content hash: the bytes of every input the
 /// Spec names (KC-9) and of every waveform a Session ingested (KC-28). A radio Provider
 /// that transmits sample content reads a `TxBurst` waveform here, because the Action
-/// carries only its `ArtifactRef` (RS-44a, MA-5a).
+/// carries only its `InputRef` (RS-44a, MA-5a).
 ///
 /// Rule: RS-44a, MA-5a.
 pub trait InputStore: Send + Sync {

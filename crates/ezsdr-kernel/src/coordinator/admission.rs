@@ -157,9 +157,7 @@ pub(super) fn admit_with(
             // true for the schedule and a Session before admission; nothing did for a
             // Module's burst, which reached its Provider naming bytes nobody holds (KE-2).
             WaveformRef::Input { artifact } => {
-                let Some(hash) = &artifact.hash else {
-                    return Err(vec![violation("ezsdr.input", format!("RS-44a: input {} has no hash to find its bytes by", artifact.id))]);
-                };
+                let hash = &artifact.hash;
                 match crate::module_api::InputStore::get(&*shared.store, hash) {
                     None => {
                         return Err(vec![violation("ezsdr.input", format!("RS-44a: {hash} is not an input of this Run"))]);

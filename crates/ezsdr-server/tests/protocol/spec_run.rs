@@ -623,7 +623,7 @@ fn ea_14_a_run_takes_the_inputs_of_its_body() {
     let temp = TempDir::new("run-inputs");
     let input = |id: &str, bytes: &[u8]| {
         let hash = ezsdr_kernel::hash::ContentHash::of_bytes(bytes);
-        json!({ "id": id, "kind": "ezsdr.input", "uri": format!("mem:{hash}"), "hash": hash, "size_bytes": bytes.len(), "partial": false, "marks": [], "continuity": [] })
+        json!({ "id": id, "kind": "ezsdr.input", "uri": format!("mem:{hash}"), "hash": hash, "size_bytes": bytes.len() })
     };
     let (first, second) = (vec![1u8; 800], vec![2u8; 1_600]);
     let mut spec = receive_spec(1_000);
@@ -634,7 +634,7 @@ fn ea_14_a_run_takes_the_inputs_of_its_body() {
     let (manifest, _) = spec_ran(handled);
     let listed: Vec<_> = manifest.inputs.iter().map(|input| (input.id.as_str().to_owned(), input.size_bytes, input.hash.clone())).collect();
     let (first_hash, second_hash) = (ezsdr_kernel::hash::ContentHash::of_bytes(&first), ezsdr_kernel::hash::ContentHash::of_bytes(&second));
-    assert_eq!(listed, [("a".to_owned(), 800, Some(first_hash)), ("b".to_owned(), 1_600, Some(second_hash))]);
+    assert_eq!(listed, [("a".to_owned(), 800, first_hash), ("b".to_owned(), 1_600, second_hash)]);
 }
 
 #[test]

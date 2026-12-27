@@ -9,7 +9,7 @@ use ezsdr_kernel::binding::{AdmissionCheckRegistry, Binding, Violation};
 use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId, RunId};
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ModuleError, ModuleRef, Pacing, PrepareContext, ProfileRef, Provider, Requested, RfFidelity, Role, UpdateClass, Version,
 };
@@ -163,10 +163,10 @@ impl World {
     }
 
     /// Stores `samples` (one channel, interleaved) as an input and returns its reference.
-    fn waveform(&self, samples: &[(f32, f32)]) -> ArtifactRef {
+    fn waveform(&self, samples: &[(f32, f32)]) -> InputRef {
         let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| re.to_le_bytes().into_iter().chain(im.to_le_bytes())).collect();
         let reference = ezsdr_kernel::manifest::ingest_input(Ident::parse("waveform").unwrap(), Namespace::parse("ezsdr.input").unwrap(), "mem:test", &bytes);
-        self.inputs.lock().unwrap().insert(reference.hash.clone().unwrap(), bytes.into());
+        self.inputs.lock().unwrap().insert(reference.hash.clone(), bytes.into());
         reference
     }
 }
@@ -347,7 +347,7 @@ impl Radio {
     }
 }
 
-fn burst(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64, repeat: bool) -> Action {
+fn burst(radio: &Radio, world: &World, waveform: InputRef, at: i64, repeat: bool) -> Action {
     Action::TxBurst {
         target: tgt(&format!("{}/tx/s0", radio.id)),
         waveform: waveform.into(),
@@ -1735,7 +1735,7 @@ fn off_grid_channel_one() -> Vec<(f32, f32)> {
     vec![(0.0, 0.0), (0.0, off), (0.0, 0.0), (0.0, off)]
 }
 
-fn burst_on(radio: &Radio, world: &World, waveform: ArtifactRef, at: i64, switch: bool) -> Action {
+fn burst_on(radio: &Radio, world: &World, waveform: InputRef, at: i64, switch: bool) -> Action {
     let mut action = burst(radio, world, waveform, at, true);
     if let (true, Action::TxBurst { metadata, .. }) = (switch, &mut action) {
         metadata.insert(key("radio.repeat_operation"), ezsdr_kernel::spec::Value::Scalar(Scalar::from("switch")));

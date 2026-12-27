@@ -817,15 +817,12 @@ fn vh_8_a_channel_less_stream_is_the_same_on_both() {
     uhd.wait_until(uhd_t0 + ms(20));
     uhd.settle(Wall::from_millis(5));
     // A burst at the channel-less transmit stream: refused, no transmit channel named.
-    let waveform = ezsdr_kernel::manifest::ArtifactRef {
+    let waveform = ezsdr_kernel::manifest::InputRef {
         id: Ident::parse("waveform").unwrap(),
         kind: ezsdr_kernel::spec::Namespace::parse("vh8").unwrap(),
         uri: "vh8://s1".to_owned(),
-        hash: Some(ContentHash::of(b"vh8-s1").unwrap()),
+        hash: ContentHash::of(b"vh8-s1").unwrap(),
         size_bytes: 16,
-        partial: false,
-        marks: Vec::new(),
-        continuity: Vec::new(),
     };
     let burst = |node: &str| Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: node.to_owned() },
@@ -1964,26 +1961,23 @@ fn tx_two() -> Vec<(&'static str, Constraint)> {
     ]
 }
 
-fn cancellation_waveform() -> (ezsdr_kernel::manifest::ArtifactRef, BTreeMap<ContentHash, Arc<[u8]>>) {
+fn cancellation_waveform() -> (ezsdr_kernel::manifest::InputRef, BTreeMap<ContentHash, Arc<[u8]>>) {
     waveform_of(&[[g(8192), 0.0], [g(16384), 0.0]])
 }
 
-fn waveform_of(samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, BTreeMap<ContentHash, Arc<[u8]>>) {
+fn waveform_of(samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::InputRef, BTreeMap<ContentHash, Arc<[u8]>>) {
     let mut bytes = Vec::new();
     for sample in samples {
         bytes.extend_from_slice(&sample[0].to_le_bytes());
         bytes.extend_from_slice(&sample[1].to_le_bytes());
     }
     let hash = ContentHash::of_bytes(&bytes);
-    let waveform = ezsdr_kernel::manifest::ArtifactRef {
+    let waveform = ezsdr_kernel::manifest::InputRef {
         id: Ident::parse("waveform").unwrap(),
         kind: Namespace::parse("ezsdr.input").unwrap(),
         uri: format!("mem:{hash}"),
-        hash: Some(hash.clone()),
+        hash: hash.clone(),
         size_bytes: bytes.len() as u64,
-        partial: false,
-        marks: Vec::new(),
-        continuity: Vec::new(),
     };
     (waveform, BTreeMap::from([(hash, Arc::<[u8]>::from(bytes))]))
 }
@@ -2015,11 +2009,11 @@ fn root_of_sample(record: &ezsdr_kernel::time::SampleClockRecord, sample: i64) -
     record.origin.ticks_in(record.root).unwrap() + i64::try_from(i128::from(sample) * i128::from(ratio.num()) / i128::from(ratio.den())).unwrap()
 }
 
-fn tx_burst_action(node: &str, waveform: &ezsdr_kernel::manifest::ArtifactRef, at: TimePoint) -> Action {
+fn tx_burst_action(node: &str, waveform: &ezsdr_kernel::manifest::InputRef, at: TimePoint) -> Action {
     tx_burst_action_with(node, waveform, at, ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag)
 }
 
-fn tx_burst_action_with(node: &str, waveform: &ezsdr_kernel::manifest::ArtifactRef, at: TimePoint, late_policy: ezsdr_kernel::stream::LatePolicy) -> Action {
+fn tx_burst_action_with(node: &str, waveform: &ezsdr_kernel::manifest::InputRef, at: TimePoint, late_policy: ezsdr_kernel::stream::LatePolicy) -> Action {
     Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: node.to_owned() },
         waveform: waveform.clone().into(),
@@ -2038,15 +2032,15 @@ fn timer_barrier(root: ClockDomainId, at: i64, token: u64) -> Action {
 struct CancellationPair {
     mock: MockRig,
     uhd: UhdRig,
-    waveform: ezsdr_kernel::manifest::ArtifactRef,
-    single: ezsdr_kernel::manifest::ArtifactRef,
-    sized: Vec<(usize, ezsdr_kernel::manifest::ArtifactRef)>,
+    waveform: ezsdr_kernel::manifest::InputRef,
+    single: ezsdr_kernel::manifest::InputRef,
+    sized: Vec<(usize, ezsdr_kernel::manifest::InputRef)>,
     /// Two-channel waveforms: `stereo(n)` holds `n` samples on each of two channels (for a two-channel stream).
-    stereo: Vec<(usize, ezsdr_kernel::manifest::ArtifactRef)>,
+    stereo: Vec<(usize, ezsdr_kernel::manifest::InputRef)>,
     /// A 500-sample waveform of samples other than the repeats' (for a switch whose new samples are told apart on the device).
-    tone: ezsdr_kernel::manifest::ArtifactRef,
+    tone: ezsdr_kernel::manifest::InputRef,
     /// The oracle's `ramp(tag, len)` waveforms `new_with` prepared.
-    ramps: Vec<((u8, usize), ezsdr_kernel::manifest::ArtifactRef)>,
+    ramps: Vec<((u8, usize), ezsdr_kernel::manifest::InputRef)>,
     t0: i64,
     uhd_t0: i64,
     uhd_barriers: std::cell::Cell<usize>,
@@ -2104,17 +2098,17 @@ impl CancellationPair {
     }
 
     /// The oracle's `ramp(tag, len)`, one `new_with` prepared.
-    fn ramp(&self, tag: u8, len: usize) -> &ezsdr_kernel::manifest::ArtifactRef {
+    fn ramp(&self, tag: u8, len: usize) -> &ezsdr_kernel::manifest::InputRef {
         &self.ramps.iter().find(|(key, _)| *key == (tag, len)).expect("a prepared ramp").1
     }
 
     /// A waveform of `samples` samples, one of the four lengths `new` prepares.
-    fn sized(&self, samples: usize) -> &ezsdr_kernel::manifest::ArtifactRef {
+    fn sized(&self, samples: usize) -> &ezsdr_kernel::manifest::InputRef {
         &self.sized.iter().find(|(length, _)| *length == samples).expect("a prepared length").1
     }
 
     /// A two-channel waveform of `samples` samples on each channel (for a stream with two channels).
-    fn stereo(&self, samples: usize) -> &ezsdr_kernel::manifest::ArtifactRef {
+    fn stereo(&self, samples: usize) -> &ezsdr_kernel::manifest::InputRef {
         &self.stereo.iter().find(|(length, _)| *length == samples).expect("a prepared length").1
     }
 
@@ -2157,7 +2151,7 @@ fn tx_samples_after(clocks: &ClockRegistry, stream: usize, root_tick: i64, sampl
 }
 
 /// A burst of `waveform` at `samples` after the transmit sample at `relative_ms` from T0, on both Providers.
-fn short_booking(pair: &CancellationPair, waveform: &ezsdr_kernel::manifest::ArtifactRef, stream: usize, relative_ms: i64, samples: i64) -> (Action, Action) {
+fn short_booking(pair: &CancellationPair, waveform: &ezsdr_kernel::manifest::InputRef, stream: usize, relative_ms: i64, samples: i64) -> (Action, Action) {
     let node = format!("tx/s{stream}");
     let late_policy = ezsdr_kernel::stream::LatePolicy::DropAndFlag;
     let mock_at = tx_samples_after(&pair.mock.clocks, stream, pair.t0 + ms(relative_ms), samples);
@@ -3315,7 +3309,7 @@ fn s15_parity_s4b_three_bookings_b_continues_a_and_c_plays_on_time() {
 /// Submits a switch to each of `waves`, in this order and at one receipt, once the UHD's repeat is observed started (`o1_wait_playing`: a
 /// switch received before the owner issued the repeat's first send is refused, UR-38, KL-41). The Mock receives them at 24 ms with `at` at
 /// 26 ms (it is stepped by the test); the UHD from the observed start, with `at` there too.
-fn s15_switch(pair: &mut CancellationPair, token: u64, waves: &[&ezsdr_kernel::manifest::ArtifactRef]) {
+fn s15_switch(pair: &mut CancellationPair, token: u64, waves: &[&ezsdr_kernel::manifest::InputRef]) {
     let rel = o1_wait_playing(pair, 7);
     for wave in waves {
         let mock = o1_asap(pair, wave, 26, true, true).0;
@@ -3885,7 +3879,7 @@ fn o1_records(instance: &ProviderInstance, namespace: &str) -> Vec<(i64, i64, i6
 
 /// A transmit burst on stream 0 for both Providers at `relative` ms from T0 under SendAsapAndFlag (the poll phase of uhd-control moves its start, which its
 /// record reports; it is never dropped), repeating when `repeat`, as a switch when `switch`.
-fn o1_asap(pair: &CancellationPair, wave: &ezsdr_kernel::manifest::ArtifactRef, relative: i64, repeat: bool, switch: bool) -> (Action, Action) {
+fn o1_asap(pair: &CancellationPair, wave: &ezsdr_kernel::manifest::InputRef, relative: i64, repeat: bool, switch: bool) -> (Action, Action) {
     let action = |clocks: &ClockRegistry, root: i64| Action::TxBurst {
         target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "tx/s0".to_owned() },
         waveform: wave.clone().into(),
@@ -4427,7 +4421,7 @@ fn replay_pair(ramps: &[(u8, usize)]) -> CancellationPair {
     replay_pair_with(ramps, replay_fake())
 }
 
-fn tx_repeat_action(waveform: &ezsdr_kernel::manifest::ArtifactRef, at: TimePoint, late_policy: ezsdr_kernel::stream::LatePolicy) -> Action {
+fn tx_repeat_action(waveform: &ezsdr_kernel::manifest::InputRef, at: TimePoint, late_policy: ezsdr_kernel::stream::LatePolicy) -> Action {
     match tx_burst_action_with("tx/s0", waveform, at, late_policy) {
         Action::TxBurst { target, waveform, at, requested_at, late_policy, metadata, .. } => Action::TxBurst { target, waveform, repeat: true, at, requested_at, late_policy, metadata },
         _ => unreachable!(),
@@ -4493,7 +4487,7 @@ fn rsubmit(pair: &mut CancellationPair, token: u64, relative_ms: i64, actions: i
 }
 
 /// A repeat of `waveform` at the transmit sample at or after `at_ms` after T0, on both Providers.
-fn repeat_booking(pair: &CancellationPair, waveform: &ezsdr_kernel::manifest::ArtifactRef, at_ms: i64, policy: ezsdr_kernel::stream::LatePolicy) -> (Action, Action) {
+fn repeat_booking(pair: &CancellationPair, waveform: &ezsdr_kernel::manifest::InputRef, at_ms: i64, policy: ezsdr_kernel::stream::LatePolicy) -> (Action, Action) {
     let mock_at = tx_sample_time(&pair.mock.clocks, 0, 0, pair.t0 + ms(at_ms));
     let uhd_at = tx_sample_time(&pair.uhd.clocks, 0, 0, pair.uhd_t0 + ms(at_ms));
     (tx_repeat_action(waveform, mock_at, policy), tx_repeat_action(waveform, uhd_at, policy))
@@ -4778,7 +4772,7 @@ fn rp_s6_parity_a_switch_is_refused_and_the_playing_repeat_is_unchanged() {
     assert_eq!((m.len(), u.len()), (1, 1), "the first repeat plays on as one burst: {m:?} {u:?}");
     let first_hash = first.hash.clone();
     for (case, r, at) in [("Mock", &m[0], booked.0), ("UHD", &u[0], booked.1)] {
-        assert_eq!(r.waveform_hash, first_hash, "{case}: the first repeat's waveform, not the switch's");
+        assert_eq!(r.waveform_hash, Some(first_hash.clone()), "{case}: the first repeat's waveform, not the switch's");
         assert_eq!(r.target, at, "{case}: still starts at the first repeat's `at`, to the sample");
     }
 }

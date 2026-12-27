@@ -262,7 +262,7 @@ fn rig(faults: Vec<FakeFault>) -> SwitchRig {
 }
 
 /// A finite booking of `waves[wave]` at sample `k`, received through the parked control.
-fn book_at(core: &Core, clock: Clock, waves: &[ezsdr_kernel::manifest::ArtifactRef], id: u64, wave: usize, k: i64) {
+fn book_at(core: &Core, clock: Clock, waves: &[ezsdr_kernel::manifest::InputRef], id: u64, wave: usize, k: i64) {
     CONTROL.with(|slot| book_with(slot.borrow_mut().as_mut().expect("the control is parked"), core, id, 0, clock, k, &waves[wave], false, LatePolicy::DropAndFlag, BTreeMap::new()));
 }
 
@@ -284,7 +284,7 @@ fn stop_by(core: &Core) {
 fn abandoned(
     faults: Vec<FakeFault>,
     behind: bool,
-) -> (Arc<Core>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<EventCollector>, Tx, Clock, Vec<ezsdr_kernel::manifest::ArtifactRef>, crate::host::Driver) {
+) -> (Arc<Core>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<EventCollector>, Tx, Clock, Vec<ezsdr_kernel::manifest::InputRef>, crate::host::Driver) {
     let SwitchRig { core, device, time, events, control, mut tx, clock, waves, _guard } = rig(faults);
     CONTROL.with(|slot| *slot.borrow_mut() = Some(control));
     book_at(&core, clock, &waves, 1, 0, 10_000);

@@ -16,7 +16,7 @@ use ezsdr_kernel::coordinator::{Assembly, RunHandleError};
 use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ResourceId, RunId};
-use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
+use ezsdr_kernel::manifest::{ArtifactRef, InputRef, Manifest};
 use ezsdr_kernel::module_api::{ActionReceiver, ActionSubmitter, AttachedPort, Authority, Endpoint, ExecutionClass, Link, ModuleErrorKind, ModuleRegistry, PrepareContext, Provider, Role, Sink};
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::{EventKindRegistry, Policy};
@@ -396,7 +396,7 @@ pub fn with_tx(mut spec: Json, rate: f64) -> Json {
     spec
 }
 
-pub fn with_burst(mut spec: Json, waveform: &ArtifactRef, repeat: bool, late: &str, offset: i64) -> Json {
+pub fn with_burst(mut spec: Json, waveform: &InputRef, repeat: bool, late: &str, offset: i64) -> Json {
     spec["schedule"] = json!([{
         "at": { "clock": "radio", "offset_ticks": offset },
         "action": {
@@ -408,7 +408,7 @@ pub fn with_burst(mut spec: Json, waveform: &ArtifactRef, repeat: bool, late: &s
     spec
 }
 
-pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
+pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, InputRef) {
     let mut bytes = Vec::with_capacity(samples.len() * 8);
     for (re, im) in samples {
         bytes.extend_from_slice(&re.to_le_bytes());
@@ -421,7 +421,7 @@ pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
 
 /// A waveform for the transmissions added in stage 3c-3a (duplex stages and companions): `pn` scaled so that every sample's complex
 /// magnitude is within bench.md's 0.5; the bound is asserted before anything is sent. (The earlier steps keep sending `pn` itself.)
-pub fn transmit_waveform(n: usize) -> (Vec<u8>, ArtifactRef) {
+pub fn transmit_waveform(n: usize) -> (Vec<u8>, InputRef) {
     waveform_of(&transmit_samples(n))
 }
 
@@ -1104,7 +1104,7 @@ pub fn rehearse_txrx_and_repeat(device: Arc<dyn Device>, exact: bool) -> (Manife
     let dir = TempDir::new();
     let mut burst = with_burst(with_tx(receive_spec(1, 1e6, bench_hz(&*device), None), 1e6), &waveform, false, "drop_and_flag", 10_000);
     capture(&mut burst, 10_000, 5_000);
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes.clone())]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes.clone())]);
     let heard = captured(spec_run(&burst, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device.clone(), inputs.clone()));
     require_stream_timing(&heard, "B6 single-burst loopback", true);
     // The finite burst's own acknowledgement (a Run that drops every report has no fault), and a capture of codes' values (#74 S3c).

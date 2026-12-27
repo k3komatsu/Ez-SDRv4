@@ -500,15 +500,12 @@ fn assert_ramp(artifact: &ArtifactRef, first: usize, count: usize) {
 fn tx_burst() -> Action {
     Action::TxBurst {
         target: Target::Resource { resource: ident("dev"), path: "tx".to_owned() },
-        waveform: ArtifactRef {
+        waveform: ezsdr_kernel::manifest::InputRef {
             id: ident("wave"),
             kind: Namespace::parse("test.waveform").expect("waveform kind"),
             uri: "memory://waveform".to_owned(),
-            hash: Some(ContentHash::of_bytes(&[])),
+            hash: ContentHash::of_bytes(&[]),
             size_bytes: 0,
-            partial: false,
-            marks: Vec::new(),
-            continuity: Vec::new(),
         }
         .into(),
         repeat: false,

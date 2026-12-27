@@ -38,7 +38,7 @@ pub mod event;
 pub mod hash;
 /// Node-qualified identifiers (X7; TM-11, SC-6, SB-3, MA-38, RS-1).
 pub mod id;
-/// The Manifest envelope and `ArtifactRef` (RS-38…RS-47).
+/// The Manifest envelope, `InputRef` and `ArtifactRef` (RS-38…RS-47).
 pub mod manifest;
 /// The three axes, the five role traits and the registry (MA-1…MA-46).
 pub mod module_api;

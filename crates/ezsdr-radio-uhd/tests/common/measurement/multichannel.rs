@@ -731,7 +731,7 @@ fn stage_profile(device: &dyn Device, dir: &common::TempDir, stage: &Stage) -> J
 
 /// The Spec of a stage: each stream's rate and channels (each channel at its board's default frequency), a capture
 /// Sink on each receive port, and a repeating burst of `waveform` on each transmit stream.
-fn stage_spec(device: &dyn Device, stage: &Stage, waveform: &ArtifactRef) -> Json {
+fn stage_spec(device: &dyn Device, stage: &Stage, waveform: &InputRef) -> Json {
     let eq = |value: Json| json!({ "kind": "eq", "value": value });
     let mut requires = serde_json::Map::new();
     if stage.rx.is_empty() {
@@ -815,7 +815,7 @@ pub fn run_stage(device: Arc<dyn Device>, plan: &MeasurementPlan, stage: &Stage,
     let performance = candidate_performance(&described.performance, link_gbps);
     let (waveform_bytes, waveform) = common::transmit_waveform(plan.tx_waveform_samples);
     let spec = stage_spec(&*device, stage, &waveform);
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), waveform_bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), waveform_bytes)]);
     let nics_before = nic_counters(&plan.nics);
     let assembly = common::assembly(&doc, device.clone(), inputs, |radio| radio.with_measurement_performance(performance));
     // Observation-only: a throughput stage records a Policy end (`run_ended_early`) or a refusal; bounds still fail (note 51 §6, stage 2a).

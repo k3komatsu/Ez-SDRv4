@@ -17,7 +17,7 @@ use ezsdr_hostmem::HOST_MEMORY;
 use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
+use ezsdr_kernel::manifest::{InputRef, Manifest};
 use ezsdr_kernel::module_api::{Endpoint, Executor, ModuleError, StepOutcome};
 use ezsdr_kernel::run::{Stage, StopCause, Termination};
 use ezsdr_kernel::spec::{Ident, Scalar, Value};
@@ -60,7 +60,7 @@ struct Carrier {
 }
 
 /// The class-0 PONG (500 samples of `0.5j`) and the class-1 PONG (700 samples of `1.0j`).
-fn pongs() -> [(Vec<u8>, ArtifactRef); 2] {
+fn pongs() -> [(Vec<u8>, InputRef); 2] {
     let (bytes0, mut pong0) = experiments::waveform_of(&constant(500, (0.0, 0.5)));
     pong0.id = Ident::parse("pong").unwrap();
     let (bytes1, mut pong1) = experiments::waveform_of(&constant(700, (0.0, 1.0)));
@@ -81,15 +81,15 @@ fn carrier(temp: &rig::TempDir, pings: &[(i64, Ping)], turnaround_ns: i64, late_
     let hash = responder::impl_hash();
     let first = waveform(pings[0].1);
     let mut spec = experiments::ping_pong("a", "b", 1.0e6, &first.1, &pong0, pings[0].0, turnaround_ns, late_policy, 20_000, (responder::IMPL_ID, &hash));
-    let mut inputs = BTreeMap::from([(pong0.hash.clone().unwrap(), bytes0.clone()), (pong1.hash.clone().unwrap(), bytes1)]);
-    inputs.insert(first.1.hash.clone().unwrap(), first.0);
+    let mut inputs = BTreeMap::from([(pong0.hash.clone(), bytes0.clone()), (pong1.hash.clone(), bytes1)]);
+    inputs.insert(first.1.hash.clone(), first.0);
     for (offset, amplitude) in &pings[1..] {
         let ping = waveform(*amplitude);
         let mut entry = spec["schedule"][0].clone();
         entry["at"]["offset_ticks"] = json!(offset);
         entry["action"]["waveform"] = serde_json::to_value(&ping.1).unwrap();
         spec["schedule"].as_array_mut().unwrap().push(entry);
-        inputs.insert(ping.1.hash.clone().unwrap(), ping.0);
+        inputs.insert(ping.1.hash.clone(), ping.0);
     }
     let environment = json!({ "sim.seed": 0, "sim.channel": { "couplings": [
         { "tx": "a", "tx_channel": 0, "rx": "b", "rx_channel": 0, "gain_db": -6.0, "delay_ns": 1_000 },

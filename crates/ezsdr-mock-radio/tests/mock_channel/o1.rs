@@ -23,7 +23,7 @@ struct M {
     base: i64,
     delay: i64,
     rot: (f64, f64),
-    waves: Vec<ArtifactRef>,
+    waves: Vec<InputRef>,
     now: i64,
     events: Vec<Event>,
     rx: Option<BTreeMap<i64, (f32, f32)>>,

@@ -7,7 +7,7 @@ use ezsdr_kernel::coordinator::Assembly;
 use ezsdr_kernel::event::{Action, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{GeneratedWaveform, Pacing};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, TimePoint};
@@ -74,7 +74,7 @@ pub fn tx_burst(root: ClockDomainId, target: &str, at: i64, waveform: WaveformRe
     }
 }
 
-pub fn input_ref() -> (Vec<u8>, ArtifactRef) {
+pub fn input_ref() -> (Vec<u8>, InputRef) {
     let bytes = vec![0u8; 80];
     let hash = ContentHash::of_bytes(&bytes);
     (bytes.clone(), ezsdr_kernel::manifest::ingest_input(Ident::parse("waveform").unwrap(), ns("ezsdr.input"), format!("mem:{hash}"), &bytes))

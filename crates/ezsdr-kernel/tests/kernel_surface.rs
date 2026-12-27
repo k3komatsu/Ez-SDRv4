@@ -526,7 +526,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 115 of 272: before the freeze, the compile pipeline, the cleanup and stepping loops, admission's check set and the document checks became crate-private, visible to tests through `testing` (OV-23).
     // 115 of 271: `schema::file_name` (ExperimentSpec envelope) left: it knew one version for every document (OV-12b).
     // 115 of 272: `module_api::StopOutcome` (cleanup policy) carries a Sink's finished artifacts beside its failure (MA-26).
-    assert_eq!((new.len(), total), (115, 272), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 116 of 273: `manifest::InputRef` (RS-44), NEW:, is what a caller names an input by (pre-freeze A5).
+    assert_eq!((new.len(), total), (116, 273), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

@@ -23,7 +23,7 @@ use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params
 use ezsdr_kernel::event::{Action, Target, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
 use ezsdr_kernel::spec::{Ident, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::{DataLink, LatePolicy};
@@ -65,7 +65,7 @@ struct PingResponder {
     threshold: f64,
     rearm: u64,
     target: Option<Target>,
-    waveform: Option<ArtifactRef>,
+    waveform: Option<InputRef>,
     late_policy: Option<LatePolicy>,
     /// Quiet samples seen since the last loud one; the responder answers only once this
     /// reaches `rearm`, so one PING is answered once.
@@ -190,17 +190,14 @@ pub(crate) fn content_hash(text: &str) -> Option<ContentHash> {
 }
 
 /// The Run input `hash` names, as an artifact reference called `id`; the error says why there is none.
-pub(crate) fn input_ref(ctx: &ComponentContext, hash: ContentHash, id: &str) -> Result<ArtifactRef, String> {
+pub(crate) fn input_ref(ctx: &ComponentContext, hash: ContentHash, id: &str) -> Result<InputRef, String> {
     let bytes = ctx.inputs.get(&hash).ok_or_else(|| format!("the PONG waveform {hash} is not an input of this Run"))?;
-    Ok(ArtifactRef {
+    Ok(InputRef {
         id: Ident::parse(id).expect("a valid artifact id"),
         kind: Namespace::parse("ezsdr.input").expect("a valid artifact kind"),
         uri: format!("mem:{hash}"),
-        hash: Some(hash),
+        hash,
         size_bytes: bytes.len() as u64,
-        partial: false,
-        marks: Vec::new(),
-        continuity: Vec::new(),
     })
 }
 

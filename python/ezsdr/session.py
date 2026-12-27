@@ -264,7 +264,7 @@ def _admitted(entry: dict, refused: Sequence[dict] = ()) -> dict:
 
 
 def waveform(x: Any, id: str = "waveform") -> Tuple[dict, bytes]:
-    """An ``ArtifactRef`` document for ``x`` and its bytes (EA-16, EA-17), for a Spec's
+    """An ``InputRef`` document for ``x`` and its bytes (EA-16, EA-17), for a Spec's
     ``inputs`` or schedule; the hash is the Kernel's (``sha256:`` of the bytes)."""
     data = _cf32(x)[1]
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
@@ -274,9 +274,6 @@ def waveform(x: Any, id: str = "waveform") -> Tuple[dict, bytes]:
         "uri": f"mem:{digest}",
         "hash": digest,
         "size_bytes": len(data),
-        "partial": False,
-        "marks": [],
-        "continuity": [],
     }
     return reference, data
 

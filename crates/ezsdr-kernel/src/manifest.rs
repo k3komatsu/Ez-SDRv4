@@ -1,4 +1,4 @@
-//! The Manifest envelope and `ArtifactRef` —
+//! The Manifest envelope, `InputRef` and `ArtifactRef` —
 //! `04-run-and-session.md` RS-38…RS-47 (Vision §50, §51).
 
 mod marks;
@@ -24,6 +24,26 @@ pub use marks::mark_open_artifacts;
 #[cfg(not(feature = "testing"))]
 pub(crate) use marks::mark_open_artifacts;
 
+/// A Run input a caller supplies, by reference: what a Spec, a `session_spec`, a
+/// `TxBurst` and the Manifest's `inputs` name. A produced artifact's record is
+/// [`ArtifactRef`]'s; an input has none, so no document that names one carries it.
+///
+/// Rule: RS-44, RS-44a.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputRef {
+    /// The input's name inside its Run (SB-17).
+    pub id: Ident,
+    /// Its kind, a namespace.
+    pub kind: Namespace,
+    /// Where it lives (RS-44).
+    pub uri: String,
+    /// The hash of its bytes (RS-45): its bytes are found by it (RS-44a, KC-9).
+    pub hash: ContentHash,
+    /// How big it is (RS-44).
+    pub size_bytes: u64,
+}
+
 /// Large data is always by reference: a locator, a content hash and a size, never
 /// the bytes (RS-44, Vision §50, §51).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -35,8 +55,7 @@ pub struct ArtifactRef {
     pub kind: Namespace,
     /// Where it lives (RS-44).
     pub uri: String,
-    /// The hash of its bytes (RS-45); absent when its producer computed none (RS-44). An input
-    /// always has one: its bytes are found by it (RS-44a, KC-9).
+    /// The hash of its bytes (RS-45); absent when its producer computed none (RS-44).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<ContentHash>,
     /// How big it is (RS-44).
@@ -320,7 +339,7 @@ pub struct Manifest {
     /// Artifacts the Run consumed, by reference; a client waveform is ingested here
     /// before the Action referencing it is admitted (RS-44a).
     #[serde(default)]
-    pub inputs: Vec<ArtifactRef>,
+    pub inputs: Vec<InputRef>,
     /// What the Run recorded of the waveforms its components generated; always written (RS-44c, KC-45).
     #[serde(default)]
     pub generated_waveforms: GeneratedWaveformsSection,
@@ -423,8 +442,8 @@ impl Manifest {
 /// hashable.
 ///
 /// Rule: RS-44a, RS-45.
-pub fn ingest_input(id: Ident, kind: Namespace, uri: impl Into<String>, bytes: &[u8]) -> ArtifactRef {
-    ArtifactRef { id, kind, uri: uri.into(), hash: Some(ContentHash::of_bytes(bytes)), size_bytes: bytes.len() as u64, partial: false, marks: Vec::new(), continuity: Vec::new() }
+pub fn ingest_input(id: Ident, kind: Namespace, uri: impl Into<String>, bytes: &[u8]) -> InputRef {
+    InputRef { id, kind, uri: uri.into(), hash: ContentHash::of_bytes(bytes), size_bytes: bytes.len() as u64 }
 }
 
 impl Manifest {

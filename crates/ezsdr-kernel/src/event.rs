@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hash::ContentHash;
 use crate::id::{IslandId, ResourceId};
-use crate::manifest::ArtifactRef;
+use crate::manifest::InputRef;
 use crate::module_api::UpdateClass;
 use crate::module_api::{GeneratedWaveform, InputStore};
 use crate::policy::{Policy, Reaction};
@@ -1233,10 +1233,10 @@ pub struct ActionId(pub u64);
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WaveformRef {
-    /// A Run input: the bytes are in the Run's input store under the artifact's hash (RS-44a).
+    /// A Run input: the bytes are in the Run's input store under its hash (RS-44a).
     Input {
         /// The input.
-        artifact: ArtifactRef,
+        artifact: InputRef,
     },
     /// A waveform a component generated (RS-44b).
     Generated {
@@ -1247,17 +1247,17 @@ pub enum WaveformRef {
     },
 }
 
-impl From<ArtifactRef> for WaveformRef {
-    fn from(artifact: ArtifactRef) -> WaveformRef {
+impl From<InputRef> for WaveformRef {
+    fn from(artifact: InputRef) -> WaveformRef {
         WaveformRef::Input { artifact }
     }
 }
 
 impl WaveformRef {
-    /// The hash of the bytes: an input's (admission refuses one without, RS-44a), a generated waveform's when the Kernel computed it (RS-44c).
+    /// The hash of the bytes: an input's (it always has one, RS-44a), a generated waveform's when the Kernel computed it (RS-44c).
     pub fn hash(&self) -> Option<&ContentHash> {
         match self {
-            WaveformRef::Input { artifact } => artifact.hash.as_ref(),
+            WaveformRef::Input { artifact } => Some(&artifact.hash),
             WaveformRef::Generated { hash, .. } => hash.as_ref(),
         }
     }
@@ -1274,7 +1274,7 @@ impl WaveformRef {
     /// `Dispatched` that carried them. The one place that picks the source (MA-5a, RS-44b).
     pub fn bytes(&self, carried: Option<&GeneratedWaveform>, inputs: &dyn InputStore) -> Option<Arc<[u8]>> {
         match self {
-            WaveformRef::Input { artifact } => inputs.get(artifact.hash.as_ref()?),
+            WaveformRef::Input { artifact } => inputs.get(&artifact.hash),
             WaveformRef::Generated { .. } => carried.map(|waveform| waveform.bytes().clone()),
         }
     }
@@ -1413,7 +1413,7 @@ pub enum ActionTemplate {
         /// The transmit stream.
         target: Target,
         /// The samples, by reference.
-        waveform: ArtifactRef,
+        waveform: InputRef,
         /// Whether the waveform repeats.
         repeat: bool,
         /// What to do if the lead is short.
@@ -1995,15 +1995,12 @@ mod tests {
         let deadline = AbsoluteDeadline::new(t(555));
         let template = ActionTemplate::TxBurst {
             target: target(),
-            waveform: ArtifactRef {
+            waveform: InputRef {
                 id: Ident::parse("wave").expect("a well-formed Ident"),
                 kind: crate::spec::Namespace::parse("test.waveform").expect("a Namespace"),
                 uri: "memory://wave".to_owned(),
-                hash: Some(crate::hash::ContentHash::of_bytes(b"wave")),
+                hash: crate::hash::ContentHash::of_bytes(b"wave"),
                 size_bytes: 4,
-                partial: false,
-                marks: Vec::new(),
-                continuity: Vec::new(),
             },
             repeat: false,
             late_policy: LatePolicy::SendAsapAndFlag,

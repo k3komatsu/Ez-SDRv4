@@ -1028,7 +1028,7 @@ fn rs_48_action_set_is_closed_and_schematised() {
     let actions = vec![
         Action::TxBurst {
             target: support::target("radio/tx/0"),
-            waveform: artifact("wave").into(),
+            waveform: ezsdr_kernel::manifest::InputRef { id: id("wave"), kind: ns("test.capture"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 0 }.into(),
             repeat: true,
             at: AbsoluteDeadline::new(t(10)),
             requested_at: Some(AbsoluteDeadline::new(t(9))),

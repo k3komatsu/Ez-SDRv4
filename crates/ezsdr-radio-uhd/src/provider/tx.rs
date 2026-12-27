@@ -2663,13 +2663,13 @@ mod tests {
     }
 
     /// A waveform input of device codes: its cf32 bytes are `D` of each code, so the booking's `Q` returns the codes (`Q(D(q)) = q`).
-    fn waveform_input(name: &str, samples: &[Iq]) -> (ezsdr_kernel::manifest::ArtifactRef, Vec<u8>) {
+    fn waveform_input(name: &str, samples: &[Iq]) -> (ezsdr_kernel::manifest::InputRef, Vec<u8>) {
         let cf32: Vec<[f32; 2]> = samples.iter().map(|sample| crate::device::cf32_from_iq(*sample)).collect();
         waveform_input_cf32(name, &cf32)
     }
 
     /// A waveform input of arbitrary cf32 values, for the booking's own quantization (#74 S3b).
-    fn waveform_input_cf32(name: &str, samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, Vec<u8>) {
+    fn waveform_input_cf32(name: &str, samples: &[[f32; 2]]) -> (ezsdr_kernel::manifest::InputRef, Vec<u8>) {
         let bytes: Vec<u8> = samples.iter().flat_map(|sample| sample.iter().flat_map(|value| value.to_le_bytes())).collect();
         let waveform = ezsdr_kernel::manifest::ingest_input(
             ezsdr_kernel::spec::Ident::parse(name).unwrap(),
@@ -2681,12 +2681,12 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn book_burst(control: &mut Control, core: &Core, id: u64, clock: Clock, k: i64, waveform: &ezsdr_kernel::manifest::ArtifactRef, repeat: bool, policy: LatePolicy) {
+    fn book_burst(control: &mut Control, core: &Core, id: u64, clock: Clock, k: i64, waveform: &ezsdr_kernel::manifest::InputRef, repeat: bool, policy: LatePolicy) {
         book_burst_on(control, core, id, 0, clock, k, waveform, repeat, policy);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn book_burst_on(control: &mut Control, core: &Core, id: u64, stream: usize, clock: Clock, k: i64, waveform: &ezsdr_kernel::manifest::ArtifactRef, repeat: bool, policy: LatePolicy) {
+    fn book_burst_on(control: &mut Control, core: &Core, id: u64, stream: usize, clock: Clock, k: i64, waveform: &ezsdr_kernel::manifest::InputRef, repeat: bool, policy: LatePolicy) {
         book_with(control, core, id, stream, clock, k, waveform, repeat, policy, BTreeMap::new());
     }
 
@@ -2698,7 +2698,7 @@ mod tests {
         stream: usize,
         clock: Clock,
         k: i64,
-        waveform: &ezsdr_kernel::manifest::ArtifactRef,
+        waveform: &ezsdr_kernel::manifest::InputRef,
         repeat: bool,
         policy: LatePolicy,
         metadata: BTreeMap<ezsdr_kernel::spec::Key, ezsdr_kernel::spec::Value>,
@@ -2758,7 +2758,7 @@ mod tests {
         let (a_wave, a_bytes) = waveform_input("s1_a", &[[8192, 0]]);
         let (b_wave, b_bytes) = waveform_input("s1_b", &[[24576, -8192]; 100]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, _events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -2785,7 +2785,7 @@ mod tests {
         let (a_wave, a_bytes) = waveform_input("s6_a", &[[8192, 0]; 40]);
         let (b_wave, b_bytes) = waveform_input("s6_b", &[[24576, -8192]; 40]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -2811,7 +2811,7 @@ mod tests {
         let (a_wave, a_bytes) = waveform_input("s6_a", &[[8192, 0]; 40]);
         let (b_wave, b_bytes) = waveform_input("s6_b", &[[24576, -8192]; 40]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -2888,7 +2888,7 @@ mod tests {
         let (a_wave, a_bytes) = waveform_input("s6r_a", &[[8192, 0]; 40]);
         let (b_wave, b_bytes) = waveform_input("s6r_b", &[[24576, -8192]; 40]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -2912,7 +2912,7 @@ mod tests {
 
     /// Books a burst the Kernel stamped with no `at` (RS-19): `k` is its instant, and the Provider treats it as untimed (RM-15).
     #[allow(clippy::too_many_arguments)]
-    fn book_untimed(control: &mut Control, core: &Core, id: u64, clock: Clock, k: i64, waveform: &ezsdr_kernel::manifest::ArtifactRef, repeat: bool, policy: LatePolicy) {
+    fn book_untimed(control: &mut Control, core: &Core, id: u64, clock: Clock, k: i64, waveform: &ezsdr_kernel::manifest::InputRef, repeat: bool, policy: LatePolicy) {
         let node = core.description.stream_node(&core.id, Dir::Tx, 0);
         control.book(Dispatched::new_untimed(
             ActionId(id),
@@ -2933,10 +2933,10 @@ mod tests {
     #[allow(clippy::type_complexity)]
     fn untimed_rig(
         now: i64,
-    ) -> (Arc<Core>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<EventCollector>, Clock, Tx, Control, (ezsdr_kernel::manifest::ArtifactRef, Vec<u8>), crate::host::Driver) {
+    ) -> (Arc<Core>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<EventCollector>, Clock, Tx, Control, (ezsdr_kernel::manifest::InputRef, Vec<u8>), crate::host::Driver) {
         let (wave, bytes) = waveform_input("untimed", &[[8192, 0]; 40]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes.clone()))]);
+        let inputs = BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes.clone()))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, now);
@@ -2959,7 +2959,7 @@ mod tests {
         for (case, a_first) in [("A received first", true), ("B received first", false)] {
             let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -2993,7 +2993,7 @@ mod tests {
         let (c_wave, c_bytes) = waveform_input("s5_c", &[[8192, 0]; 40]);
         let (b_wave, b_bytes) = waveform_input("s5_b2", &[[24576, -8192]; 40]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(c_wave.hash.clone().unwrap(), Arc::<[u8]>::from(c_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(c_wave.hash.clone(), Arc::<[u8]>::from(c_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3019,7 +3019,7 @@ mod tests {
         let (a_wave, a_bytes) = waveform_input("s5_a", &[[8192, 0]; 40]);
         let (b_wave, b_bytes) = waveform_input("s5_b", &[[24576, -8192]; 40]);
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3053,7 +3053,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("rechecked_start", &[[24576, -8192]]);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3095,7 +3095,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("rejudged_start", &[[24576, -8192]]);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3128,7 +3128,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("stream1", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3169,7 +3169,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("expired_b", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3201,7 +3201,7 @@ mod tests {
         for (rate, root_ticks_per_sample, start, expected_cut) in [(1e6, 200, 9_000, 10_000), (390_625.0, 512, 979, 3_907)] {
             let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -3239,7 +3239,7 @@ mod tests {
         let device = Arc::new(FakeDevice::new(config));
         let mut description = super::super::test_support::default_description(2_000);
         description.timing.tx_in_flight_ns = 4_000_000;
-        let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes.clone()))]), description);
+        let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes.clone()))]), description);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
         core.device.tx_open(0, &[0]).unwrap();
@@ -3256,7 +3256,7 @@ mod tests {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let mut description = super::super::test_support::default_description(2_000);
         description.timing.tx_in_flight_ns = 4_000_000;
-        let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes))]), description);
+        let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]), description);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
         core.device.tx_open(0, &[0]).unwrap();
@@ -3278,7 +3278,7 @@ mod tests {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let mut description = super::super::test_support::default_description(10_000);
         description.timing.tx_in_flight_ns = 8_000_000;
-        let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes))]), description);
+        let (core, time, _) = super::super::test_support::rig_on_description(device.clone(), Vec::new(), BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]), description);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
         core.device.tx_open(0, &[0]).unwrap();
@@ -3319,7 +3319,7 @@ mod tests {
         let (wave, bytes) = waveform_input("alone", &samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes))]));
+        let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]));
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
         core.device.tx_open(0, &[0]).unwrap();
@@ -3343,7 +3343,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("after_finite", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3374,7 +3374,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("inside_long_finite", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3410,7 +3410,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("inside_held_repeat", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3447,7 +3447,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("moved_after_cursor", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3489,7 +3489,7 @@ mod tests {
             let case = format!("B at {target}");
             let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -3732,7 +3732,7 @@ mod tests {
         for delta in 0..=5 {
             let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -3787,7 +3787,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("window_edge_b", &[[0, 16384]]);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3819,12 +3819,12 @@ mod tests {
     /// Stop at device 0 drops it, and its region reaches its own front, 10 018. Returns the rig with the booking control, and the waveform
     /// of a later booking.
     #[allow(clippy::type_complexity)]
-    fn dropped_head_rig() -> (Arc<Core>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<EventCollector>, Clock, Tx, Control, ezsdr_kernel::manifest::ArtifactRef, crate::host::Driver) {
+    fn dropped_head_rig() -> (Arc<Core>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Arc<EventCollector>, Clock, Tx, Control, ezsdr_kernel::manifest::InputRef, crate::host::Driver) {
         let (a_wave, a_bytes) = waveform_input("region_a", &[[16384, 0]]);
         let (d_wave, d_bytes) = waveform_input("region_d", &[[0, 16384]]);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (d_wave.hash.clone().unwrap(), Arc::<[u8]>::from(d_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (d_wave.hash.clone(), Arc::<[u8]>::from(d_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3897,7 +3897,7 @@ mod tests {
         let (wave, bytes) = waveform_input("running_repeat", &samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let (core, time, _) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes))]));
+        let (core, time, _) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes))]));
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
         core.device.tx_open(0, &[0]).unwrap();
@@ -3929,7 +3929,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("finite_b", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -3964,7 +3964,7 @@ mod tests {
         for (target, refused) in [(2_004, true), (2_018, true), (2_019, false)] {
             let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -4004,7 +4004,7 @@ mod tests {
         let (b_wave, b_bytes) = waveform_input("eob_b", &b_samples);
         let config = FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() };
         let device = Arc::new(FakeDevice::new(config));
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -4087,7 +4087,7 @@ mod tests {
             std::mem::forget(_to_tx);
             let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
             let target = super::super::test_support::target_of(&core.tx_id);
-            let mut book = |id: u64, k: i64, repeat: bool, wave: &ezsdr_kernel::manifest::ArtifactRef| {
+            let mut book = |id: u64, k: i64, repeat: bool, wave: &ezsdr_kernel::manifest::InputRef| {
                 control.book(Dispatched::new(
                     ActionId(id),
                     Action::TxBurst {
@@ -5205,7 +5205,7 @@ mod tests {
             let case = format!("{fault:?}");
             let config = FakeConfig { clock: ClockMode::Manual, faults: vec![fault], ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, _events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -5241,7 +5241,7 @@ mod tests {
             let case = format!("{fault:?}");
             let config = FakeConfig { clock: ClockMode::Manual, faults: vec![fault], ..FakeConfig::default() };
             let device = Arc::new(FakeDevice::new(config));
-            let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes.clone()))]);
+            let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes.clone())), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes.clone()))]);
             let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
@@ -5619,7 +5619,7 @@ mod tests {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let (a_wave, a_bytes) = waveform_input("f10_a", &vec![[8192, 0]; 40_000]);
         let (b_wave, b_bytes) = waveform_input("f10_b", &[[24576, -8192]; 10]);
-        let inputs = BTreeMap::from([(a_wave.hash.clone().unwrap(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone().unwrap(), Arc::<[u8]>::from(b_bytes))]);
+        let inputs = BTreeMap::from([(a_wave.hash.clone(), Arc::<[u8]>::from(a_bytes)), (b_wave.hash.clone(), Arc::<[u8]>::from(b_bytes))]);
         let (core, time, events) = crate::provider::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = crate::provider::test_support::clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -7105,7 +7105,7 @@ mod tests {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults: vec![FakeFault::TxApplyRefused(0, F2)], ..FakeConfig::default() }));
         let (wave, bytes) = waveform_input("a", &[[8192, 0]; 4]);
         let (one, one_bytes) = waveform_input("a1", &[[16384, 0]; 1]);
-        let inputs = BTreeMap::from([(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes)), (one.hash.clone().unwrap(), Arc::<[u8]>::from(one_bytes))]);
+        let inputs = BTreeMap::from([(wave.hash.clone(), Arc::<[u8]>::from(bytes)), (one.hash.clone(), Arc::<[u8]>::from(one_bytes))]);
         let (core, time, events) = super::super::test_support::rig_on_inputs(device.clone(), Vec::new(), 2_000, inputs);
         let _guard = clock_guard(&device.host());
         device_at(&core, &time, &device, 0);
@@ -7458,7 +7458,7 @@ mod tests {
         control: Control,
         tx: Tx,
         clock: Clock,
-        waves: Vec<ezsdr_kernel::manifest::ArtifactRef>,
+        waves: Vec<ezsdr_kernel::manifest::InputRef>,
         _guard: crate::host::Driver,
     }
 
@@ -7482,12 +7482,12 @@ mod tests {
     }
 
     /// [`switch_rig_with_margin`] on `channels` transmit channels (all at the stream's rate), from waveform inputs already made.
-    fn switch_rig_inputs(waves: Vec<(ezsdr_kernel::manifest::ArtifactRef, Vec<u8>)>, faults: Vec<FakeFault>, n: i64, margin_ns: i64, channels: usize) -> SwitchRig {
+    fn switch_rig_inputs(waves: Vec<(ezsdr_kernel::manifest::InputRef, Vec<u8>)>, faults: Vec<FakeFault>, n: i64, margin_ns: i64, channels: usize) -> SwitchRig {
         let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults, ..FakeConfig::default() }));
         let mut inputs = BTreeMap::new();
         let mut refs = Vec::new();
         for (wave, bytes) in waves {
-            inputs.insert(wave.hash.clone().unwrap(), Arc::<[u8]>::from(bytes));
+            inputs.insert(wave.hash.clone(), Arc::<[u8]>::from(bytes));
             refs.push(wave);
         }
         let (core, time, events) = crate::provider::test_support::rig_on_inputs_with_margin(device.clone(), Vec::new(), 2_000, inputs, margin_ns);
@@ -7544,7 +7544,7 @@ mod tests {
     const NEW: Iq = [24576, -8192];
 
     /// The frames of a two-channel cf32 waveform (channel 0's sample, then channel 1's, per frame) as a booking input.
-    fn two_channel_input(name: &str, frames: &[[[f32; 2]; 2]]) -> (ezsdr_kernel::manifest::ArtifactRef, Vec<u8>) {
+    fn two_channel_input(name: &str, frames: &[[[f32; 2]; 2]]) -> (ezsdr_kernel::manifest::InputRef, Vec<u8>) {
         waveform_input_cf32(name, &frames.iter().flatten().copied().collect::<Vec<_>>())
     }
 

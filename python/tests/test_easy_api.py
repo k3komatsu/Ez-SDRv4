@@ -137,6 +137,15 @@ class EasyApi(unittest.TestCase):
         profile["placements"]["links"].append(link)
         return name
 
+    def test_ea_16_a_waveform_document_is_an_input_that_a_session_accepts(self) -> None:
+        x = ramp()
+        reference, data = ezsdr.waveform(x)
+        self.assertEqual(set(reference), {"id", "kind", "uri", "hash", "size_bytes"})
+        spec = {"version": 1, "inputs": [reference]}
+        with self.connect(tx={0: [0]}, session_spec=spec, inputs=[(reference, data)]) as sdr:
+            pass
+        self.assertEqual(sdr.manifest["inputs"], [reference])
+
     # -- Vision §57 and §58 #13
 
     def test_v57_repeat_then_capture_in_software(self) -> None:

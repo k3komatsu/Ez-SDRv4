@@ -13,7 +13,7 @@ use super::{Declared, Expect, Run};
 use ezsdr_kernel::binding::{Binding, BindingProfile};
 use ezsdr_kernel::event::EventSource;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
+use ezsdr_kernel::manifest::{ArtifactRef, InputRef, Manifest};
 use ezsdr_kernel::module_api::{Link, LinkDescriptor, ModuleError};
 use ezsdr_kernel::run::{Lease, RunState};
 use ezsdr_kernel::session::SessionAction;
@@ -3003,7 +3003,7 @@ pub fn overflow_manifest(device: Arc<dyn Device>, rate_hz: u64, after_ms: u64, s
     if companion {
         let (bytes, waveform) = super::transmit_waveform(1_000);
         spec = tx_at_channel_zero_frequency(super::with_burst(super::with_tx(spec, COMPANION_RATE_HZ as f64), &waveform, true, "send_asap_and_flag", 0), &*device);
-        inputs.insert(waveform.hash.clone().unwrap(), bytes);
+        inputs.insert(waveform.hash.clone(), bytes);
     }
     let declared = Declared { end: Some(Expect::Refused), ..Default::default() };
     let mut assembly = super::assembly(&doc, device.clone(), inputs, |radio| radio.with_rx_stall(Wall::from_millis(after_ms), Wall::from_millis(stall_ms)));
@@ -3434,7 +3434,7 @@ pub fn measure_tx_throughput(device: Arc<dyn Device>, plan: &MeasurementPlan) ->
             super::with_burst(super::with_tx(super::receive_spec(0, *rate as f64, super::bench_hz(&*device), None), *rate as f64), &waveform, true, "send_asap_and_flag", 0),
             &*device,
         );
-        let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes.clone())]);
+        let inputs = BTreeMap::from([(waveform.hash.clone(), bytes.clone())]);
         let started = super::start_spec(&spec, &profile, device.clone(), inputs);
         if let Some(reason) = rejected_start_reason(&started) {
             let value = tx_bytes_per_second(*rate, wire_bytes)?;

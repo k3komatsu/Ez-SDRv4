@@ -379,7 +379,7 @@
           "type": "null"
         }
       ],
-      "description": "The hash of its bytes (RS-45); absent when its producer computed none (RS-44). An input\nalways has one: its bytes are found by it (RS-44a, KC-9)."
+      "description": "The hash of its bytes (RS-45); absent when its producer computed none (RS-44)."
     },
     "id": {
       "$ref": "#/$defs/Ident",

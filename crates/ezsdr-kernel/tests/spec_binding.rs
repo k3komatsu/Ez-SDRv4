@@ -222,7 +222,7 @@ fn sb_09_unknown_top_level_field_refused() {
 #[test]
 fn sb_09_inputs_is_a_top_level_field() {
     // SB-20a (Phase 5, KE-1): `inputs` joins the closed top-level set; its entries are
-    // `ArtifactRef`s, refused by the deserialiser when they are not, and absent is empty.
+    // `InputRef`s, refused by the deserialiser when they are not, and absent is empty.
     let bytes = [0u8; 8];
     let reference = ezsdr_kernel::manifest::ingest_input(Ident::parse("pong").unwrap(), ns("ezsdr.input"), format!("mem:{}", ezsdr_kernel::hash::ContentHash::of_bytes(&bytes)), &bytes);
     let listed = ExperimentSpec::from_json(&serde_json::json!({ "version": 1, "inputs": [reference] })).expect("a Spec may list its inputs");
@@ -231,6 +231,60 @@ fn sb_09_inputs_is_a_top_level_field() {
     assert!(matches!(&malformed, Err(SpecError::Structural { reason }) if reason.starts_with("SB-9:")), "{malformed:?}");
     let absent = ExperimentSpec::from_json(&serde_json::json!({ "version": 1 })).unwrap();
     assert!(absent.inputs.is_empty());
+}
+
+#[test]
+fn sb_20a_an_input_ref_refuses_a_produced_artifact_s_members_and_needs_a_hash() {
+    let hash = ezsdr_kernel::hash::ContentHash::of_bytes(&[0u8; 8]);
+    let valid = serde_json::json!({ "id": "pong", "kind": "ezsdr.input", "uri": format!("mem:{hash}"), "hash": hash, "size_bytes": 8 });
+    let extra = [("partial", serde_json::json!(false)), ("marks", serde_json::json!([])), ("continuity", serde_json::json!([]))];
+    let mut cases: Vec<(String, serde_json::Value)> = extra
+        .into_iter()
+        .map(|(member, value)| {
+            let mut input = valid.clone();
+            input[member] = value;
+            (format!("unknown field `{member}`"), input)
+        })
+        .collect();
+    let mut unhashed = valid.clone();
+    unhashed.as_object_mut().unwrap().remove("hash");
+    cases.push(("missing field `hash`".to_owned(), unhashed));
+    let mut null = valid.clone();
+    null["hash"] = serde_json::Value::Null;
+    cases.push(("invalid type: null".to_owned(), null));
+    let listed = |input: &serde_json::Value| serde_json::json!({ "version": 1, "inputs": [input] });
+    let scheduled = |input: &serde_json::Value| {
+        serde_json::json!({ "version": 1, "schedule": [{
+            "at": { "clock": "radio", "offset_ticks": 0 },
+            "action": { "kind": "tx_burst", "target": ezsdr_kernel::event::Target::Resource { resource: Ident::parse("radio").unwrap(), path: "tx".to_owned() }, "waveform": input,
+                "repeat": false, "late_policy": "send_asap_and_flag", "metadata": {} }
+        }] })
+    };
+    ExperimentSpec::from_json(&listed(&valid)).expect("the five members");
+    ExperimentSpec::from_json(&scheduled(&valid)).expect("the five members");
+    ezsdr_kernel::session::SessionSpec::from_json(&listed(&valid)).expect("the five members");
+    for (named, input) in &cases {
+        for refused in
+            [ExperimentSpec::from_json(&listed(input)).map(drop), ExperimentSpec::from_json(&scheduled(input)).map(drop), ezsdr_kernel::session::SessionSpec::from_json(&listed(input)).map(drop)]
+        {
+            assert!(matches!(&refused, Err(SpecError::Structural { reason }) if reason.contains(named)), "{named}: {refused:?}");
+        }
+    }
+}
+
+#[test]
+fn sb_20a_no_input_position_s_schema_holds_a_produced_artifact_s_record() {
+    for (name, schema) in [
+        ("experiment_spec", include_str!("../../../schemas/experiment_spec.v1.json")),
+        ("session_spec", include_str!("../../../schemas/session_spec.v1.json")),
+        ("action", include_str!("../../../schemas/action.v1.json")),
+        ("action_template", include_str!("../../../schemas/action_template.v1.json")),
+        ("dispatched", include_str!("../../../schemas/dispatched.v1.json")),
+    ] {
+        for record in ["ArtifactRef", "ArtifactMark", "ContinuityMap", "Gap"] {
+            assert!(!schema.contains(&format!("\"{record}\"")) && !schema.contains(&format!("/{record}\"")), "{name} still holds {record}");
+        }
+    }
 }
 
 #[test]
@@ -1258,16 +1312,7 @@ fn sb_16_spec_time_resolves_at_arm() {
     // A schedule entry holding a TxBurst template at offset 1000 in a 20 Msps stream.
     let template = ActionTemplate::TxBurst {
         target: support::target("radio/tx/0"),
-        waveform: ezsdr_kernel::manifest::ArtifactRef {
-            id: id("wave"),
-            kind: ns("test.waveform"),
-            uri: "memory://wave".to_owned(),
-            hash: Some(some_hash("wave")),
-            size_bytes: 16,
-            partial: false,
-            marks: Vec::new(),
-            continuity: Vec::new(),
-        },
+        waveform: ezsdr_kernel::manifest::InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 16 },
         repeat: false,
         late_policy: LatePolicy::SendAsapAndFlag,
         metadata: BTreeMap::new(),

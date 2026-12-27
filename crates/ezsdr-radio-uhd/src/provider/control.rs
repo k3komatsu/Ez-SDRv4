@@ -201,7 +201,7 @@ impl InputShare {
         #[cfg(not(test))]
         let _ = core;
         let key = match waveform {
-            ezsdr_kernel::event::WaveformRef::Input { artifact } => artifact.hash.clone().map(|hash| (hash, k)),
+            ezsdr_kernel::event::WaveformRef::Input { artifact } => Some((artifact.hash.clone(), k)),
             ezsdr_kernel::event::WaveformRef::Generated { .. } => None,
         };
         if let Some(copy) = key.as_ref().and_then(|key| self.copies.get(key)).and_then(std::sync::Weak::upgrade) {
@@ -1768,7 +1768,7 @@ mod tests {
     /// The Stop-region rig: a repeat at sample 2 500 booked at device time 0, then a `Stop` there that cancels it, so the Stop region
     /// is `[0, stop)`. Returns the Provider's control, the handed bursts, the transmit clock, the waveform's reference and the events.
     #[allow(clippy::type_complexity)]
-    fn stopped_repeat(late_policy: ezsdr_kernel::stream::LatePolicy) -> (Control, Clock, ezsdr_kernel::manifest::ArtifactRef, Arc<ezsdr_kernel::event::EventCollector>, Arc<Core>) {
+    fn stopped_repeat(late_policy: ezsdr_kernel::stream::LatePolicy) -> (Control, Clock, ezsdr_kernel::manifest::InputRef, Arc<ezsdr_kernel::event::EventCollector>, Arc<Core>) {
         let samples: Vec<(f32, f32)> = vec![(0.25, 0.0), (0.5, 0.0)];
         let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| [re.to_le_bytes(), im.to_le_bytes()].concat()).collect();
         let hash = ezsdr_kernel::hash::ContentHash::of_bytes(&bytes);

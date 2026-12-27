@@ -66,7 +66,7 @@ KeyDecl          { key: Key, indexed: optional u8, kind: bool|int|num|str|list|m
 ExperimentSpec   { version: 1,
                    requirements: { vocabularies: [{ id: Namespace, major: int }] },
                    resources: Map<Ident, ResourceReq>,
-                   inputs: [ArtifactRef],                           SB-20a; absent means empty
+                   inputs: [InputRef],                              SB-20a; absent means empty
                    graph: { components: Map<Ident, ComponentDescriptor>, links: [LinkReq] },
                    schedule: [{ at: SpecTime, action: ActionTemplate }],
                    outputs: [OutputReq],
@@ -198,7 +198,7 @@ SpecError        UnsupportedVersion { found, supported } | UnknownField { path }
   *Test:* `sb_19a_absent_is_count_and_the_body_states_it`, `sb_19a_an_unknown_mode_is_refused`, `sb_19a_a_session_spec_sets_the_mode`, `sb_19a_a_session_spec_sets_keep_and_it_keeps`.
 - **SB-20** `extensions` is a map from a `Namespace` to opaque content. The Kernel copies it into the Manifest and never interprets it.
   *Test:* `sb_20_extensions_reach_the_manifest_verbatim`.
-- **SB-20a** `inputs` lists artifacts the Run consumes that no schedule entry carries — the waveform a Reactor transmits, for example. Each is an `ArtifactRef`, which KC-9 verifies exactly as it verifies a scheduled waveform and whose bytes join the Run's input store, where a Module reads them by hash (MA-5a) and may name them in an Action (RS-44a). The Kernel reads nothing else about an input: which component uses it, and how, is that component's parameters' business (MA-36). Absent means empty. A Session declares inputs through its `session_spec` (RS-12a).
+- **SB-20a** `inputs` lists artifacts the Run consumes that no schedule entry carries — the waveform a Reactor transmits, for example. Each is an `InputRef` (spec 04 RS-44), which KC-9 verifies exactly as it verifies a scheduled waveform and whose bytes join the Run's input store, where a Module reads them by hash (MA-5a) and may name them in an Action (RS-44a). The Kernel reads nothing else about an input: which component uses it, and how, is that component's parameters' business (MA-36). Absent means empty. A Session declares inputs through its `session_spec` (RS-12a).
   *Test:* `ke_01_a_declared_input_is_stored_and_recorded`, `ke_01_a_declared_input_is_verified_as_a_scheduled_one_is`, `sb_09_inputs_is_a_top_level_field`, `sb_20a_a_session_declares_its_inputs`, `sb_20a_a_session_s_input_store_keeps_only_the_declared_bytes`.
 
 ### BindingProfile
@@ -531,3 +531,4 @@ Measured transfer costs and any placement search, which are never Kernel work (V
 | 2026-12-25 | SB-47 | each document type has its own supported versions; one shared set would have made a Manifest v2 let a Spec of `version: 2` through | audit 24 item 5, F35 (owner 2026-10-09) |
 | 2026-12-26 | SB-47, SB-48, B7 | an additive next version is read beside the older ones (OV-12b) | pre-freeze review A1, owner 2026-12-26 |
 | 2026-12-26 | SB-26, SB-31, SB-39, SB-T4 | a section under `ezsdr` or a registered Vocabulary's prefix must be a known one (a misspelt `sim.chanel` was kept as information and its check never ran); an `ezsdr.arm_order` entry refuses another member | pre-freeze review A3, owner 2026-12-26 |
+| 2026-12-27 | SB-20a, §4 | an input is an `InputRef`, so a Spec cannot write a produced artifact's members | pre-freeze review A5, owner 2026-12-27 |

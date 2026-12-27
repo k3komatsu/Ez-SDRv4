@@ -104,7 +104,7 @@
               "type": "null"
             }
           ],
-          "description": "The hash of its bytes (RS-45); absent when its producer computed none (RS-44). An input\nalways has one: its bytes are found by it (RS-44a, KC-9)."
+          "description": "The hash of its bytes (RS-45); absent when its producer computed none (RS-44)."
         },
         "id": {
           "$ref": "#/$defs/Ident",
@@ -1546,6 +1546,42 @@
     "Ident": {
       "description": "A name inside one document, matching `^[a-z][a-z0-9_]*$`.\n\nNames are compared as bytes; there is no case folding and no Unicode\nnormalisation, so the canonical form of OV-15 stays byte-comparable.\n\nRule: SB-1.",
       "type": "string"
+    },
+    "InputRef": {
+      "additionalProperties": false,
+      "description": "A Run input a caller supplies, by reference: what a Spec, a `session_spec`, a\n`TxBurst` and the Manifest's `inputs` name. A produced artifact's record is\n[`ArtifactRef`]'s; an input has none, so no document that names one carries it.\n\nRule: RS-44, RS-44a.",
+      "properties": {
+        "hash": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "The hash of its bytes (RS-45): its bytes are found by it (RS-44a, KC-9)."
+        },
+        "id": {
+          "$ref": "#/$defs/Ident",
+          "description": "The input's name inside its Run (SB-17)."
+        },
+        "kind": {
+          "$ref": "#/$defs/Namespace",
+          "description": "Its kind, a namespace."
+        },
+        "size_bytes": {
+          "description": "How big it is (RS-44).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uri": {
+          "description": "Where it lives (RS-44).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "uri",
+        "hash",
+        "size_bytes"
+      ],
+      "type": "object"
     },
     "IslandId": {
       "additionalProperties": false,
@@ -3396,7 +3432,7 @@
       "default": [],
       "description": "Artifacts the Run consumed, by reference; a client waveform is ingested here\nbefore the Action referencing it is admitted (RS-44a).",
       "items": {
-        "$ref": "#/$defs/ArtifactRef"
+        "$ref": "#/$defs/InputRef"
       },
       "type": "array"
     },

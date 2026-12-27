@@ -208,7 +208,7 @@ pub(crate) enum ControlOp {
 /// (RS-19).
 ///
 /// Rule: RS-13a, RS-14, RS-19, RS-50.
-pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earliest: TimePoint, waveform: Option<crate::manifest::ArtifactRef>) -> Result<Compiled, Vec<Violation>> {
+pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earliest: TimePoint, waveform: Option<crate::manifest::InputRef>) -> Result<Compiled, Vec<Violation>> {
     let reject = |check: &str, reason: String| -> Vec<Violation> { vec![Violation { check: Namespace::parse(check).expect("a valid literal"), key: None, requested: None, reason }] };
     let mut out = Compiled::default();
     match action {
@@ -329,7 +329,7 @@ pub struct SessionSpec {
     pub graph: crate::spec::SpecGraph,
     /// Artifacts the Session's components transmit, verified like a Spec's (SB-20a, KC-9).
     #[serde(default)]
-    pub inputs: Vec<crate::manifest::ArtifactRef>,
+    pub inputs: Vec<crate::manifest::InputRef>,
     /// Failure and coercion tables (SB-18, SB-19).
     #[serde(default)]
     pub policies: crate::spec::SpecPolicies,
@@ -665,17 +665,17 @@ mod tests {
         let bytes: Vec<u8> = (0..64u8).collect();
         let waveform = crate::manifest::ingest_input(id("wave"), ns("test.waveform"), "memory://wave", &bytes);
         assert_eq!(waveform.size_bytes, 64);
-        assert_eq!(waveform.hash, Some(ContentHash::of_bytes(&bytes)));
+        assert_eq!(waveform.hash, ContentHash::of_bytes(&bytes));
         let compiled = compile(&action, &reg, t(0), Some(waveform.clone())).expect("compiles with a resolved waveform");
         match &compiled.items[0] {
             crate::event::PendingAction::Action(Action::TxBurst { waveform: w, repeat, at, .. }) => {
-                assert_eq!(w.hash(), waveform.hash.as_ref());
+                assert_eq!(w.hash(), Some(&waveform.hash));
                 assert!(*repeat);
                 assert_eq!(*at, AbsoluteDeadline::new(t(10)));
             }
             other => panic!("expected a TxBurst, got {other:?}"),
         }
-        // An Action whose ArtifactRef resolves to nothing is rejected.
+        // An Action whose InputRef resolves to nothing is rejected.
         let violations = compile(&action, &reg, t(0), None).expect_err("no waveform");
         assert_eq!(violations[0].check, Namespace::parse("ezsdr.artifact").expect("a valid literal"));
     }

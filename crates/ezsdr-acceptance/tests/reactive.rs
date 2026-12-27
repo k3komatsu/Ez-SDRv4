@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ezsdr_acceptance::{experiments, responder, rig};
 use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
-use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
+use ezsdr_kernel::manifest::{InputRef, Manifest};
 use ezsdr_kernel::module_api::{ModuleError, StepOutcome, StopMode, StopOutcome};
 use ezsdr_kernel::run::{StopCause, Termination};
 use ezsdr_kernel::spec::Ident;
@@ -40,7 +40,7 @@ fn constant(len: usize, value: (f32, f32)) -> Vec<(f32, f32)> {
 }
 
 /// The PING: 1 000 samples of amplitude 0.5. The PONG: 500 samples of `0.5j`.
-fn waveforms() -> ((Vec<u8>, ArtifactRef), (Vec<u8>, ArtifactRef)) {
+fn waveforms() -> ((Vec<u8>, InputRef), (Vec<u8>, InputRef)) {
     let ping = experiments::waveform_of(&constant(1_000, (0.5, 0.0)));
     let (pong_bytes, mut pong) = experiments::waveform_of(&constant(500, (0.0, 0.5)));
     pong.id = Ident::parse("pong").unwrap();
@@ -113,7 +113,7 @@ fn ping_pong(temp: &rig::TempDir, ping: Ping<'_>) -> (Manifest, Vec<(f32, f32)>)
     }
     let environment = couplings(ping.pinger, ping.responder, ping.noise_dbfs, ping.seed);
     let profile = rig::ping_pong_profile("x3xx", ping.pinger, ping.responder, ping.jitter, &temp.0, environment);
-    let inputs = BTreeMap::from([(ping_ref.hash.clone().unwrap(), ping_bytes), (pong_ref.hash.clone().unwrap(), pong_bytes)]);
+    let inputs = BTreeMap::from([(ping_ref.hash.clone(), ping_bytes), (pong_ref.hash.clone(), pong_bytes)]);
     let mut assembly = rig::assemble(&profile, inputs);
     if let Some(implementation) = ping.implementation {
         assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(NativeExecutor::new(vec![implementation]).unwrap()));

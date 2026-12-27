@@ -275,117 +275,6 @@
       "minimum": 0,
       "type": "integer"
     },
-    "ArtifactMark": {
-      "additionalProperties": false,
-      "description": "One `mark_artifact` reaction recorded against an artifact (RS-30).",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/EventKind",
-          "description": "Which kind triggered it (RS-30)."
-        },
-        "time": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "When (RS-30)."
-        }
-      },
-      "required": [
-        "kind",
-        "time"
-      ],
-      "type": "object"
-    },
-    "ArtifactRef": {
-      "additionalProperties": false,
-      "description": "Large data is always by reference: a locator, a content hash and a size, never\nthe bytes (RS-44, Vision §50, §51).",
-      "properties": {
-        "continuity": {
-          "default": [],
-          "description": "The continuity metadata of SC-30, in SampleClock order. There is more than\none whenever the capture spans a rate change (TM-13c), a same-rate replacement\nof a component's output clock (TM-13f) or a channel-count change (SC-30a):\neach ends one map and starts the next (RS-40).",
-          "items": {
-            "$ref": "#/$defs/ContinuityMap"
-          },
-          "type": "array"
-        },
-        "hash": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ContentHash"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The hash of its bytes (RS-45); absent when its producer computed none (RS-44). An input\nalways has one: its bytes are found by it (RS-44a, KC-9)."
-        },
-        "id": {
-          "$ref": "#/$defs/Ident",
-          "description": "The artifact's name inside its Run (SB-17)."
-        },
-        "kind": {
-          "$ref": "#/$defs/Namespace",
-          "description": "Its kind; a Sink Module's namespace (MA-25)."
-        },
-        "marks": {
-          "default": [],
-          "description": "What `mark_artifact` recorded against it (RS-30).",
-          "items": {
-            "$ref": "#/$defs/ArtifactMark"
-          },
-          "type": "array"
-        },
-        "partial": {
-          "description": "True when it was still open at cleanup, or the Run aborted (RS-26, RS-44).",
-          "type": "boolean"
-        },
-        "size_bytes": {
-          "description": "How big it is (RS-44).",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "uri": {
-          "description": "Where it lives (RS-44).",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "kind",
-        "uri",
-        "size_bytes",
-        "partial"
-      ],
-      "type": "object"
-    },
-    "ChannelGap": {
-      "additionalProperties": false,
-      "description": "A channel that lost validity while the stream continued (SC-31d).",
-      "properties": {
-        "channel": {
-          "description": "Which channel (SC-31d).",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "len": {
-          "description": "Its extent in samples (SC-31d).",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "start": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "Where the break begins (SC-31d)."
-        }
-      },
-      "required": [
-        "channel",
-        "start",
-        "len"
-      ],
-      "type": "object"
-    },
     "ClockDomainId": {
       "additionalProperties": false,
       "description": "Identifies a `ClockDomain`.\n\nRule: TM-11 (`01-time-model.md`), X7.",
@@ -410,65 +299,6 @@
     "ContentHash": {
       "description": "`sha256:<64 lowercase hex>`, matching `^sha256:[0-9a-f]{64}$`. The algorithm is\nnamed in the value so a later algorithm is an additive change (OV-14, SB-1).",
       "type": "string"
-    },
-    "ContinuityMap": {
-      "additionalProperties": false,
-      "description": "What a stream carried, per SampleClock. There is one map per SampleClock: a\nblock in another domain ends the map, and the Sink starts a new builder (SC-30).",
-      "properties": {
-        "channel_gaps": {
-          "description": "Per-channel breaks, in order (SC-31d).",
-          "items": {
-            "$ref": "#/$defs/ChannelGap"
-          },
-          "type": "array"
-        },
-        "channels": {
-          "description": "The channel count, constant for the map (SC-30a).",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        },
-        "domain": {
-          "$ref": "#/$defs/ClockDomainId",
-          "description": "The SampleClock this map describes (SC-30)."
-        },
-        "end": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "Just past the last sample the map accounts for (SC-30)."
-        },
-        "first": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "First sample the map accounts for: a first block's leading gap included (SC-30)."
-        },
-        "gaps": {
-          "description": "Stream gaps, in order (SC-31).",
-          "items": {
-            "$ref": "#/$defs/Gap"
-          },
-          "type": "array"
-        },
-        "valid": {
-          "description": "Per channel, the runs of valid samples (SC-14, SC-30).",
-          "items": {
-            "items": {
-              "$ref": "#/$defs/Segment"
-            },
-            "type": "array"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "domain",
-        "channels",
-        "valid",
-        "gaps",
-        "channel_gaps",
-        "first",
-        "end"
-      ],
-      "type": "object"
     },
     "Event": {
       "additionalProperties": false,
@@ -626,175 +456,45 @@
       "format": "double",
       "type": "number"
     },
-    "Gap": {
-      "additionalProperties": false,
-      "description": "An interval of missing samples in the stream (SC-30, Vision §28).",
-      "properties": {
-        "cause": {
-          "$ref": "#/$defs/GapCause",
-          "description": "What the stream lost or left out (SC-31)."
-        },
-        "len": {
-          "description": "Its extent in samples.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "link_dropped": {
-          "description": "How many blocks the link discarded inside the same interval. A block count,\nnot a sample count: the samples the link lost are `len − lost`, and are\nunrecoverable when `lost` is absent. That is a real limit of what a dropped\nheader can tell us, not an omission (SC-20b, SC-31).",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "lost": {
-          "description": "What the stream reported losing (or, for `Omitted`, leaving out), when known (SC-13).",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "start": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "Where the missing interval begins."
-        }
-      },
-      "required": [
-        "start",
-        "len",
-        "cause",
-        "link_dropped"
-      ],
-      "type": "object"
-    },
-    "GapCause": {
-      "description": "What the **stream** lost or, for `Omitted`, left out on purpose. A closed, derived set (SC-31, decision S16).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "`GAP_BEFORE` alone (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "stream",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`RESTARTED`: a stream restart, as a UHD overflow produces (SC-31, OV-23a).",
-          "properties": {
-            "kind": {
-              "const": "overflow_restart",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`SEQ_DISCONTINUITY`: transport sequence loss (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "sequence_error",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`ALIGNMENT`: samples the device discarded to keep its channels aligned (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "alignment",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A jump with no gap flag on a lossy path (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "link_drop",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`GAP_BEFORE` with `lost` less than the jump on a lossy path and no carry to\nexplain the difference (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "mixed",
-              "type": "string"
-            },
-            "stream_lost": {
-              "description": "What the stream itself reported losing.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "stream_lost"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`GAP_BEFORE` with `OMITTED`, `lost` equal to the jump and no dropped block:\nsamples a producer deliberately did not emit (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "omitted",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "`GAP_BEFORE` with `lost` absent (SC-31).",
-          "properties": {
-            "kind": {
-              "const": "unknown",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "Ident": {
       "description": "A name inside one document, matching `^[a-z][a-z0-9_]*$`.\n\nNames are compared as bytes; there is no case folding and no Unicode\nnormalisation, so the canonical form of OV-15 stays byte-comparable.\n\nRule: SB-1.",
       "type": "string"
+    },
+    "InputRef": {
+      "additionalProperties": false,
+      "description": "A Run input a caller supplies, by reference: what a Spec, a `session_spec`, a\n`TxBurst` and the Manifest's `inputs` name. A produced artifact's record is\n[`ArtifactRef`]'s; an input has none, so no document that names one carries it.\n\nRule: RS-44, RS-44a.",
+      "properties": {
+        "hash": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "The hash of its bytes (RS-45): its bytes are found by it (RS-44a, KC-9)."
+        },
+        "id": {
+          "$ref": "#/$defs/Ident",
+          "description": "The input's name inside its Run (SB-17)."
+        },
+        "kind": {
+          "$ref": "#/$defs/Namespace",
+          "description": "Its kind, a namespace."
+        },
+        "size_bytes": {
+          "description": "How big it is (RS-44).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uri": {
+          "description": "Where it lives (RS-44).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "uri",
+        "hash",
+        "size_bytes"
+      ],
+      "type": "object"
     },
     "IslandId": {
       "additionalProperties": false,
@@ -891,27 +591,6 @@
         }
       ],
       "description": "The one scalar type: a `Value`'s scalar, a constraint's and a capability's value,\nand a `DataContract` attribute (SB-4, SB-5, SC-2).\n\nCarries no tag (OV-13's carve-out): a scalar is the value an author wrote, not a\ntwo-field object wrapping it.\n\nRule: SB-4, SB-6, SC-2."
-    },
-    "Segment": {
-      "additionalProperties": false,
-      "description": "A contiguous run of valid samples on one channel (SC-30).",
-      "properties": {
-        "len": {
-          "description": "Its extent in samples.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "start": {
-          "$ref": "#/$defs/TimePoint",
-          "description": "First sample of the run."
-        }
-      },
-      "required": [
-        "start",
-        "len"
-      ],
-      "type": "object"
     },
     "Severity": {
       "description": "How bad an event is; RS-29 derives a default reaction from it (Vision §29).",
@@ -1168,10 +847,10 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A Run input: the bytes are in the Run's input store under the artifact's hash (RS-44a).",
+          "description": "A Run input: the bytes are in the Run's input store under its hash (RS-44a).",
           "properties": {
             "artifact": {
-              "$ref": "#/$defs/ArtifactRef",
+              "$ref": "#/$defs/InputRef",
               "description": "The input."
             },
             "kind": {

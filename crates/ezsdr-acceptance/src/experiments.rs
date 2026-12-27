@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use ezsdr_kernel::hash::ContentHash;
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::spec::{Ident, Namespace};
 use serde_json::{Value, json};
 
@@ -72,7 +72,7 @@ pub fn receive(channels: i64, rate_hz: f64, frequency_hz: f64, capture: Option<i
 }
 
 /// A receive experiment with a scheduled transmit burst.
-pub fn transmit(rate_hz: f64, waveform: &ArtifactRef, repeat: bool, late_policy: &str, offset_ticks: i64, capture: Option<i64>) -> Value {
+pub fn transmit(rate_hz: f64, waveform: &InputRef, repeat: bool, late_policy: &str, offset_ticks: i64, capture: Option<i64>) -> Value {
     let mut spec = receive(1, rate_hz, 1.0e9, capture);
     spec["resources"]["radio"]["requires"].as_object_mut().unwrap().extend(direction_requires("tx", 1, rate_hz, 1.0e9));
     spec["schedule"] = json!([{
@@ -105,24 +105,21 @@ pub fn with_timed_capture(spec: Value, samples: i64, offset_ticks: i64) -> Value
 }
 
 /// Builds zero-valued complex samples and their content-addressed input reference.
-pub fn waveform(samples: usize) -> (Vec<u8>, ArtifactRef) {
+pub fn waveform(samples: usize) -> (Vec<u8>, InputRef) {
     waveform_of(&vec![(0.0, 0.0); samples])
 }
 
 /// Builds one channel of little-endian `cf32` samples and their content-addressed input
 /// reference (RM-13).
-pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
+pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, InputRef) {
     let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| re.to_le_bytes().into_iter().chain(im.to_le_bytes())).collect();
     let hash = ContentHash::of_bytes(&bytes);
-    let artifact = ArtifactRef {
+    let artifact = InputRef {
         id: Ident::parse("waveform").expect("valid artifact id"),
         kind: Namespace::parse("ezsdr.input").expect("valid artifact kind"),
         uri: format!("mem:{hash}"),
-        hash: Some(hash),
+        hash,
         size_bytes: bytes.len() as u64,
-        partial: false,
-        marks: Vec::new(),
-        continuity: Vec::new(),
     };
     (bytes, artifact)
 }
@@ -130,7 +127,7 @@ pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
 /// A transmitter resource `tx` sending `waveform` once at `offset_ticks` on its own clock,
 /// and a receiver resource `rx` recorded by the output `rec`; nothing says how the two are
 /// coupled, which is the environment's (Vision §8, §58 #8).
-pub fn link(tx: &str, rx: &str, rate_hz: f64, waveform: &ArtifactRef, offset_ticks: i64, capture: i64) -> Value {
+pub fn link(tx: &str, rx: &str, rate_hz: f64, waveform: &InputRef, offset_ticks: i64, capture: i64) -> Value {
     let mut resources = serde_json::Map::new();
     resources.insert(
         tx.to_owned(),
@@ -184,8 +181,8 @@ pub fn ping_pong(
     pinger: &str,
     responder_radio: &str,
     rate_hz: f64,
-    ping: &ArtifactRef,
-    pong: &ArtifactRef,
+    ping: &InputRef,
+    pong: &InputRef,
     offset_ticks: i64,
     turnaround_ns: i64,
     late_policy: &str,

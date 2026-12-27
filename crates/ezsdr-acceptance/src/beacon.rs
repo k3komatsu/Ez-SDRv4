@@ -14,7 +14,7 @@ use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params
 use ezsdr_kernel::event::{Action, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{ModuleError, StepOutcome};
 use ezsdr_kernel::spec::{Ident, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::LatePolicy;
@@ -54,7 +54,7 @@ struct Beacon {
     me: Option<Ident>,
     clocks: Option<Arc<ClockRegistry>>,
     target: Option<Target>,
-    waveform: Option<ArtifactRef>,
+    waveform: Option<InputRef>,
     count: u64,
     lead_ns: i64,
     stagger_ns: i64,
@@ -86,15 +86,12 @@ impl Component for Beacon {
         self.target = Some(Target::Resource { resource, path: path.to_owned() });
         let hash: ContentHash = serde_json::from_value(serde_json::Value::String(hash.clone())).map_err(|_| wrong(params::WAVEFORM))?;
         let bytes = ctx.inputs.get(&hash).ok_or_else(|| ModuleError::rejected(format!("beacon: the waveform {hash} is not an input of this Run")))?;
-        self.waveform = Some(ArtifactRef {
+        self.waveform = Some(InputRef {
             id: Ident::parse("beacon").expect("a valid artifact id"),
             kind: Namespace::parse("ezsdr.input").expect("a valid artifact kind"),
             uri: format!("mem:{hash}"),
-            hash: Some(hash),
+            hash,
             size_bytes: bytes.len() as u64,
-            partial: false,
-            marks: Vec::new(),
-            continuity: Vec::new(),
         });
         self.me = Some(ctx.descriptor.id.clone());
         self.count = *count as u64;

@@ -404,6 +404,11 @@ class RunReal(Real):
             self.assertEqual(Path(result.path).parent.parent, Path(self.runs))
         self.assertEqual(self.process(result).returncode, 0)
 
+    def test_ea_16_a_waveform_document_is_a_run_input(self) -> None:
+        reference, data = ezsdr.waveform(np.zeros(100, np.complex64))
+        with ezsdr.run(dict(SPEC, inputs=[reference]), inputs=[(reference, data)], duration=0.01, runs_dir=self.runs) as result:
+            self.assertEqual(result.manifest["inputs"], [reference])
+
     def test_the_same_spec_as_a_child_has_one_hash_and_the_same_samples(self) -> None:
         # P9
         with ezsdr.run(SPEC, duration=0.01, runs_dir=self.runs) as top:

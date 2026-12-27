@@ -426,7 +426,7 @@ use crate::binding::{AdmissionCheckRegistry, BindingProfile};
 use crate::contract::ContractRegistry;
 use crate::hash::ContentHash;
 use crate::id::RunId;
-use crate::manifest::{ArtifactRef, Manifest, RunKind};
+use crate::manifest::{InputRef, Manifest, RunKind};
 use crate::module_api::{Authority, Executor, Link, ModuleRef, ModuleRegistry, Provider, Sink};
 use crate::plan::PrepareReport;
 use crate::policy::EventKindRegistry;
@@ -565,7 +565,7 @@ pub struct RunHandle {
     shared: Arc<Shared>,
     lease: Lease,
     log: SessionLog,
-    inputs: Vec<ArtifactRef>,
+    inputs: Vec<InputRef>,
     agenda: Vec<(i64, usize, crate::event::Action)>,
     t0: Option<TimePoint>,
     admission: crate::binding::AdmissionResult,

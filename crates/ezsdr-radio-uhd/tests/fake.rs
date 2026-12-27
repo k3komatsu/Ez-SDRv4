@@ -19,7 +19,7 @@ use ezsdr_kernel::coordinator::RunHandleError;
 use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ResourceId, RunId};
-use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
+use ezsdr_kernel::manifest::{InputRef, Manifest};
 use ezsdr_kernel::module_api::{ActionReceiver, ActionSubmitter, AttachedPort, Authority, Endpoint, ExecutionClass, Link, ModuleErrorKind, ModuleRegistry, PrepareContext, Provider, Role};
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::{EventKindRegistry, Policy};
@@ -2032,7 +2032,7 @@ impl Direct {
 
     /// A `TxBurst` at `node`, its waveform an input of the Run (UR-21); `at` is in the
     /// transmit stream's SampleClock, which the burst must name (UR-21).
-    fn burst_at(&self, node: &str, waveform: &ezsdr_kernel::manifest::ArtifactRef, repeat: bool, at: TimePoint) {
+    fn burst_at(&self, node: &str, waveform: &ezsdr_kernel::manifest::InputRef, repeat: bool, at: TimePoint) {
         self.push(Action::TxBurst {
             target: resource(node),
             waveform: waveform.clone().into(),
@@ -2371,7 +2371,7 @@ fn wedged(dir: &TempDir) -> (Manifest, Arc<FakeDevice>, Wall) {
     let device = fake_real(FakeConfig { faults: vec![FakeFault::TxBlocks], ..FakeConfig::default() });
     let (bytes, waveform) = waveform_of(&tone(1_000));
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, true, "send_asap_and_flag", 1_000);
-    let mut run = spec_run(&spec, &profile(dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])).join_is_subject();
+    let mut run = spec_run(&spec, &profile(dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)])).join_is_subject();
     running(&run);
     past_t0(&mut run, ms(300));
     let begun = Instant::now();
@@ -2659,12 +2659,12 @@ fn occurrences(hay: &[(i16, i16)], needle: &[(i16, i16)]) -> Vec<usize> {
 
 /// Two distinct 64-sample vectors of sc16 codes, their waveform artifacts (the codes' grid values) and the inputs that hold them: what a per-channel transmit loopback gives a receive stream to hear (UR-33).
 #[allow(clippy::type_complexity)]
-fn two_code_vectors() -> (Vec<(i16, i16)>, Vec<(i16, i16)>, ezsdr_kernel::manifest::ArtifactRef, ezsdr_kernel::manifest::ArtifactRef, BTreeMap<ContentHash, Vec<u8>>) {
+fn two_code_vectors() -> (Vec<(i16, i16)>, Vec<(i16, i16)>, ezsdr_kernel::manifest::InputRef, ezsdr_kernel::manifest::InputRef, BTreeMap<ContentHash, Vec<u8>>) {
     let w0: Vec<(i16, i16)> = (0..64).map(|i| (1_000 + i, -(2_000 + i))).collect();
     let w1: Vec<(i16, i16)> = (0..64).map(|i| (5_000 + 3 * i, 7_000 - 5 * i)).collect();
     let wave = |codes: &[(i16, i16)]| waveform_of(&codes.iter().map(|&(re, im)| (sc16::g(re), sc16::g(im))).collect::<Vec<_>>());
     let ((bytes0, wave0), (bytes1, wave1)) = (wave(&w0), wave(&w1));
-    let inputs = BTreeMap::from([(wave0.hash.clone().unwrap(), bytes0), (wave1.hash.clone().unwrap(), bytes1)]);
+    let inputs = BTreeMap::from([(wave0.hash.clone(), bytes0), (wave1.hash.clone(), bytes1)]);
     (w0, w1, wave0, wave1, inputs)
 }
 
@@ -2981,7 +2981,7 @@ fn send(run: &mut Run, verb_name: &str, lead: Option<i64>, samples: &[(f32, f32)
 
 /// A second Spec input under its own name, for a Spec whose schedule names two waveforms
 /// (KC-9).
-fn second_waveform(samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
+fn second_waveform(samples: &[(f32, f32)]) -> (Vec<u8>, InputRef) {
     let (bytes, _) = waveform_of(samples);
     let reference = ezsdr_kernel::manifest::ingest_input(Ident::parse("waveform2").unwrap(), Namespace::parse("ezsdr.input").unwrap(), format!("mem:{}", ContentHash::of_bytes(&bytes)), &bytes);
     (bytes, reference)
@@ -3058,7 +3058,7 @@ fn ur_21_a_refused_configure_keeps_its_burst_s_span_until_its_booked_end_on_the_
     const CORRECTED: f64 = 3.0e9;
     let (bytes, waveform) = waveform_of(&tone(10_000));
     let (bytes_next, waveform_next) = waveform_of(&tone(2_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes), (waveform_next.hash.clone().unwrap(), bytes_next)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes), (waveform_next.hash.clone(), bytes_next)]);
     let mut direct = Direct::build_with(
         FakeConfig { faults: vec![FakeFault::TxApplyRefused(0, REFUSED)], ..FakeConfig::default() },
         &[("radio.tx.c0.stream", Scalar::from(0))],
@@ -3119,7 +3119,7 @@ fn ur_21_txburst_refusals() {
     let dir = TempDir::new();
     let device = fake(FakeConfig::default());
     let (bytes, waveform) = waveform_of(&tone(10));
-    let hash = waveform.hash.clone().unwrap();
+    let hash = waveform.hash.clone();
     let target = serde_json::to_value(resource("radio/tx/s0")).unwrap();
     let mut spec = with_tx(receive_spec(1, 1e6, 1e9, None), 1e6);
     spec["schedule"] = json!([
@@ -3260,7 +3260,7 @@ fn ur_22_repeat_is_continuous_across_the_wrap() {
             "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(),
                         "key": "sink.capture_samples", "value": 4_000 }
         }));
-        spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]))
+        spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)]))
     });
     let samples = read_capture(&capture_of(&manifest, "rec"), 1).remove(0);
     for (i, (re, im)) in samples.iter().enumerate() {
@@ -3282,7 +3282,7 @@ fn ur_22_a_single_burst_ends_with_end_of_burst() {
     let device = fake(FakeConfig::default());
     let (bytes, waveform) = waveform_of(&tone(3_000));
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, false, "drop_and_flag", 20_000);
-    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])), ms(60));
+    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)])), ms(60));
     require_stream_timing(&manifest, "single burst", true);
     let sends = tx_experiment_sends(&device, "tx_send");
     assert!(sends.last().is_some_and(|s| s.ends_with("eob=true")), "{sends:?}");
@@ -3313,7 +3313,7 @@ fn ur_23_a_repeat_holds_its_span_until_a_stop() {
     let device = fake(FakeConfig::default());
     let (one, a) = waveform_of(&tone(1_000));
     let (two, b) = second_waveform(&tone(500));
-    let (ha, hb) = (a.hash.clone().unwrap(), b.hash.clone().unwrap());
+    let (ha, hb) = (a.hash.clone(), b.hash.clone());
     let target = serde_json::to_value(resource("radio/tx/s0")).unwrap();
     let mut spec = with_tx(receive_spec(1, 1e6, 1e9, None), 1e6);
     spec["schedule"] = json!([
@@ -5486,7 +5486,7 @@ fn ur_23_a_burst_alone_is_ended_before_it_runs_dry() {
     let device = fake(FakeConfig::default());
     let (bytes, waveform) = waveform_of(&tone(5_000));
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, false, "drop_and_flag", 20_000);
-    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])), ms(80));
+    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)])), ms(80));
     let codes: Vec<_> = section(&manifest, "async").as_array().unwrap().iter().map(|r| r["code"].as_str().unwrap().to_owned()).collect();
     assert!(
         section(&manifest, "async").as_array().unwrap().iter().any(|row| row["code"] == "BurstAck" && row["tx_flush"] != true) && !codes.contains(&"Underflow".to_owned()),
@@ -5504,7 +5504,7 @@ fn ur_23_a_short_window_first_send_plays_clean_at_1_mhz() {
     let samples = tone(10_000);
     let (bytes, waveform) = waveform_of(&samples);
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, false, "drop_and_flag", 20_000);
-    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])), ms(80));
+    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)])), ms(80));
     let rows = section(&manifest, "async").as_array().unwrap().clone();
     let codes: Vec<_> = rows.iter().map(|r| r["code"].as_str().unwrap().to_owned()).collect();
     assert!(!codes.iter().any(|code| code == "Underflow" || code == "TimeError"), "{codes:?}; sends: {:?}", calls(&device, "tx_send"));
@@ -5523,7 +5523,7 @@ fn ur_23_a_burst_at_the_first_safe_sample_after_a_held_tail_close_is_played() {
     let a_samples = tone(30_000);
     let (one, a) = waveform_of(&a_samples);
     let (two, b) = second_waveform(&vec![(-0.25f32, 0.125); 1_000]);
-    let (ha, hb) = (a.hash.clone().unwrap(), b.hash.clone().unwrap());
+    let (ha, hb) = (a.hash.clone(), b.hash.clone());
     let target = serde_json::to_value(resource("radio/tx/s0")).unwrap();
     let mut spec = with_tx(receive_spec(1, 1e6, 1e9, None), 1e6);
     spec["schedule"] = json!([
@@ -5562,7 +5562,7 @@ fn ur_23_a_burst_at_e_while_the_held_sample_waits_continues_the_device_burst() {
     let a_samples = tone(30_000);
     let (one, a) = waveform_of(&a_samples);
     let (two, b) = second_waveform(&vec![(-0.25f32, 0.125); 1_000]);
-    let (ha, hb) = (a.hash.clone().unwrap(), b.hash.clone().unwrap());
+    let (ha, hb) = (a.hash.clone(), b.hash.clone());
     let target = serde_json::to_value(resource("radio/tx/s0")).unwrap();
     let mut spec = with_tx(receive_spec(1, 1e6, 1e9, None), 1e6);
     spec["schedule"] = json!([
@@ -5627,7 +5627,7 @@ fn ur_23_two_bursts_back_to_back_loop_back_whole() {
         { "at": { "clock": "radio", "offset_ticks": 10_000 }, "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(),
                     "key": "sink.capture_samples", "value": 1_500 } }
     ]);
-    let inputs = BTreeMap::from([(a.hash.clone().unwrap(), one), (b.hash.clone().unwrap(), two)]);
+    let inputs = BTreeMap::from([(a.hash.clone(), one), (b.hash.clone(), two)]);
     let manifest = captured(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), inputs));
     let samples = read_capture(&capture_of(&manifest, "rec"), 1).remove(0);
     let whole: Vec<_> = first.iter().chain(&second).copied().collect();
@@ -5648,7 +5648,7 @@ fn ur_23_a_one_sample_burst_booked_ahead_starts_at_its_time() {
     let device = fake(FakeConfig::default());
     let (bytes, waveform) = waveform_of(&[(sc16::g(16_384), sc16::g(-8_192))]);
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, false, "drop_and_flag", 100_000);
-    let mut run = spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]));
+    let mut run = spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)]));
     let t0 = run.start_instant().expect("a Spec Run starts");
     let a_root = t0.ticks_in(t0.domain()).unwrap() + ms(100);
     let _ = run.advance_to(TimePoint::new(t0.domain(), t0.ticks_in(t0.domain()).unwrap() + ms(120)));
@@ -8153,7 +8153,7 @@ fn ur_26_a_device_stop_stops_every_layout_stream() {
             "waveform": waveform, "repeat": false, "late_policy": "drop_and_flag", "metadata": {} } },
         { "at": { "clock": "radio", "offset_ticks": 50_000 }, "action": { "kind": "stop", "target": serde_json::to_value(resource("radio")).unwrap() } }
     ]);
-    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])), ms(150));
+    let manifest = finish_spec(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)])), ms(150));
     let log = device.calls();
     assert!(tx_experiment_sends(&device, "tx_send ").is_empty(), "the cancelled burst never reached the device: {log:?}");
     assert!(log.iter().any(|call| call == "rx_stop 0 now"), "the receive stream ends: {log:?}");
@@ -8177,7 +8177,7 @@ fn ur_26_d14_a_layout_instance_names_its_streams() {
     // (`<id>/rx/s<k>`) are the targets; a stream node's `Stop` stops that stream alone (note 47
     // stage 2: no Run-time update names a stream).
     let (bytes, waveform) = waveform_of(&tone(2_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let mut direct =
         Direct::build_with(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0))], vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector(), inputs);
     direct.settle(Wall::from_millis(30));
@@ -8272,7 +8272,7 @@ fn ur_26_d14_a_channel_less_stream_keeps_the_mock_s_treatment() {
     // does nothing, a burst is refused for its missing channel — the same as MockRadio's
     // (MR-16's reason is its own; the kind is the target's).
     let (bytes, waveform) = waveform_of(&tone(2_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let mut direct =
         Direct::build_with(FakeConfig::default(), &[("radio.tx.c0.stream", Scalar::from(0))], vec![attached_on("rx0", ezsdr_kernel::stream::BackPressure::DropOldest)], layout_selector(), inputs);
     direct.settle(Wall::from_millis(30));
@@ -8950,7 +8950,7 @@ fn the_overflow_gap_adds_a_condition_with_the_other_direction_running() {
 }
 
 /// A burst at `lead` root ticks past now, on `record`'s clock (UR-21).
-fn burst_in(direct: &Direct, node: &str, record: &ezsdr_kernel::time::SampleClockRecord, waveform: &ezsdr_kernel::manifest::ArtifactRef, repeat: bool, lead: i64) {
+fn burst_in(direct: &Direct, node: &str, record: &ezsdr_kernel::time::SampleClockRecord, waveform: &ezsdr_kernel::manifest::InputRef, repeat: bool, lead: i64) {
     let origin = record.origin.ticks_in(record.root).unwrap();
     let k = (direct.now() + lead - origin) / record.root_ticks_per_tick.num() as i64;
     direct.burst_at(node, waveform, repeat, TimePoint::new(record.domain, k));
@@ -8966,7 +8966,7 @@ fn ur_30_bursts_are_bounded_per_transmit_stream_and_counted_exactly() {
     // third of stream 0 and its acknowledgement are counted under `s0` and `BurstAck:s0`, and `stats.tx_bursts` counts all four.
     let run = |rows: Option<u64>| {
         let (bytes, waveform) = waveform_of(&tone(1_000));
-        let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+        let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
         let mut selector = layout_selector();
         if let Some(rows) = rows {
             selector["record_rows_per_kind"] = json!(rows);
@@ -9008,7 +9008,7 @@ fn ur_21_a_burst_targets_its_own_transmit_stream() {
     // UR-21, RM-29 (S11): a burst is booked on its target stream's clock and sent by that
     // stream's owner alone; a stream with no channel is refused.
     let (bytes, waveform) = waveform_of(&tone(1_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let mut constraints = tx_two();
     constraints.extend([("radio.rx.c0.stream", Scalar::from(0))]);
     let (r0, _l0) = attached_reading("rx0");
@@ -9042,7 +9042,7 @@ fn ur_21_a_burst_targets_its_own_transmit_stream() {
 
     // (b) a stream with no channel has no burst.
     let (bytes, waveform) = waveform_of(&tone(1_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let mut constraints = tx_two();
     constraints[0] = ("radio.tx.c0.stream", Scalar::from(-1));
     constraints.extend([("radio.rx.c0.stream", Scalar::from(0))]);
@@ -9080,7 +9080,7 @@ fn ur_21_a_burst_records_its_waveform_length_and_hash() {
     // UR-21, SC-29a, RS-44c: two channels on one stream, so `size_bytes / 8` or samples x channels would read 200, not the 100 samples per channel. Row 0 is an input burst (its hash in every mode),
     // row 1 a generated one the Kernel hashed, row 2 one it did not (`count`).
     let (input_bytes, input) = waveform_of(&tone(200));
-    let mut direct = two_channel_tx(BTreeMap::from([(input.hash.clone().unwrap(), input_bytes)]));
+    let mut direct = two_channel_tx(BTreeMap::from([(input.hash.clone(), input_bytes)]));
     let s0 = clock_of(&direct, "usrp/tx/s0");
     let bytes: Vec<u8> = (0..1_600_u32).map(|i| (i % 7) as u8).collect();
     let hashed = ezsdr_kernel::module_api::GeneratedWaveform::new(bytes.clone());
@@ -9093,7 +9093,7 @@ fn ur_21_a_burst_records_its_waveform_length_and_hash() {
     let records: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section_of(&direct.finish(), "bursts")).unwrap();
     assert_eq!(records.len(), 3, "{records:?}");
     assert_eq!(records.iter().map(|r| r.waveform_len).collect::<Vec<_>>(), [Some(100); 3], "samples per channel");
-    assert_eq!(records[0].waveform_hash, input.hash.clone(), "an input's hash, in every mode (Q4)");
+    assert_eq!(records[0].waveform_hash, Some(input.hash.clone()), "an input's hash, in every mode (Q4)");
     assert_eq!(records[1].waveform_hash, Some(ContentHash::of_bytes(&bytes)), "the hash the Kernel wrote");
     assert_eq!(records[2].waveform_hash, None, "count: the Kernel wrote none");
 }
@@ -9184,7 +9184,7 @@ fn ur_26_every_stream_s_threads_are_joined_in_order() {
     // receive stream, in stream order, and one that is left detached keeps the device's
     // streams open.
     let (bytes, waveform) = waveform_of(&tone(1_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let gated = Arc::new(Gated::new(FakeConfig::default()));
     let (r0, _l0) = attached_reading("rx0");
     let (r1, _l1) = attached_reading("rx1");
@@ -9596,7 +9596,7 @@ fn ur_26_a_stop_of_a_later_transmit_stream_ends_only_its_burst() {
     // UR-26 (T2): `Stop` of a transmit stream ends that stream's burst, keeps its clock,
     // and leaves the other stream's burst alone; a later burst on the stopped stream plays.
     let (bytes, waveform) = waveform_of(&tone(1_000));
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let mut constraints = tx_two();
     constraints.extend([("radio.rx.c0.stream", Scalar::from(0))]);
     let (r0, _l0) = attached_reading("rx0");
@@ -12405,7 +12405,7 @@ fn ur_16_a_uhd_control_panic_under_a_continuing_policy_still_stops_the_repeat() 
     let mut spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, true, "send_asap_and_flag", 1_000);
     spec["policies"] = json!({ "failure": { "ezsdr.DEVICE_LOST": "continue" } });
     let doc = profile(&dir, json!({}), json!({}), false);
-    let inputs = BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)]);
+    let inputs = BTreeMap::from([(waveform.hash.clone(), bytes)]);
     let manifest = bounded("a Run that continues past a uhd-control panic", Wall::from_secs(60), {
         let inner = inner.clone();
         move || {
@@ -12774,7 +12774,7 @@ fn wedged_run_that_loses_its_device(dir: &TempDir) -> Run {
     let device = Arc::new(PanicsInControl { inner, armed: armed.clone() });
     let (bytes, waveform) = waveform_of(&tone(1_000));
     let spec = with_burst(with_tx(receive_spec(1, 1e6, 1e9, None), 1e6), &waveform, true, "send_asap_and_flag", 1_000);
-    let mut run = spec_run(&spec, &profile(dir, json!({}), json!({}), false), device, BTreeMap::from([(waveform.hash.clone().unwrap(), bytes)])).expecting(Expect::Policy("ezsdr.DEVICE_LOST"));
+    let mut run = spec_run(&spec, &profile(dir, json!({}), json!({}), false), device, BTreeMap::from([(waveform.hash.clone(), bytes)])).expecting(Expect::Policy("ezsdr.DEVICE_LOST"));
     past_t0(&mut run, ms(300));
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     run

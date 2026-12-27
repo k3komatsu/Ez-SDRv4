@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ResourceId;
-use ezsdr_kernel::manifest::{ArtifactRef, Manifest, ingest_input};
+use ezsdr_kernel::manifest::{InputRef, Manifest, ingest_input};
 use ezsdr_kernel::run::{Stage, StopCause, Termination};
 use ezsdr_kernel::spec::{Ident, Namespace};
 use ezsdr_radio::x3xx::Board;
@@ -61,7 +61,7 @@ pub fn pn_code(seed: u32) -> Vec<(f32, f32)> {
 }
 
 /// `waveform_of` with a name of its own: two inputs of one Spec cannot both be called `waveform` (KC-9).
-fn waveform_named(name: &str, samples: &[(f32, f32)]) -> (Vec<u8>, ArtifactRef) {
+fn waveform_named(name: &str, samples: &[(f32, f32)]) -> (Vec<u8>, InputRef) {
     let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| re.to_le_bytes().into_iter().chain(im.to_le_bytes())).collect();
     let hash = ContentHash::of_bytes(&bytes);
     (bytes.clone(), ingest_input(Ident::parse(name).unwrap(), Namespace::parse("ezsdr.input").unwrap(), format!("mem:{hash}"), &bytes))
@@ -830,7 +830,7 @@ fn attempt(list: &[OneDevice], find: Find, open: Open, trial: &Trial, after_buil
 
     let codes = [code(0), code(1)];
     let waveforms: Vec<_> = codes.iter().enumerate().map(|(i, c)| waveform_named(&format!("code_{}", ["a", "b"][i]), c)).collect();
-    let inputs: BTreeMap<_, _> = waveforms.iter().map(|(bytes, reference)| (reference.hash.clone().unwrap(), bytes.clone())).collect();
+    let inputs: BTreeMap<_, _> = waveforms.iter().map(|(bytes, reference)| (reference.hash.clone(), bytes.clone())).collect();
     let bursts = schedule(trial.mode);
     let tx_streams = if judge_mode { 2 } else { 1 };
     let envelope = json!({ "radio.rf_envelope": {

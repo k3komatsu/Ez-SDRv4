@@ -235,6 +235,7 @@ module_api::ActionSubmitter = NEW: MA-14a's outbound handle, without which a Rea
 # --- manifest (audit §13 `spec/binding`) -------------------------------------
 manifest::Manifest = Manifest envelope
 manifest::ArtifactRef = Artifact reference
+manifest::InputRef = NEW: A5: an input a caller supplies, apart from the record of a produced artifact, so a Spec's schema does not grow when that record does.
 manifest::ArtifactMark = NEW: RS-30's record of a `mark_artifact` reaction against an open artifact.
 hash::ContentHash = content hashes
 hash::ContentHasher = NEW: OV-17's hash of raw bytes fed in pieces, so a Module that writes a large artifact hashes it as it writes (Module crates may not depend on `sha2`, PO-4).
@@ -292,7 +293,7 @@ module_api::AuthorityDescriptor = TimeAuthority
 module_api::Requested = Capability matcher
 module_api::CoerceReport = coercion policy
 module_api::PrepareContext = NEW: MA-6's handle set, which MA-46 freezes so a Plugin host needs no Kernel change.
-module_api::InputStore = NEW: KB-1's read handle on the Run's inputs by hash, so a Provider can read a TxBurst waveform the Action names only by its ArtifactRef.
+module_api::InputStore = NEW: KB-1's read handle on the Run's inputs by hash, so a Provider can read a TxBurst waveform the Action names only by its InputRef.
 module_api::Endpoint = NEW: SC-19's attached link end, handed over at prepare.
 module_api::AttachedPort = NEW: which of a component's ports an Endpoint belongs to.
 module_api::StepOutcome = step(until) requirement

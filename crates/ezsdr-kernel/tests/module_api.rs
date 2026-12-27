@@ -10,7 +10,7 @@ use ezsdr_kernel::binding::{LinkPlacement, Placements};
 use ezsdr_kernel::contract::{DataContractId, Port, PortDirection, PortRef};
 use ezsdr_kernel::event::{Action, ActionId, EventCollector, EventKind};
 use ezsdr_kernel::id::{ClockDomainId, DataLinkId, IslandId, MemoryDomainId};
-use ezsdr_kernel::manifest::ArtifactRef;
+use ezsdr_kernel::manifest::{ArtifactRef, InputRef};
 use ezsdr_kernel::module_api::{
     ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Executor, ExecutorDescriptor, Factories,
     GeneratedWaveform, IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink,
@@ -621,17 +621,7 @@ fn ma_14_actions_arrive_only_after_admission() {
     let submitter = TestSubmitter::new().with_ceiling(20.0);
     let rejected = Action::TxBurst {
         target: support::target("radio/tx/0"),
-        waveform: ArtifactRef {
-            id: id("wave"),
-            kind: ns("test.waveform"),
-            uri: "memory://wave".to_owned(),
-            hash: Some(some_hash("wave")),
-            size_bytes: 8,
-            partial: false,
-            marks: Vec::new(),
-            continuity: Vec::new(),
-        }
-        .into(),
+        waveform: InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 8 }.into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
         requested_at: None,
@@ -691,17 +681,7 @@ fn ma_14a_reactor_emits_through_admit() {
     let submitter = TestSubmitter::new().with_ceiling(20.0);
     let burst = |grid: f64| Action::TxBurst {
         target: support::target("radio/tx/0"),
-        waveform: ArtifactRef {
-            id: id("wave"),
-            kind: ns("test.waveform"),
-            uri: "memory://wave".to_owned(),
-            hash: Some(some_hash("wave")),
-            size_bytes: 8,
-            partial: false,
-            marks: Vec::new(),
-            continuity: Vec::new(),
-        }
-        .into(),
+        waveform: InputRef { id: id("wave"), kind: ns("test.waveform"), uri: "memory://wave".to_owned(), hash: some_hash("wave"), size_bytes: 8 }.into(),
         repeat: false,
         at: AbsoluteDeadline::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 10)),
         requested_at: None,

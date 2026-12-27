@@ -868,7 +868,7 @@ pub struct ExperimentSpec {
     /// Reactor transmits: each is verified and stored like a scheduled waveform, so a
     /// Module can read it and name it in an Action (SB-20a, KC-9; Phase 5, KE-1).
     #[serde(default)]
-    pub inputs: Vec<crate::manifest::ArtifactRef>,
+    pub inputs: Vec<crate::manifest::InputRef>,
     /// Components and links (SB-15).
     #[serde(default)]
     pub graph: SpecGraph,

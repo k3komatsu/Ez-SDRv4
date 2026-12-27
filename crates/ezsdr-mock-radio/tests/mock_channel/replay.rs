@@ -59,7 +59,7 @@ impl Rig {
         self.world.clocks.sample_clock_records().iter().rev().find(|record| record.stream() == Some(&rid(&format!("mock/tx/s{stream}")))).unwrap().domain
     }
 
-    fn book_with(&self, stream: usize, waveform: ArtifactRef, at: i64, repeat: bool, policy: LatePolicy) -> Action {
+    fn book_with(&self, stream: usize, waveform: InputRef, at: i64, repeat: bool, policy: LatePolicy) -> Action {
         Action::TxBurst {
             target: tgt(&format!("mock/tx/s{stream}")),
             waveform: waveform.into(),
@@ -291,7 +291,7 @@ fn mr_16_s3_an_odd_repeat_on_a_replay_radio_is_refused() {
 }
 
 /// A waveform reference of `samples` samples per channel whose bytes the Run does not hold: only the length gate can refuse it without them.
-fn unheld(world: &World, samples: u64, channels: u64) -> ArtifactRef {
+fn unheld(world: &World, samples: u64, channels: u64) -> InputRef {
     let mut reference = world.waveform(&[(0.0, 0.0), (0.0, 0.0)]);
     reference.size_bytes = samples * 8 * channels;
     reference
@@ -820,7 +820,7 @@ fn mr_03_a_replay_radio_declares_its_terms_in_the_capabilities_and_the_envelope(
 // ---- Sitting 2: the Stop of a Replay stream (RM-16, RM-40), the start lead of a booking (RM-14), MR-32 ----
 
 /// A silent-free waveform: `len` samples of constant magnitude, so a received non-zero sample is a radiated one.
-fn tone(rig: &Rig, len: usize) -> ArtifactRef {
+fn tone(rig: &Rig, len: usize) -> InputRef {
     rig.world.waveform(&vec![(0.5, 0.0); len])
 }
 
@@ -1310,7 +1310,7 @@ fn mr_42_n1_an_omitted_switch_is_applied_at_a_stop_then_cancelled_by_a_loss() {
         "sim.faults": [{ "at_ns": 9_000_000 + dt, "fault": "device_lost", "target": "radio" }] });
     let mut rig = rig_in(environment, 10, true, false, &[], &[("record_rows_per_kind", Value::Scalar(Scalar::from(1)))], 1_000_000_000, T0, 2_000_000);
     let (first, second, third) = (tone(&rig, 1_000), tone(&rig, 1_000), tone(&rig, 1_000));
-    let switch_of = |rig: &Rig, wave: ArtifactRef, at: i64| {
+    let switch_of = |rig: &Rig, wave: InputRef, at: i64| {
         let mut switch = rig.book_with(0, wave, at, true, LatePolicy::SendAsapAndFlag);
         if let Action::TxBurst { metadata, .. } = &mut switch {
             metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
@@ -1356,7 +1356,7 @@ fn mr_42_a_loss_does_not_settle_another_stream_s_switch_that_shares_a_sample_num
     ];
     let mut rig = rig_in(environment, 10, false, false, &extra, &[], 1_000_000_000, T0, 2_000_000);
     let (domain0, domain1) = (rig.domain(0), rig.domain(1));
-    let burst = |stream: usize, wave: ArtifactRef, domain: ClockDomainId, at: i64, repeat: bool, policy: LatePolicy, switch: bool| {
+    let burst = |stream: usize, wave: InputRef, domain: ClockDomainId, at: i64, repeat: bool, policy: LatePolicy, switch: bool| {
         let metadata = if switch { BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() };
         Action::TxBurst {
             target: tgt(&format!("mock/tx/s{stream}")),
