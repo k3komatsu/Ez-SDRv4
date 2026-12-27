@@ -22,7 +22,7 @@ fn module_ref() -> ezsdr_kernel::module_api::ModuleRef {
 }
 
 fn binding() -> Binding {
-    Binding { module: module_ref(), selector: BTreeMap::new(), profile: None, feed: None }
+    Binding { module: module_ref().into(), selector: BTreeMap::new(), profile: None, feed: None }
 }
 
 #[test]
@@ -76,12 +76,16 @@ fn se_09_the_virtual_root_is_registered() {
     assert!(SimEngine::from_binding(&selector, Arc::new(ClockRegistry::new())).err().unwrap().message.starts_with("SE-9: "));
 
     let mut profile = binding();
-    profile.profile = Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(1, 0, 0) });
+    profile.profile = Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(1, 0, 0) }.into());
     assert!(SimEngine::from_binding(&profile, Arc::new(ClockRegistry::new())).err().unwrap().message.starts_with("SE-9: "));
 
     let mut wrong_module = binding();
     wrong_module.module.id = ModuleId::parse("ezsdr.other").unwrap();
-    assert!(SimEngine::from_binding(&wrong_module, Arc::new(ClockRegistry::new())).err().unwrap().message.starts_with("SE-9: "));
+    assert_eq!(SimEngine::from_binding(&wrong_module, Arc::new(ClockRegistry::new())).err().unwrap().message, "SE-9: needs ezsdr.other; this Module is ezsdr.sim-engine 1.0.0");
+
+    let mut unversioned = binding();
+    unversioned.module.version = None;
+    assert!(SimEngine::from_binding(&unversioned, Arc::new(ClockRegistry::new())).is_ok());
 }
 
 #[test]

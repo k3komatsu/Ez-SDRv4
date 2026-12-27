@@ -227,7 +227,7 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
     for (name, value) in options.selector {
         selector.insert(Ident::parse(name).unwrap(), value.clone());
     }
-    let binding = Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: options.profile.to_owned(), version }), feed: None };
+    let binding = Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: options.profile.to_owned(), version }.into()), feed: None };
     let mut mock = MockRadio::from_binding(&binding).unwrap().with_stages(options.stages);
     if options.medium {
         mock = mock.with_medium(world.medium.clone());

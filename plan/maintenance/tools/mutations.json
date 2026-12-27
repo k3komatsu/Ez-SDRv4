@@ -1100,7 +1100,7 @@
   "name": "SB-24: the Authority fragment repeats its selector, un-namespaced",
   "file": "crates/ezsdr-kernel/src/plan/compile.rs",
   "old": "            role: Role::Authority,\n            content: serde_json::Value::Null,",
-  "new": "            role: Role::Authority,\n            content: serde_json::json!({ \"selector\": binding.selector }),",
+  "new": "            role: Role::Authority,\n            content: serde_json::json!({ \"selector\": profile.bindings[&authority].selector }),",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_24_authority_is_named_and_rides_or_stands_alone"
@@ -3436,8 +3436,8 @@
   "id": "T21",
   "name": "HD-8: a binding's Module version is not checked",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "        if binding.module != module_ref() {",
-  "new": "        if binding.module.id != module_ref().id {",
+  "old": "binding.module.resolve_own(&module_ref()).map_err(|why| ModuleError::rejected(format!(\"HD-8: {why}\")))?;",
+  "new": "if binding.module.id != module_ref().id {\n            return Err(ModuleError::rejected(\"HD-8: binding names another Module\"));\n        }",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_09_prepare_cases"
@@ -7515,8 +7515,8 @@
    "id": "P737",
    "name": "measurement records infer a missing profile from Description",
    "file": "crates/ezsdr-radio-uhd/tests/common/measurement.rs",
-   "old": "let profile = binding.profile.clone().ok_or_else(|| \"radio binding has no profile\".to_owned())?;",
-   "new": "let profile = binding.profile.clone().unwrap_or_else(|| ezsdr_kernel::module_api::ProfileRef { name: description.profile.name.clone(), version: description.profile.version });",
+   "old": "binding.profile.as_ref().ok_or_else(|| \"radio binding has no profile\".to_owned())?;\n    let profile = ezsdr_radio_uhd::profile::profile_ref();",
+   "new": "let profile = binding.profile.as_ref().map(|_| ezsdr_radio_uhd::profile::profile_ref()).unwrap_or_else(|| ezsdr_kernel::module_api::ProfileRef { name: description.profile.name.clone(), version: description.profile.version });",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "fake",
    "filter": "measurement_record_has_exact_unmeasured_keys_and_valid_conditions"
@@ -64861,5 +64861,155 @@
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_09_the_record_states_a_contract_only_where_every_use_states_it"
+ },
+ {
+  "id": "VRQ-1",
+  "name": "a Module requirement is compared as an exact version, not by the caret rule",
+  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "old": "version.is_none_or(|req| req.matches(at(one)))).collect();",
+  "new": "version.is_none_or(|req| req.0 == at(one))).collect();",
+  "crate": "ezsdr-kernel",
+  "test_bin": "module_api",
+  "filter": "sb_22e_exactly_one_registered_version_satisfies_a_requirement"
+ },
+ {
+  "id": "VRQ-2",
+  "name": "two registered versions that satisfy a requirement give the first",
+  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "old": "if let [one] = fit[..] {",
+  "new": "if let [one, ..] = fit[..] {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "module_api",
+  "filter": "sb_22e_exactly_one_registered_version_satisfies_a_requirement"
+ },
+ {
+  "id": "VRQ-3",
+  "name": "the Manifest records the written requirement instead of the resolved version",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "let key = (module, profiles.get(name).cloned());",
+  "new": "let module = ModuleRef { version: binding.module.version.map_or(module.version, |req| req.0), ..module };\n            let key = (module, profiles.get(name).cloned());",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "sb_22e_a_run_takes_a_profile_with_no_version_or_an_older_one"
+ },
+ {
+  "id": "VRQ-4",
+  "name": "the hash an Executor reports is not recorded",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "report.components.get(name)?.clone()",
+  "new": "report.components.get(name).filter(|_| false)?.clone()",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "example_server",
+  "filter": "kc_45_a_session_with_no_version_and_no_hash_records_the_exact_ones"
+ },
+ {
+  "id": "VRQ-5",
+  "name": "an Island may report no hash for a component it places",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": "for component in placed.iter().filter(|component| !r.components.contains_key(**component)) {",
+  "new": "for component in placed.iter().filter(|_| false) {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_41_an_island_reports_the_hashes_of_its_own_components"
+ },
+ {
+  "id": "VRQ-6",
+  "name": "a report may name a component its fragment does not run",
+  "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+  "old": "if !placed.contains(component) {",
+  "new": "if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_41_an_island_reports_the_hashes_of_its_own_components"
+ },
+ {
+  "id": "VRQ-7",
+  "name": "a child's bindings are resolved in its parent's registry",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "description(&assembly.registry, name, binding)",
+  "new": "description(&run.shared.ctx.registry, name, binding)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_is_judged_by_what_its_own_registry_resolves"
+ },
+ {
+  "id": "VRQ-8",
+  "name": "an unresolved child binding is compared as written",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "registry.resolve(&binding.module).map_err(|why| crate::plan::not_registered(name, &why))?;",
+  "new": "let _ = name;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_is_judged_by_what_its_own_registry_resolves"
+ },
+ {
+  "id": "VRQ-9",
+  "name": "a held instance loses its profile in the Manifest",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": ".filter_map(|slot| Some((slot, slot.profile.as_ref()?)))",
+  "new": ".filter(|slot| try_slot(&slot.object).is_some()).filter_map(|slot| Some((slot, slot.profile.as_ref()?)))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_44_a_wedged_provider_stop_does_not_block_other_cleanup"
+ },
+ {
+  "id": "VRQ-10",
+  "name": "a named profile is accepted from a Provider that reports none",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "!instance.profile.as_ref().is_some_and(|runs| needs.admits(runs))",
+  "new": "!instance.profile.as_ref().is_none_or(|runs| needs.admits(runs))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_22f_a_named_profile_must_be_reported"
+ },
+ {
+  "id": "VRQ-11",
+  "name": "a later failed fragment drops the hashes reported before it",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "let failed = report.is_err();",
+  "new": "let failed = report.is_err();\n            if failed {\n                self.components.clear();\n            }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_45_components_are_what_was_reported"
+ },
+ {
+  "id": "VRQ-12",
+  "name": "a written hash is recorded as built",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "components: self.components.clone(),",
+  "new": "components: self.shared.ctx.spec.graph.components.iter().filter_map(|(n, c)| c.implementation.hash.clone().or_else(|| self.components.get(n).cloned()).map(|hash| (n.clone(), hash))).collect(),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_45_components_are_what_was_reported"
+ },
+ {
+  "id": "VRQ-13",
+  "name": "a Module's factory accepts another Module's id",
+  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "old": "if self.id != own.id {",
+  "new": "if false {",
+  "crate": "ezsdr-sim-engine",
+  "test_bin": "sim_engine",
+  "filter": "se_09_the_virtual_root_is_registered"
+ },
+ {
+  "id": "VRQ-14",
+  "name": "SB-22: a profile requirement of an unknown name hides the profiles that exist",
+  "file": "crates/ezsdr-kernel/src/module_api.rs",
+  "old": "if same.is_empty() && !others.is_empty() {",
+  "new": "if false && !others.is_empty() {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "module_api",
+  "filter": "sb_22_a_profile_requirement_resolves_like_a_module_one"
+ },
+ {
+  "id": "VRQ-15",
+  "name": "MR-2: the Mock takes a profile by its name and ignores the version asked for",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let run = needs.resolve(&own).map_err(|why| reject(&why))?;",
+  "new": "let run = own.into_iter().find(|p| p.name == needs.name).ok_or_else(|| reject(\"no\"))?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_versions_are_requirements"
  }
 ]

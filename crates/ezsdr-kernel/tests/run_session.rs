@@ -817,7 +817,7 @@ fn rs_30_mark_artifact_marks_open_artifacts() {
 fn session_profile() -> BindingProfile {
     let mut p = BindingProfile {
         version: 1,
-        bindings: [(id("radio"), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.provider"), feed: None, selector: BTreeMap::new(), profile: None })].into_iter().collect(),
+        bindings: [(id("radio"), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.provider").into(), feed: None, selector: BTreeMap::new(), profile: None })].into_iter().collect(),
         authority: id("radio"),
         placements: Placements::default(),
         environment: BTreeMap::new(),
@@ -828,7 +828,7 @@ fn session_profile() -> BindingProfile {
     p.bindings.insert(
         id("recorder"),
         ezsdr_kernel::binding::Binding {
-            module: mref("ezsdr.test.sink"),
+            module: mref("ezsdr.test.sink").into(),
             feed: Some(ezsdr_kernel::spec::SinkFeed {
                 port: ezsdr_kernel::contract::PortRef { component: id("radio"), port: id("rx") },
                 policy: ezsdr_kernel::stream::BackPressure::DropOldest,
@@ -1309,7 +1309,12 @@ fn sb_04_a_manifest_refuses_a_nested_value() {
     let mut m = manifest_fixture(Termination::Completed {});
     m.prepare.reports.insert(
         Ident::parse("radio").unwrap(),
-        ezsdr_kernel::plan::PrepareReport { effective: BTreeMap::from([(Key::parse("test.count").unwrap(), Value::from(1))]), coercions: Vec::new(), warnings: Vec::new() },
+        ezsdr_kernel::plan::PrepareReport {
+            effective: BTreeMap::from([(Key::parse("test.count").unwrap(), Value::from(1))]),
+            coercions: Vec::new(),
+            warnings: Vec::new(),
+            components: Default::default(),
+        },
     );
     let doc = serde_json::to_value(&m).expect("serialises");
     Manifest::from_json(&doc).expect("a flat value reads");

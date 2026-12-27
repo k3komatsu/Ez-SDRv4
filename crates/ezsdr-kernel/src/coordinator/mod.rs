@@ -572,6 +572,8 @@ pub struct RunHandle {
     /// SB-46: what the admission of the schedule coerced, for the Manifest.
     schedule: Vec<crate::manifest::ScheduledCoercions>,
     reports: Option<BTreeMap<Ident, PrepareReport>>,
+    /// The implementation hashes the Executors reported (KC-45).
+    components: BTreeMap<Ident, ContentHash>,
     links_by_ref: BTreeMap<ModuleRef, Box<dyn Link>>,
     attached_links: BTreeMap<Ident, Vec<crate::module_api::AttachedPort>>,
     entry_failure: Option<String>,

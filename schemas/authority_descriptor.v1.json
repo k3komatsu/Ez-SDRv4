@@ -114,7 +114,7 @@
     },
     "module": {
       "$ref": "#/$defs/ModuleRef",
-      "description": "The exact Module version this Authority is, which admission compares with its\nbinding, so a profile hash names one version of the Module that picks the\nExecutionClass (SB-22f, D98)."
+      "description": "The exact Module version this Authority is, which admission compares with the\none its binding resolves to, so the plan and Manifest name the version that\npicked the ExecutionClass (SB-22f, D98)."
     },
     "pacing": {
       "$ref": "#/$defs/Pacing",

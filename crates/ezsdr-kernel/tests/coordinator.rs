@@ -288,8 +288,8 @@ fn kc_10_both_ends_are_attached() {
     assert_eq!(manifest.links[0].drops, Some(0));
 }
 
-#[test]
-fn kc_11_an_island_gets_exactly_its_components() {
+/// A radio and three components on two Islands.
+fn three_components() -> (serde_json::Value, serde_json::Value) {
     let mut components = serde_json::Map::new();
     for name in ["c1", "c2", "c3"] {
         let mut component = support::recorder_component(support::cf32());
@@ -322,6 +322,12 @@ fn kc_11_an_island_gets_exactly_its_components() {
             ]
         }
     });
+    (spec, profile)
+}
+
+#[test]
+fn kc_11_an_island_gets_exactly_its_components() {
+    let (spec, profile) = three_components();
     let probe = Probe::new();
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly = with_provider(assembly, "radio", "radio");
@@ -1342,10 +1348,14 @@ fn kc_04_two_objects_for_one_description_are_refused() {
 
 #[test]
 fn kc_04_one_object_serves_both_names() {
-    let (spec, profile) = pair_docs();
-    let run = start_spec_run(&spec, &profile, with_provider(rig(Pacing::FreeRunning).assembly, "a", "dev")).expect("entry creates a Run");
-    assert!(matches!(run.state(), RunState::Running {}));
-    assert!(matches!(run.finish_checked().termination.reason, Termination::Stopped { cause: ezsdr_kernel::run::StopCause::Client {} }));
+    let (spec, mut profile) = pair_docs();
+    // The second time, the two bindings spell the one Module differently (SB-3).
+    for _ in 0..2 {
+        let run = start_spec_run(&spec, &profile, with_provider(rig(Pacing::FreeRunning).assembly, "a", "dev")).expect("entry creates a Run");
+        assert!(matches!(run.state(), RunState::Running {}));
+        assert!(matches!(run.finish_checked().termination.reason, Termination::Stopped { cause: ezsdr_kernel::run::StopCause::Client {} }));
+        profile["bindings"]["b"]["module"].as_object_mut().expect("a module").remove("version");
+    }
 }
 
 #[test]
@@ -2867,7 +2877,8 @@ fn kc_44_a_wedged_provider_stop_does_not_block_other_cleanup() {
 
     let probe = Probe::new();
     let mut assembly = output_assembly(&probe, None, None);
-    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("wedged", TestProvider::new("radio", 2), &probe).wedged_in_stop()));
+    let wedged = TestProvider::new("radio", 2).with_profile("test", ezsdr_kernel::module_api::Version::new(1, 2, 0));
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("wedged", wedged, &probe).wedged_in_stop()));
     assembly.providers.insert(Ident::parse("aux").unwrap(), Box::new(SteppedProvider::new("healthy", TestProvider::new("aux", 2), &probe).with_wakeups(&[1])));
 
     let started = std::time::Instant::now();
@@ -2888,6 +2899,9 @@ fn kc_44_a_wedged_provider_stop_does_not_block_other_cleanup() {
     assert!(lines.iter().any(|line| line == "healthy:cleanup"), "{lines:?}");
     assert!(lines.iter().any(|line| line == "rec:cleanup"), "{lines:?}");
     assert!(manifest.artifacts.values().flatten().any(|artifact| artifact.id == Ident::parse("rec_0").unwrap()));
+    // KC-45: the wedged instance is held, and its profile is the one admission read.
+    let ran: Vec<_> = manifest.modules.iter().filter_map(|entry| entry.profile.as_ref()).map(|profile| (profile.name.as_str(), profile.version.to_string())).collect();
+    assert_eq!(ran, [("test", "1.2.0".to_owned())]);
     assert!(
         manifest
             .termination
@@ -3658,7 +3672,7 @@ impl ezsdr_kernel::module_api::Sink for ForeverSink {
         &self.descriptor
     }
     fn prepare(&mut self, _f: &ezsdr_kernel::plan::Fragment, _c: ezsdr_kernel::module_api::PrepareContext) -> Result<ezsdr_kernel::plan::PrepareReport, ezsdr_kernel::module_api::ModuleError> {
-        Ok(ezsdr_kernel::plan::PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(ezsdr_kernel::plan::PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
     }
     fn arm(&mut self) -> Result<(), ezsdr_kernel::module_api::ModuleError> {
         Ok(())
@@ -8435,4 +8449,67 @@ fn rs_12_the_none_pair_with_a_placed_component_fails_alike() {
     assert!(matches!(&a.termination.reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("MA-39: island")), "{:?}", a.termination.reason);
     assert_eq!(a.termination.reason, b.termination.reason);
     assert_eq!((a.spec, a.binding), (b.spec, b.binding));
+}
+
+/// RS-25a, SB-3: each side's bindings resolve in its own registry.
+#[test]
+fn rs_25a_a_child_is_judged_by_what_its_own_registry_resolves() {
+    use ezsdr_kernel::module_api::{Factories, ModuleRef, ModuleRegistry, Version};
+    let registry = |versions: &[Version]| {
+        let mut registry = ModuleRegistry::new();
+        registry.register_vocabulary(support::test_vocabulary()).expect("fresh");
+        for version in versions {
+            let mut descriptor = support::test_provider_descriptor();
+            descriptor.version = *version;
+            registry.register(descriptor, Factories { provider: true, authority: true, ..Factories::default() }).expect("a Provider version");
+        }
+        registry
+    };
+    let mut unversioned = profile_one();
+    unversioned["bindings"]["radio"]["module"].as_object_mut().unwrap().remove("version");
+    let (old, new) = (Version::new(1, 0, 0), Version::new(2, 0, 0));
+    let cases = [
+        (profile_one(), vec![old], old, None),
+        (unversioned.clone(), vec![new], new, Some("RS-25a: radio binds an instance its parent does not")),
+        (unversioned.clone(), vec![old, new], old, Some("RS-25a: the child's profile: SB-22e: binding radio needs ezsdr.test.provider; more than one registered version satisfies it: 1.0.0, 2.0.0")),
+    ];
+    for (child_profile, registered, reported, refusal) in cases {
+        let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
+        let mut assembly = child_assembly();
+        assembly.registry = registry(&registered);
+        let module = ModuleRef { id: support::test_provider_descriptor().id, version: reported };
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_module(module)));
+        let (entry, _) = run.run_child(&spec_one(), &child_profile, assembly, &mut drive_to(100)).unwrap();
+        let _ = run.finish_checked();
+        match (refusal, entry.outcome) {
+            (None, Outcome::Admitted { .. }) => {}
+            (Some(reason), Outcome::Rejected { violations }) => assert_eq!(violations[0].reason, reason),
+            (_, outcome) => panic!("{outcome:?}"),
+        }
+    }
+    // Different requirements that resolve to one version are one instance.
+    let mut run = connect(&unversioned, &Default::default(), with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio"), Lease::attached()).expect("a Session");
+    let (entry, _) = run.run_child(&spec_one(), &profile_one(), child_assembly(), &mut drive_to(100)).unwrap();
+    assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{:?}", entry.outcome);
+    let _ = run.finish_checked();
+}
+
+/// KC-45, MA-19b: `components` holds what Executors reported, also before a later fragment failed, and nothing a document wrote.
+#[test]
+fn kc_45_components_are_what_was_reported() {
+    let (spec, profile) = three_components();
+    let run = |spec: &serde_json::Value, provider: TestProvider| {
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+        assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &Probe::new())));
+        start_spec_run(spec, &profile, assembly).expect("entry creates a Run").finish_checked()
+    };
+    let names = |manifest: &Manifest| manifest.components.keys().map(ToString::to_string).collect::<Vec<_>>();
+    let later = run(&spec, TestProvider::new("radio", 2).failing_at(support::FailAt::Prepare));
+    assert!(failure(&later).starts_with("KC-12: fragment radio"), "{}", failure(&later));
+    assert_eq!(names(&later), ["c1", "c2", "c3"]);
+    let mut never = spec.clone();
+    never["resources"]["radio"]["requires"]["test.count"]["value"] = serde_json::json!(3);
+    assert!(never["graph"]["components"]["c1"]["impl"]["hash"].is_string(), "the Spec writes a hash");
+    assert_eq!(names(&run(&never, TestProvider::new("radio", 2))), Vec::<String>::new());
 }

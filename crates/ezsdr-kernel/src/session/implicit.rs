@@ -57,9 +57,8 @@ pub fn implicit_spec(
         }
         // Rows 3 and 4 read the registered roles, which a version nobody registered
         // does not have: refused as SB-22e refuses it on a Spec Run.
-        let Some(module) = registry.modules().find(|m| crate::module_api::is_module(m, &binding.module)) else {
-            return Err(crate::plan::not_registered(name, &binding.module));
-        };
+        let resolved = registry.resolve(&binding.module).map_err(|why| crate::plan::not_registered(name, &why))?;
+        let module = registry.modules().find(|m| crate::module_api::is_module(m, &resolved)).expect("the registry resolved it");
         // Row 3: a resource, of the bound instance's own root kind. Inventing a
         // Kernel kind here would give the matcher (SB-34) nothing to bind to, and
         // would put a Kernel-owned vocabulary word where RS-12 asks only for "one

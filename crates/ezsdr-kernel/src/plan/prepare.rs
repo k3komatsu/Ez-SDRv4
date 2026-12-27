@@ -128,6 +128,22 @@ pub fn collect_prepare(
     // every key on the Session path (SB-45) — recorded the coercion and warned about
     // nothing. The warning goes on the fragment's own report, which already carries a
     // `warnings` field and is already in the schema.
+    // MA-19b: an Island's report states a hash for each component of its placement and for no other, any other report states none, and a written hash is what was built (NX-3).
+    for (fragment, r) in &ok {
+        let island = profile.placements.islands.iter().find(|island| island_fragment(island) == *fragment);
+        let placed: BTreeSet<&Ident> = island.into_iter().flat_map(|island| &island.components).map(|placement| &placement.component).collect();
+        let mut refuse = |reason: String| violations.push(Violation { check: Namespace::parse("ezsdr.effective").expect("a valid literal"), key: None, requested: None, reason });
+        for component in placed.iter().filter(|component| !r.components.contains_key(**component)) {
+            refuse(format!("MA-19b: fragment {fragment} reports no hash for component {component}, which its Island places"));
+        }
+        for (component, built) in &r.components {
+            if !placed.contains(component) {
+                refuse(format!("MA-19b: fragment {fragment} reports a hash for component {component}, which it does not run"));
+            } else if let Some(written) = spec.graph.components.get(component).and_then(|c| c.implementation.hash.as_ref()).filter(|written| *written != built) {
+                refuse(format!("MA-19b: fragment {fragment} built component {component} with hash {built}, and the Spec states {written}"));
+            }
+        }
+    }
     let mut kind_refused = false;
     // One bad key, one violation (SB-44a): the first check that refuses a (fragment, key) wins, and every later check skips that key.
     let mut refused: BTreeSet<(Ident, Key)> = BTreeSet::new();

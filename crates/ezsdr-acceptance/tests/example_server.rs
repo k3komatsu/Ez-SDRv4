@@ -84,6 +84,10 @@ impl Client {
 
     fn with(temp: &rig::TempDir, setup: &Setup) -> Client {
         let (profile, session_spec) = docs(temp, setup);
+        Client::of(temp, profile, session_spec)
+    }
+
+    fn of(temp: &rig::TempDir, profile: Json, session_spec: Json) -> Client {
         let mut server = example_server::server(temp.0.join("runs"));
         result(server.handle(Request::Hello { protocol: 2 }, Vec::new()));
         let stream = || vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }];
@@ -184,6 +188,35 @@ fn f3_3_a_burst_through_the_squelch_reaches_the_capture_and_the_silence_before_i
     client.burst(4_500, 400);
     client.advance_to(12_000);
     assert_burst_capture(&client.finish());
+}
+
+/// A saved Session that writes no version and no hash runs, and its Manifest says what ran.
+#[test]
+fn kc_45_a_session_with_no_version_and_no_hash_records_the_exact_ones() {
+    let temp = rig::TempDir::new("versionless");
+    let (mut profile, mut session_spec) = docs(&temp, &Setup::with(json!(0)));
+    for binding in profile["bindings"].as_object_mut().expect("bindings").values_mut() {
+        for named in ["module", "profile"] {
+            if let Some(named) = binding.get_mut(named) {
+                named.as_object_mut().expect("an object").remove("version");
+            }
+        }
+    }
+    for placement in profile["placements"]["links"].as_array_mut().expect("links") {
+        placement["link"].as_object_mut().expect("a link").remove("version");
+    }
+    session_spec["graph"]["components"]["sq"]["impl"].as_object_mut().expect("impl").remove("hash");
+    let mut client = Client::of(&temp, profile, session_spec);
+    client.capture(1_500);
+    client.burst(4_500, 400);
+    client.advance_to(12_000);
+    let manifest = client.finish();
+    assert_burst_capture(&manifest);
+    let mut ran: Vec<String> =
+        manifest.modules.iter().map(|m| format!("{} {}{}", m.module.id, m.module.version, m.profile.as_ref().map_or_else(String::new, |p| format!(" {} {}", p.name, p.version)))).collect();
+    ran.sort();
+    assert_eq!(ran, ["ezsdr.exec.native 1.0.0", "ezsdr.link.host 1.0.0", "ezsdr.radio.mock 2.0.0 ideal 2.0.0", "ezsdr.sim-engine 1.0.0", "ezsdr.sink.capture 1.2.0"]);
+    assert_eq!(manifest.components.iter().map(|(id, hash)| (id.as_str(), hash.to_string())).collect::<Vec<_>>(), [("sq", squelch::impl_hash().to_string())]);
 }
 
 #[test]

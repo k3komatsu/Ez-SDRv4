@@ -641,6 +641,12 @@ impl TestProvider {
         self
     }
 
+    /// Reports the profile it runs (SB-22f).
+    pub fn with_profile(mut self, name: &str, version: Version) -> TestProvider {
+        self.instance.profile = Some(ezsdr_kernel::module_api::ProfileRef { name: name.to_owned(), version });
+        self
+    }
+
     /// Reports itself as another Module version than the one registered (SB-22, D78).
     pub fn with_module(mut self, module: ModuleRef) -> TestProvider {
         self.instance.module = module;
@@ -811,7 +817,7 @@ impl Provider for TestProvider {
         let coercions = if self.prepare_disagrees { Vec::new() } else { report.coercions };
         let mut effective = report.applied;
         effective.extend(self.effective.iter().map(|(k, v)| (k.clone(), v.clone())));
-        Ok(PrepareReport { effective, coercions, warnings: Vec::<Warning>::new() })
+        Ok(PrepareReport { effective, coercions, warnings: Vec::<Warning>::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -891,14 +897,20 @@ impl TestExecutor {
     }
 }
 
+/// What a test Executor reports building (MA-19b): each placed component, with its written hash or one made from its name.
+pub fn built(ctx: &PrepareContext) -> BTreeMap<Ident, ContentHash> {
+    ctx.components.iter().map(|(name, c)| (name.clone(), c.implementation.hash.clone().unwrap_or_else(|| ContentHash::of_bytes(name.as_str().as_bytes())))).collect()
+}
+
 impl Executor for TestExecutor {
     fn descriptor(&self) -> &ExecutorDescriptor {
         &self.descriptor
     }
 
     fn prepare(&mut self, _island: &IslandDecl, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
+        let components = built(&ctx);
         self.prepared_components.lock().expect("lock").push(ctx.components);
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -987,7 +999,7 @@ impl Sink for TestSink {
     }
 
     fn prepare(&mut self, _f: &Fragment, _ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -1073,7 +1085,7 @@ pub fn recorder_component(contract: DataContractId) -> ComponentDescriptor {
         params: vec![ParamDecl { key: key("test.capture"), schema: serde_json::json!({ "type": "boolean" }), update_class: Some(UpdateClass::BlockBoundary), default: Value::from(false) }],
         timing: ComponentTiming::default(),
         requires: ComponentRequires { executor_kind: ns("any") },
-        implementation: ComponentImpl { kind: ns("test.impl"), id: "recorder".to_owned(), hash: some_hash("recorder") },
+        implementation: ComponentImpl { kind: ns("test.impl"), id: "recorder".to_owned(), hash: Some(some_hash("recorder")) },
     }
 }
 

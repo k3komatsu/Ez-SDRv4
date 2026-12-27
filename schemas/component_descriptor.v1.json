@@ -26,8 +26,15 @@
       "description": "How a component's code is identified. The Kernel never inspects `impl` beyond\nits identity (MA-21).",
       "properties": {
         "hash": {
-          "$ref": "#/$defs/ContentHash",
-          "description": "Its content hash, which the Manifest records (RS-45, MA-37)."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentHash"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its content hash, which the Manifest records (RS-45, MA-37). Absent means the\nExecutor's own, which its `prepare` reports."
         },
         "id": {
           "description": "Its identity within that kind (MA-19b).",
@@ -40,8 +47,7 @@
       },
       "required": [
         "kind",
-        "id",
-        "hash"
+        "id"
       ],
       "type": "object"
     },

@@ -527,7 +527,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 115 of 271: `schema::file_name` (ExperimentSpec envelope) left: it knew one version for every document (OV-12b).
     // 115 of 272: `module_api::StopOutcome` (cleanup policy) carries a Sink's finished artifacts beside its failure (MA-26).
     // 116 of 273: `manifest::InputRef` (RS-44), NEW:, is what a caller names an input by (pre-freeze A5).
-    assert_eq!((new.len(), total), (116, 273), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 118 of 275: `module_api::ModuleReq` and `module_api::ProfileReq` (SB-22e), NEW:, let a saved document name a Module without pinning its patch release (pre-freeze A7).
+    assert_eq!((new.len(), total), (118, 275), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

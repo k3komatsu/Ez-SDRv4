@@ -11,7 +11,9 @@ use ezsdr_kernel::contract::{ContractRegistry, PortRef};
 use ezsdr_kernel::event::{ActionTemplate, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, DataLinkId, IslandId, MemoryDomainId};
-use ezsdr_kernel::module_api::{AuthorityDescriptor, CompileRule, ComponentPlacement, ExecutorDescriptor, Factories, IslandDecl, ModuleRef, ModuleRegistry, Pacing, Provider, Role, UpdateClass};
+use ezsdr_kernel::module_api::{
+    AuthorityDescriptor, CompileRule, ComponentPlacement, ExecutorDescriptor, Factories, IslandDecl, ModuleRef, ModuleRegistry, Pacing, ProfileReq, Provider, Role, UpdateClass, VersionReq,
+};
 use ezsdr_kernel::plan::{CompileInputs, PrepareReport, arm_order, coercion_policy, collect_prepare, plan, validate};
 use ezsdr_kernel::policy::{EventKindRegistry, Reaction};
 use ezsdr_kernel::spec::{
@@ -83,7 +85,7 @@ fn distinct_instances(mut p: BindingProfile, names: &[&str]) -> BindingProfile {
 fn profile_binding(names: &[&str]) -> BindingProfile {
     BindingProfile {
         version: 1,
-        bindings: names.iter().map(|n| (id(n), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.provider"), feed: None, selector: BTreeMap::new(), profile: None })).collect(),
+        bindings: names.iter().map(|n| (id(n), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.provider").into(), feed: None, selector: BTreeMap::new(), profile: None })).collect(),
         // SB-24: mandatory. The first binding rides as the Authority, which the test
         // Provider holds (MA-1); a fixture that means another names it.
         authority: id(names.first().copied().unwrap_or("radio")),
@@ -97,7 +99,7 @@ fn profile_binding(names: &[&str]) -> BindingProfile {
 /// it in (finding D18) — and only a profile with an Island does, because a binding
 /// that plays no role is refused (SB-22, D89).
 fn bind_exec(p: &mut BindingProfile) {
-    p.bindings.insert(id("exec"), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.executor"), feed: None, selector: BTreeMap::new(), profile: None });
+    p.bindings.insert(id("exec"), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.executor").into(), feed: None, selector: BTreeMap::new(), profile: None });
 }
 
 /// Selects the test Link for every data link of `spec`: each graph link, then each
@@ -105,7 +107,7 @@ fn bind_exec(p: &mut BindingProfile) {
 fn select_test_links(spec: &ExperimentSpec, profile: &mut BindingProfile) {
     let link = ModuleRef { id: mid("ezsdr.test.link"), version: ezsdr_kernel::module_api::Version::new(1, 0, 0) };
     let feeds = spec.outputs.iter().map(|o| (o.feed.port.clone(), PortRef { component: o.id.clone(), port: id("in") }));
-    profile.placements.links = spec.graph.links.iter().map(|l| (l.from.clone(), l.to.clone())).chain(feeds).map(|(from, to)| LinkPlacement { link: link.clone(), from, to }).collect();
+    profile.placements.links = spec.graph.links.iter().map(|l| (l.from.clone(), l.to.clone())).chain(feeds).map(|(from, to)| LinkPlacement { link: link.clone().into(), from, to }).collect();
 }
 
 struct Fixture<'a> {
@@ -662,7 +664,7 @@ fn sb_35_no_single_instance() {
     let mut profile = distinct_instances(profile_binding(&["radio"]), &["radio"]);
     profile.bindings.insert(
         id("radio2"),
-        ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.provider"), feed: None, selector: [(id("instance"), Value::from("radio2".to_owned()))].into_iter().collect(), profile: None },
+        ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.provider").into(), feed: None, selector: [(id("instance"), Value::from("radio2".to_owned()))].into_iter().collect(), profile: None },
     );
     let result = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(matches!(
@@ -731,7 +733,7 @@ fn sb_39_the_guard_covers_every_matched_entry() {
     let profile = profile_binding(&["peripheral"]);
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     plan(&spec, &profile, &admission, &fx.inputs(&providers)).expect("this Run's");
-    let report = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let tampered = |edit: &dyn Fn(&mut ezsdr_kernel::binding::AdmissionResult)| {
         let mut a = admission.clone();
         edit(&mut a);
@@ -789,7 +791,7 @@ fn sb_41_a_resource_with_no_report_is_refused() {
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("admitted");
-    let report = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     for reports in [vec![], vec![(id("other"), Ok(report()))]] {
         let err = collect_prepare(reports, &spec, &profile, &fx.inputs(&providers), &admission).expect_err("refused");
         let ezsdr_kernel::plan::PrepareError::Violations(v) = err else { panic!("violations") };
@@ -810,7 +812,7 @@ fn sb_41_sink_reports_are_required() {
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).unwrap();
-    let report = |name: &str| (id(name), Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() }));
+    let report = |name: &str| (id(name), Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() }));
     let err = collect_prepare(vec![report("radio")], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("one report per lifecycle fragment");
     assert!(matches!(err, ezsdr_kernel::plan::PrepareError::Violations(v)
         if v.iter().any(|x| x.reason == "SB-41: no PrepareReport for fragment rec")));
@@ -983,6 +985,7 @@ fn sb_30_admission_check_runs_at_three_points() {
             reason: "snapped to a multiple of 20".to_owned(),
         }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let err = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &tight, &fx.inputs(&providers), &admission).expect_err("prepare ran the check against the applied configuration");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = err else { panic!("violations") };
@@ -1279,7 +1282,7 @@ fn sb_41_prepare_reports_one_per_fragment() {
     let profile = distinct_instances(profile_binding(&names), &names);
     let devices: Vec<TestProvider> = names.iter().zip(1..).map(|(n, count)| TestProvider::new(n, count)).collect();
     let providers: BTreeMap<Ident, &dyn Provider> = names.iter().zip(&devices).map(|(n, p)| (id(n), p as &dyn Provider)).collect();
-    let report = |count: i64| PrepareReport { effective: [(key("test.count"), Value::from(count))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = |count: i64| PrepareReport { effective: [(key("test.count"), Value::from(count))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let handed = vec![(id("c"), report(3)), (id("a"), report(1)), (id("b"), report(2))];
     let reports = prepared(handed.iter().cloned().map(|(f, r)| (f, Ok(r))).collect(), &Fixture::new(), &spec, &profile, &providers).expect("one report per fragment");
     assert_eq!(reports, handed.into_iter().collect::<BTreeMap<_, _>>());
@@ -1287,7 +1290,7 @@ fn sb_41_prepare_reports_one_per_fragment() {
 
 #[test]
 fn sb_42_fragment_failure_fails_the_transaction() {
-    let ok = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let ok = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     // The double's injected failure at `prepare`, without a full PrepareContext.
     let provider = TestProvider::new("c", 2).failing_at(FailAt::Prepare);
     assert_eq!(provider.fail_at, FailAt::Prepare);
@@ -1738,7 +1741,7 @@ fn rs_12_a_session_compiles_through_the_whole_pipeline() {
     profile.bindings.insert(
         id("recorder"),
         ezsdr_kernel::binding::Binding {
-            module: mref("ezsdr.test.sink"),
+            module: mref("ezsdr.test.sink").into(),
             feed: Some(ezsdr_kernel::spec::SinkFeed { port: PortRef { component: id("radio"), port: id("rx") }, policy: BackPressure::DropOldest, capacity: 4 }),
             selector: BTreeMap::new(),
             profile: None,
@@ -1786,8 +1789,8 @@ fn rs_12_a_multi_role_module_is_bound_once_per_role() {
     let providers = one_provider("radio", &p);
     let feed = ezsdr_kernel::spec::SinkFeed { port: PortRef { component: id("radio"), port: id("rx") }, policy: BackPressure::DropOldest, capacity: 4 };
     let mut profile = profile_binding(&["radio"]);
-    profile.bindings.get_mut(&id("radio")).expect("bound").module = rr.clone();
-    profile.bindings.insert(id("rec"), ezsdr_kernel::binding::Binding { module: rr.clone(), feed: Some(feed.clone()), selector: BTreeMap::new(), profile: None });
+    profile.bindings.get_mut(&id("radio")).expect("bound").module = rr.clone().into();
+    profile.bindings.insert(id("rec"), ezsdr_kernel::binding::Binding { module: rr.clone().into(), feed: Some(feed.clone()), selector: BTreeMap::new(), profile: None });
     // Bound once per role: `radio` is the resource, `rec` the output.
     let spec = ezsdr_kernel::session::implicit_spec(&profile, &fx.registry, &providers, &sinks, &Default::default()).expect("builds the implicit Spec");
     assert_eq!(spec.resources.keys().collect::<Vec<_>>(), [&id("radio")]);
@@ -1800,7 +1803,7 @@ fn rs_12_a_multi_role_module_is_bound_once_per_role() {
     // Bound once with a `feed`, the name plays Sink only — not a resource and an
     // output at once — and its feed then names a resource that is not there.
     let mut once = profile_binding(&[]);
-    once.bindings.insert(id("radio"), ezsdr_kernel::binding::Binding { module: rr.clone(), feed: Some(feed), selector: BTreeMap::new(), profile: None });
+    once.bindings.insert(id("radio"), ezsdr_kernel::binding::Binding { module: rr.clone().into(), feed: Some(feed), selector: BTreeMap::new(), profile: None });
     let sinks_once: BTreeMap<Ident, &dyn ezsdr_kernel::module_api::Sink> = [(id("radio"), &sink as &dyn ezsdr_kernel::module_api::Sink)].into_iter().collect();
     let spec = ezsdr_kernel::session::implicit_spec(&once, &fx.registry, &providers, &sinks_once, &Default::default()).expect("builds");
     assert!(spec.resources.is_empty() && spec.outputs.len() == 1, "{spec:?}");
@@ -1816,8 +1819,8 @@ fn rs_12_a_multi_role_module_is_bound_once_per_role() {
     let p2 = TestProvider::new("radio", 2).with_module(px.clone());
     let providers2 = one_provider("radio", &p2);
     let mut fpga = profile_binding(&["radio"]);
-    fpga.bindings.get_mut(&id("radio")).expect("bound").module = px.clone();
-    fpga.bindings.insert(id("fpga"), ezsdr_kernel::binding::Binding { module: px, feed: None, selector: BTreeMap::new(), profile: None });
+    fpga.bindings.get_mut(&id("radio")).expect("bound").module = px.clone().into();
+    fpga.bindings.insert(id("fpga"), ezsdr_kernel::binding::Binding { module: px.into(), feed: None, selector: BTreeMap::new(), profile: None });
     fpga.placements.islands.push(IslandDecl { id: ezsdr_kernel::id::IslandId::local(0), executor: id("fpga"), components: Vec::new(), affinity: None, rt_policy: None });
     let no_sinks: BTreeMap<Ident, &dyn ezsdr_kernel::module_api::Sink> = BTreeMap::new();
     let spec = ezsdr_kernel::session::implicit_spec(&fpga, &fx.registry, &providers2, &no_sinks, &Default::default()).expect("the Island's executor name is not a resource");
@@ -1922,7 +1925,7 @@ fn ma_39_plan_admits_a_real_graph_and_refuses_a_misplaced_component() {
         params: BTreeMap::new(),
     });
     let mut bound_sink = profile.clone();
-    bound_sink.bindings.insert(id("capture0"), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.sink"), feed: None, selector: BTreeMap::new(), profile: None });
+    bound_sink.bindings.insert(id("capture0"), ezsdr_kernel::binding::Binding { module: mref("ezsdr.test.sink").into(), feed: None, selector: BTreeMap::new(), profile: None });
     let mut fx2 = Fixture::new();
     fx2.sinks = sinks;
     let refused = validate_then_plan(&blocking, &bound_sink, &fx2.inputs(&providers));
@@ -2185,6 +2188,7 @@ fn sb_30_prepare_runs_the_checks_against_the_applied_configuration() {
         effective: [(key("test.grid"), Value::num(applied).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(requested).unwrap(), applied: Value::num(applied).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let spec = spec_for(19.5);
     assert!(prepared(vec![(id("radio"), Ok(coerced(19.5, 20.0)))], &fx, &spec, &profile, &providers).is_ok());
@@ -2198,6 +2202,7 @@ fn sb_30_prepare_runs_the_checks_against_the_applied_configuration() {
         effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(40.0).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     // SB-46 names "the stage", not "the validate stage". To reach the **prepare**
     // stage the Spec must pass `validate` — so it asks for a value the node satisfies
@@ -2258,6 +2263,7 @@ fn sb_46_a_rejected_coercion_records_the_specs_request_at_prepare() {
             effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(),
             coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(requested).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() }],
             warnings: Vec::new(),
+            components: Default::default(),
         };
         collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission)
     };
@@ -2300,9 +2306,10 @@ fn sb_46_a_rejected_coercion_of_a_sink_records_its_params_value_at_prepare() {
     fx.sinks.insert(id("rec"), &sink);
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let coercion = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(40.0).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() };
-    let rec_report = PrepareReport { effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(), coercions: vec![coercion], warnings: Vec::new() };
+    let rec_report =
+        PrepareReport { effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(), coercions: vec![coercion], warnings: Vec::new(), components: Default::default() };
     let failed = prepared(vec![(id("radio"), Ok(empty())), (id("rec"), Ok(rec_report))], &fx, &spec, &profile, &providers).expect_err("`test.grid` defaults to `reject`");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "the Sink's rejected coercion is the only violation, so the Provider's report is fine: {v:?}");
@@ -2330,10 +2337,11 @@ fn sb_6a_a_sinks_coercion_keeps_sb_46s_path_even_when_it_changes_nothing() {
     fx.sinks.insert(id("rec"), &sink);
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let changed = next_up(40.0);
     let coercion = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(40.0).unwrap(), applied: Value::num(changed).unwrap(), reason: "a change of one ulp".to_owned() };
-    let rec_report = PrepareReport { effective: [(key("test.grid"), Value::num(changed).unwrap())].into_iter().collect(), coercions: vec![coercion], warnings: Vec::new() };
+    let rec_report =
+        PrepareReport { effective: [(key("test.grid"), Value::num(changed).unwrap())].into_iter().collect(), coercions: vec![coercion], warnings: Vec::new(), components: Default::default() };
     let reports = prepared(vec![(id("radio"), Ok(empty())), (id("rec"), Ok(rec_report))], &fx, &spec, &profile, &providers).expect("a Sink's coercion is SB-46's, and `accept` takes it");
     assert_eq!(reports[&id("rec")].coercions.len(), 1, "and records it");
 }
@@ -2381,6 +2389,7 @@ fn sb_44_a_coercion_with_a_false_requested_is_refused_at_prepare() {
         effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(7.0).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let check = |v: &[ezsdr_kernel::binding::Violation]| {
         assert_eq!(v.len(), 1, "the false request is the only violation, not also SB-46's: {v:?}");
@@ -2428,9 +2437,9 @@ fn sb_44_a_coercion_of_a_sink_with_a_false_requested_is_refused_at_prepare() {
     fx.sinks.insert(id("rec"), &sink);
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let coercion = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(7.0).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() };
-    let rec_report = PrepareReport { effective: BTreeMap::new(), coercions: vec![coercion], warnings: Vec::new() };
+    let rec_report = PrepareReport { effective: BTreeMap::new(), coercions: vec![coercion], warnings: Vec::new(), components: Default::default() };
     let failed = prepared(vec![(id("radio"), Ok(empty())), (id("rec"), Ok(rec_report))], &fx, &spec, &profile, &providers).expect_err("a false `requested` is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "the false request is the only violation, not also SB-46's: {v:?}");
@@ -2458,6 +2467,7 @@ fn sb_44_a_coercion_that_applies_another_value_than_coerce_returned_is_refused_a
         effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(19.5).unwrap(), applied: Value::num(applied).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let reports = collect_prepare(vec![(id("radio"), Ok(report(20.0)))], &spec, &profile, &fx.inputs(&providers), &admission).expect("a coercion that applies what `coerce` returned stays accepted");
     assert_eq!(reports[&id("radio")].coercions[0].applied, Value::num(20.0).unwrap());
@@ -2503,6 +2513,7 @@ fn sb_44_a_coercion_with_no_preview_applies_the_reports_effective_value() {
         effective: [(key("test.grid"), Value::num(effective).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(applied).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     collect_prepare(vec![(id("radio"), Ok(report(40.0, 40.0)))], &spec, &profile, &fx.inputs(&providers), &admission).expect("a coercion that agrees with `effective` stays accepted");
     let failed = collect_prepare(vec![(id("radio"), Ok(report(20.0, 40.0)))], &rejecting, &profile, &fx.inputs(&providers), &rejecting_admission)
@@ -2532,6 +2543,7 @@ fn sb_44_a_coercion_of_a_key_with_no_exact_request_is_not_checked() {
         effective: [(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(7.0).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let reports = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect("no exact request, so the Module's `requested` is not checked");
     assert_eq!(reports[&id("radio")].coercions[0].requested, Value::num(7.0).unwrap(), "the Module's own value is kept");
@@ -2667,7 +2679,7 @@ fn sb_22a_one_namespace_refuses_a_collision() {
     fx2.authorities.insert(id("exec"), fx2.authorities[&id("proc")].clone());
     let own = |name: &str| {
         let mut profile = profile_binding(&["radio"]);
-        profile.bindings.insert(id(name), ezsdr_kernel::binding::Binding { module: sim.clone(), ..bind("ezsdr.test.sink") });
+        profile.bindings.insert(id(name), ezsdr_kernel::binding::Binding { module: sim.clone().into(), ..bind("ezsdr.test.sink") });
         profile.authority = id(name);
         profile
     };
@@ -2769,7 +2781,7 @@ fn ma_12_a_widening_effective_is_refused_at_prepare() {
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
 
     // The node declares `test.count` as exactly 2; a report claiming 7 widens it.
-    let widened = PrepareReport { effective: [(key("test.count"), Value::from(7))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let widened = PrepareReport { effective: [(key("test.count"), Value::from(7))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let failed = collect_prepare(vec![(id("radio"), Ok(widened))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("a widening is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     // One bad key, one violation (SB-44a): the narrowing refusal, not the re-match as well.
@@ -2778,7 +2790,8 @@ fn ma_12_a_widening_effective_is_refused_at_prepare() {
 
     // A list is no capability value at all, and SB-6's kind check (P1, P3) refuses it
     // before MA-12's loop — the wrong-kind path returns without reaching it (F1).
-    let listed = PrepareReport { effective: [(key("test.count"), Value::List(vec![Scalar::from(2)]))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let listed =
+        PrepareReport { effective: [(key("test.count"), Value::List(vec![Scalar::from(2)]))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let failed = collect_prepare(vec![(id("radio"), Ok(listed))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("a list is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert!(v.iter().any(|x| x.key == Some(key("test.count")) && x.reason.starts_with("SB-6: ") && x.reason.contains("List")), "{v:?}");
@@ -2798,17 +2811,18 @@ fn ma_12_a_widening_effective_is_refused_at_prepare() {
     let ext_providers = one_provider("radio", &ext_p);
     let ext_admission = validate(&ext_spec, &ext_profile, &ext_fx.inputs(&ext_providers)).expect("an ext capability admits");
     assert!(ext_admission.is_admitted(), "{ext_admission:?}");
-    let ext_listed = PrepareReport { effective: [(ext.clone(), Value::List(vec![Scalar::from(1)]))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let ext_listed =
+        PrepareReport { effective: [(ext.clone(), Value::List(vec![Scalar::from(1)]))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let failed = collect_prepare(vec![(id("radio"), Ok(ext_listed))], &ext_spec, &ext_profile, &ext_fx.inputs(&ext_providers), &ext_admission).expect_err("a list is refused by MA-12");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "the narrowing refusal is the key's alone: {v:?}");
     assert!(v[0].reason.contains("is a scalar"), "{v:?}");
     assert!(!v.iter().any(|x| x.reason.starts_with("SB-6:")), "{v:?}");
-    let ext_exact = PrepareReport { effective: [(ext, Value::from(1))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let ext_exact = PrepareReport { effective: [(ext, Value::from(1))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     assert!(collect_prepare(vec![(id("radio"), Ok(ext_exact))], &ext_spec, &ext_profile, &ext_fx.inputs(&ext_providers), &ext_admission).is_ok());
 
     // The declared value itself passes both.
-    let exact = PrepareReport { effective: [(key("test.count"), Value::from(2))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let exact = PrepareReport { effective: [(key("test.count"), Value::from(2))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     assert!(collect_prepare(vec![(id("radio"), Ok(exact))], &spec, &profile, &fx.inputs(&providers), &admission).is_ok());
 }
 
@@ -2822,7 +2836,12 @@ fn ma_12_a_narrowing_violation_records_the_specs_request_and_the_reported_value(
     let profile = profile_binding(&["radio"]);
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    let report = |effective: &[(&str, Value)]| PrepareReport { effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = |effective: &[(&str, Value)]| PrepareReport {
+        effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(),
+        coercions: Vec::new(),
+        warnings: Vec::new(),
+        components: Default::default(),
+    };
 
     // The Spec asks `Eq(2)`: the widening and the constraint the reported 7 no longer
     // satisfies are one bad key, so the narrowing refusal alone is reported.
@@ -2861,7 +2880,12 @@ fn ma_12_a_rematch_violation_records_the_specs_request_and_the_reported_value() 
     // The node declares a range wider than the Spec's constraint, so a report inside it is no widening and only the re-match judges it.
     let p = TestProvider::new("radio", 2).with_range_capability("test.count", 0, 10);
     let providers = one_provider("radio", &p);
-    let report = |effective: &[(&str, Value)]| PrepareReport { effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = |effective: &[(&str, Value)]| PrepareReport {
+        effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(),
+        coercions: Vec::new(),
+        warnings: Vec::new(),
+        components: Default::default(),
+    };
 
     // `Eq(2)`: the re-match is the only half that fires.
     let mut req = resource("test.device", &[]);
@@ -2902,7 +2926,8 @@ fn ma_12_a_list_effective_for_an_undeclared_coercible_key_is_refused_by_the_rema
     let p = TestProvider::new("radio", 2).with_applied("test.list", Value::List(vec![Scalar::from(1)]));
     let providers = one_provider("radio", &p);
     let spec = spec_with([(id("radio"), resource("test.device", &[("test.list", Constraint::Present {})]))].into_iter().collect());
-    let report = PrepareReport { effective: [(key("test.list"), Value::List(vec![Scalar::from(1)]))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let report =
+        PrepareReport { effective: [(key("test.list"), Value::List(vec![Scalar::from(1)]))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let failed = prepared(vec![(id("radio"), Ok(report))], &fx, &spec, &profile, &providers).expect_err("a list cannot satisfy Present at the re-match");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "{v:?}");
@@ -2930,7 +2955,7 @@ fn ma_12_two_resources_naming_one_key_do_not_refuse_each_other() {
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(admission.is_admitted());
 
-    let report = |n: i64| PrepareReport { effective: [(key("test.count"), Value::from(n))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = |n: i64| PrepareReport { effective: [(key("test.count"), Value::from(n))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     // Each report states exactly what its own node declares.
     let reports =
         collect_prepare(vec![(id("a"), Ok(report(2))), (id("b"), Ok(report(4)))], &spec, &profile, &fx.inputs(&providers), &admission).expect("two resources, each satisfied by its own node");
@@ -3034,6 +3059,7 @@ fn sb_6_a_prepare_kind_refusal_records_the_specs_request_and_not_the_reported_va
         effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(),
         coercions,
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = prepared(vec![(id("radio"), Ok(report(&[("test.grid", Value::from("twenty"))], Vec::new())))], &fx, &spec, &profile, &providers).expect_err("a wrong-kind effective is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3082,8 +3108,13 @@ fn sb_6_a_sink_kind_refusal_at_prepare_records_its_params_value() {
     fx.sinks.insert(id("rec"), &sink);
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
-    let report = |effective: &[(&str, Value)]| PrepareReport { effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let empty = || PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
+    let report = |effective: &[(&str, Value)]| PrepareReport {
+        effective: effective.iter().map(|(k, v)| (key(k), v.clone())).collect(),
+        coercions: Vec::new(),
+        warnings: Vec::new(),
+        components: Default::default(),
+    };
     let failed =
         prepared(vec![(id("radio"), Ok(empty())), (id("rec"), Ok(report(&[("test.grid", Value::from("twenty"))])))], &fx, &spec, &profile, &providers).expect_err("a wrong-kind effective is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3122,8 +3153,12 @@ fn sb_6_a_prepare_kind_refusal_is_returned_before_a_registered_check_runs() {
     let spec = minimal_spec();
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
-    let refused =
-        PrepareReport { effective: [(key("test.gain"), Value::Map([("\u{e9}".to_owned(), Scalar::Int(1))].into_iter().collect()))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let refused = PrepareReport {
+        effective: [(key("test.gain"), Value::Map([("\u{e9}".to_owned(), Scalar::Int(1))].into_iter().collect()))].into_iter().collect(),
+        coercions: Vec::new(),
+        warnings: Vec::new(),
+        components: Default::default(),
+    };
     let failed = prepared(vec![(id("radio"), Ok(refused))], &fx, &spec, &profile, &providers).expect_err("the wrong-kind report is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "{v:?}");
@@ -3134,7 +3169,7 @@ fn sb_6_a_prepare_kind_refusal_is_returned_before_a_registered_check_runs() {
 
     // Control: the same check runs once on a value of the declared kind, so the
     // counter is shown to observe calls.
-    let valid = PrepareReport { effective: [(key("test.gain"), Value::num(2.5).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let valid = PrepareReport { effective: [(key("test.gain"), Value::num(2.5).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     prepared(vec![(id("radio"), Ok(valid))], &fx, &spec, &profile, &providers).expect("a value of the declared kind passes");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the check runs, so the counter observes calls");
 }
@@ -3215,6 +3250,7 @@ fn sb_46_an_accepted_coercion_survives_prepare() {
             reason: "snapped to a multiple of 20".to_owned(),
         }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let reports = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect("an accepted coercion is applied and recorded, not refused");
     assert_eq!(reports[&id("radio")].effective[&key("test.grid")], Value::num(20.0).unwrap());
@@ -3232,6 +3268,7 @@ fn sb_46_an_accepted_coercion_survives_prepare() {
             reason: "claims 20 and applies 40".to_owned(),
         }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = collect_prepare(vec![(id("radio"), Ok(disagreeing))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("the applied value is not the one `coerce` returned");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3244,7 +3281,7 @@ fn sb_46_an_accepted_coercion_survives_prepare() {
     let count_spec = spec_with([(id("radio"), counted)].into_iter().collect());
     let count_admission = validate(&count_spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(count_admission.coercions_preview.is_empty(), "satisfied directly (SB-6)");
-    let undeclared = PrepareReport { effective: [(key("test.count"), Value::from(9))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let undeclared = PrepareReport { effective: [(key("test.count"), Value::from(9))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let failed = collect_prepare(vec![(id("radio"), Ok(undeclared))], &count_spec, &profile, &fx.inputs(&providers), &count_admission).expect_err("an undeclared change is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert!(v.len() == 1 && v[0].reason.starts_with("MA-12: ") && !v[0].reason.contains("re-match"), "{v:?}");
@@ -3274,6 +3311,7 @@ fn sb_44_a_preview_mismatch_records_the_specs_request_and_the_reported_value() {
             reason: "claims 20 and applies 40".to_owned(),
         }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("the applied value is not the one `coerce` returned");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3345,6 +3383,7 @@ fn sb_44_a_provider_may_not_exempt_a_key_by_declaring_a_coercion() {
             reason: "documents 20 and applies 100".to_owned(),
         }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = collect_prepare(vec![(id("radio"), Ok(lying))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("the applied value is not the documented one");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3363,6 +3402,7 @@ fn sb_44_a_provider_may_not_exempt_a_key_by_declaring_a_coercion() {
         effective: [(key("test.grid"), Value::num(100.0).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(100.0).unwrap(), reason: "invented at prepare".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = collect_prepare(vec![(id("radio"), Ok(invented))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("a Spec asking Eq(20.0) may not run at 100");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3638,6 +3678,7 @@ fn sb_44_a_the_first_check_that_refuses_a_key_wins() {
         effective: [(key(effective.0), effective.1)].into_iter().collect(),
         coercions: vec![coercion],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let refusals = |spec: &ExperimentSpec, report: PrepareReport| {
         let admission = validate(spec, &profile, &fx.inputs(&providers)).expect("validates");
@@ -3706,7 +3747,12 @@ fn sb_44_a_kind_refusal_in_one_fragment_leaves_another_fragments_mismatch_refuse
     let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &pa as &dyn Provider), (id("b"), &pb as &dyn Provider)].into_iter().collect();
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert_eq!(admission.coercions_preview.len(), 1, "only `b` is coerced");
-    let report = |effective: Value, coercions: Vec<ezsdr_kernel::spec::Coercion>| PrepareReport { effective: [(key("test.grid"), effective)].into_iter().collect(), coercions, warnings: Vec::new() };
+    let report = |effective: Value, coercions: Vec<ezsdr_kernel::spec::Coercion>| PrepareReport {
+        effective: [(key("test.grid"), effective)].into_iter().collect(),
+        coercions,
+        warnings: Vec::new(),
+        components: Default::default(),
+    };
     let coercion = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(19.5).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() };
     let reports = vec![(id("a"), Ok(report(Value::from("twenty"), Vec::new()))), (id("b"), Ok(report(Value::num(40.0).unwrap(), vec![coercion])))];
     let failed = collect_prepare(reports, &spec, &profile, &fx.inputs(&providers), &admission).expect_err("both reports are refused");
@@ -3733,6 +3779,7 @@ fn sb_44_a_coercion_whose_key_the_report_has_no_effective_for_is_refused_at_prep
         effective: BTreeMap::new(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(40.0).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("a coercion with no effective value for its key");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3761,6 +3808,7 @@ fn sb_44_a_report_that_omits_a_previewed_key_from_effective_is_refused_at_prepar
         effective: effective.into_iter().map(|v| (key("test.grid"), v)).chain([(key("test.count"), Value::from(2))]).collect(),
         coercions,
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let failed = collect_prepare(vec![(id("radio"), Ok(report(None, Vec::new())))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("the previewed key has no effective value");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3793,6 +3841,7 @@ fn sb_44_a_previewed_key_is_omitted_beside_a_matching_prepare_coercion() {
         effective: effective.into_iter().map(|v| (key("test.grid"), v)).collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(19.5).unwrap(), applied, reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let refusals = |report: PrepareReport| {
         let failed = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("refused");
@@ -3849,6 +3898,7 @@ fn sb_44_a_preview_is_looked_up_per_resource_and_key_by_both_callers() {
         effective: [(key("test.grid"), Value::num(applied).unwrap())].into_iter().collect(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(requested).unwrap(), applied: Value::num(applied).unwrap(), reason: "snapped".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let reports = vec![(id("a"), Ok(report(19.5, 20.0))), (id("b"), Ok(report(39.5, 40.0)))];
     collect_prepare(reports, &spec, &profile, &fx.inputs(&providers), &admission).expect("each resource applies its own preview");
@@ -3894,9 +3944,10 @@ fn sb_44_a_coercion_is_charged_only_to_the_resource_it_was_computed_for() {
                     reason: "snapped to a multiple of 20".to_owned(),
                 }],
                 warnings: Vec::new(),
+                components: Default::default(),
             }),
         ),
-        (id("b"), Ok(PrepareReport { effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() })),
+        (id("b"), Ok(PrepareReport { effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })),
     ];
     let reports = collect_prepare(reports, &spec, &profile, &fx.inputs(&providers), &admission).expect("`b` applied what it asked for and is not charged with `a`'s coercion");
     assert_eq!(reports.len(), 2);
@@ -3915,9 +3966,10 @@ fn sb_44_a_coercion_is_charged_only_to_the_resource_it_was_computed_for() {
                     reason: "claims 20 and applies 100".to_owned(),
                 }],
                 warnings: Vec::new(),
+                components: Default::default(),
             }),
         ),
-        (id("b"), Ok(PrepareReport { effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() })),
+        (id("b"), Ok(PrepareReport { effective: [(key("test.grid"), Value::num(40.0).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })),
     ];
     let err = collect_prepare(disagreeing, &spec, &profile, &fx.inputs(&providers), &admission).expect_err("SB-44 still refuses the resource the preview is about");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = err else { panic!("expected violations") };
@@ -4137,6 +4189,7 @@ fn sb_44_a_coercion_of_an_unrequested_key_is_refused_at_prepare() {
         effective: BTreeMap::new(),
         coercions: vec![ezsdr_kernel::spec::Coercion { key: key("test.flag"), requested: Value::from(false), applied: Value::from(true), reason: "a key the request does not name".to_owned() }],
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let err = collect_prepare(vec![(id("radio"), Ok(stray))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("a coercion of a key the request does not name");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = err else { panic!("violations") };
@@ -4156,7 +4209,7 @@ fn sb_44_a_coercion_of_an_unrequested_key_is_refused_at_prepare() {
 
     // Two distinct stray keys: one violation per key.
     let coercion = |k: &str| ezsdr_kernel::spec::Coercion { key: key(k), requested: Value::from(false), applied: Value::from(true), reason: "a key the request does not name".to_owned() };
-    let two = PrepareReport { effective: BTreeMap::new(), coercions: vec![coercion("test.flag"), coercion("test.other")], warnings: Vec::new() };
+    let two = PrepareReport { effective: BTreeMap::new(), coercions: vec![coercion("test.flag"), coercion("test.other")], warnings: Vec::new(), components: Default::default() };
     let err = collect_prepare(vec![(id("radio"), Ok(two))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("two strays");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = err else { panic!("violations") };
     assert_eq!(v.len(), 2, "{v:?}");
@@ -4184,6 +4237,7 @@ fn sb_30_prepare_refuses_an_admission_result_from_another_spec() {
         effective: [(key("test.grid"), Value::num(999.0).unwrap())].into_iter().collect(),
         coercions: Vec::new(),
         warnings: Vec::new(),
+        components: Default::default(),
     };
     let real = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     collect_prepare(vec![(id("radio"), Ok(report()))], &spec, &profile, &fx.inputs(&providers), &real).expect_err("the real admission catches it");
@@ -4845,7 +4899,7 @@ fn sb_39_plan_refuses_a_pdu_to_cf32_edge_on_its_own() {
 
 /// A binding with no selector, profile or feed (SB-22).
 fn bind(module: &str) -> ezsdr_kernel::binding::Binding {
-    ezsdr_kernel::binding::Binding { module: mref(module), feed: None, selector: BTreeMap::new(), profile: None }
+    ezsdr_kernel::binding::Binding { module: mref(module).into(), feed: None, selector: BTreeMap::new(), profile: None }
 }
 
 /// An Island's entry for `component`, in memory domain 0 (SB-25, MA-38).
@@ -5016,7 +5070,7 @@ fn sb_22b_spec_run_slots() {
     profile.bindings.insert(id("rec"), bind("ezsdr.test.sink"));
     bind_exec(&mut profile);
     profile.placements.islands = vec![island(0, "exec"), island(1, "exec")];
-    profile.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim, ..bind("ezsdr.test.sink") });
+    profile.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim.into(), ..bind("ezsdr.test.sink") });
     profile.authority = id("sim");
     select_test_links(&spec, &mut profile);
     let p = TestProvider::new("radio", 2);
@@ -5048,7 +5102,7 @@ fn sb_22c_session_derivation_table() {
     bind_exec(&mut profile); // row 1
     profile.placements.islands.push(island(0, "exec"));
     profile.bindings.insert(id("rec"), ezsdr_kernel::binding::Binding { feed: Some(radio_feed(4)), ..bind("ezsdr.test.sink") }); // row 2
-    profile.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim, ..bind("ezsdr.test.sink") }); // row 4
+    profile.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim.into(), ..bind("ezsdr.test.sink") }); // row 4
     profile.authority = id("sim");
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
@@ -5095,13 +5149,13 @@ fn sb_22c_session_derivation_table() {
     let v9 = ModuleRef { id: mid("ezsdr.test.sink"), version: ezsdr_kernel::module_api::Version::new(9, 0, 0) };
     let unregistered_sink = |p: &BindingProfile| {
         let mut p = p.clone();
-        p.bindings.get_mut(&id("rec")).expect("bound").module = v9.clone();
+        p.bindings.get_mut(&id("rec")).expect("bound").module = v9.clone().into();
         p
     };
     let reason = refusal(ezsdr_kernel::session::implicit_spec(&unregistered_sink(&profile), &fx.registry, &providers, &sinks, &Default::default()));
-    assert!(reason.contains("SB-22e: binding rec names Module ezsdr.test.sink 9.0.0, which is not registered"), "{reason}");
+    assert!(reason.contains("SB-22e: binding rec needs ezsdr.test.sink ^9.0.0; registered: 1.0.0"), "{reason}");
     let mut not_a_sink = profile.clone();
-    not_a_sink.bindings.get_mut(&id("rec")).expect("bound").module = mref("ezsdr.test.provider");
+    not_a_sink.bindings.get_mut(&id("rec")).expect("bound").module = mref("ezsdr.test.provider").into();
     let e = ezsdr_kernel::session::implicit_spec(&not_a_sink, &fx.registry, &providers, &no_sinks, &Default::default()).expect_err("role before instance");
     assert!(matches!(&e, SpecError::WrongBindingRole { expected, .. } if expected == "Sink"), "{e:?}");
     assert!(refusal(ezsdr_kernel::session::implicit_spec(&profile, &fx.registry, &providers, &no_sinks, &Default::default())).contains("SB-22f: no Sink instance for binding rec"));
@@ -5170,7 +5224,7 @@ fn sb_22d_exactly_the_slots_are_bound() {
     let ghost = ModuleRef { id: mid("ezsdr.test.provider"), version: ezsdr_kernel::module_api::Version::new(9, 9, 9) };
     for (name, module) in [("spare", mref("ezsdr.test.provider")), ("exec2", mref("ezsdr.test.executor")), ("ghost", ghost)] {
         let mut profile = profile_binding(&["radio"]);
-        profile.bindings.insert(id(name), ezsdr_kernel::binding::Binding { module, ..bind("ezsdr.test.provider") });
+        profile.bindings.insert(id(name), ezsdr_kernel::binding::Binding { module: module.into(), ..bind("ezsdr.test.provider") });
         let reason = refusal(validate(&spec, &profile, &fx.inputs(&providers)));
         assert!(reason.contains(&format!("SB-22d: binding {name} plays no role in this Run")), "{name}: {reason}");
     }
@@ -5198,7 +5252,7 @@ fn sb_22e_the_module_holds_the_role() {
     // A registered Module without the role, for each kind of slot.
     let spec = minimal_spec();
     let mut as_sink = profile_binding(&["radio"]);
-    as_sink.bindings.get_mut(&id("radio")).expect("bound").module = mref("ezsdr.test.sink");
+    as_sink.bindings.get_mut(&id("radio")).expect("bound").module = mref("ezsdr.test.sink").into();
     wrong(validate(&spec, &as_sink, &fx.inputs(&providers)), "radio", "Provider");
     let mut with_output = spec.clone();
     with_output.outputs.push(output("rec"));
@@ -5223,17 +5277,17 @@ fn sb_22e_the_module_holds_the_role() {
     let plain = TestProvider::new("radio", 2).with_module(only.clone());
     let plain_providers = one_provider("radio", &plain);
     let mut rides = profile_binding(&["radio"]);
-    rides.bindings.get_mut(&id("radio")).expect("bound").module = only;
+    rides.bindings.get_mut(&id("radio")).expect("bound").module = only.into();
     wrong(validate(&spec, &rides, &fx2.inputs(&plain_providers)), "radio", "Authority");
 
     // A version nobody registered is refused as such, with one error on both Run kinds
     // (it used to be `WrongBindingRole` on one and `Structural` on the other).
     let v2 = ModuleRef { id: mid("ezsdr.test.provider"), version: ezsdr_kernel::module_api::Version::new(2, 0, 0) };
     let mut unregistered = profile_binding(&["radio"]);
-    unregistered.bindings.get_mut(&id("radio")).expect("bound").module = v2.clone();
+    unregistered.bindings.get_mut(&id("radio")).expect("bound").module = v2.clone().into();
     let p2 = TestProvider::new("radio", 2).with_module(v2);
     let providers2 = one_provider("radio", &p2);
-    let want = "SB-22e: binding radio names Module ezsdr.test.provider 2.0.0, which is not registered";
+    let want = "SB-22e: binding radio needs ezsdr.test.provider ^2.0.0; registered: 1.0.0";
     assert!(refusal(validate(&spec, &unregistered, &fx.inputs(&providers2))).contains(want));
     let no_sinks: BTreeMap<Ident, &dyn ezsdr_kernel::module_api::Sink> = BTreeMap::new();
     assert!(refusal(ezsdr_kernel::session::implicit_spec(&unregistered, &fx.registry, &providers2, &no_sinks, &Default::default())).contains(want));
@@ -5253,7 +5307,7 @@ fn sb_22f_the_runtime_supplies_each_slot_at_its_version() {
     assert!(refusal(validate(&spec, &profile, &fx.inputs(&none))).contains("SB-22f: no Provider instance for binding radio"));
     let other = TestProvider::new("radio", 2).with_module(v11.clone());
     let reason = refusal(validate(&spec, &profile, &fx.inputs(&one_provider("radio", &other))));
-    assert!(reason.contains("SB-22f: binding radio names Module ezsdr.test.provider 1.0.0, but its Provider instance is ezsdr.test.provider 1.1.0"), "{reason}");
+    assert!(reason.contains("SB-22f: binding radio resolves to Module ezsdr.test.provider 1.0.0, but its Provider instance is ezsdr.test.provider 1.1.0"), "{reason}");
 
     // A Sink.
     let mut with_output = spec.clone();
@@ -5301,11 +5355,11 @@ fn sb_22f_the_runtime_supplies_each_slot_at_its_version() {
     let mut fx_auth = Fixture::new();
     fx_auth.authorities.get_mut(&id("radio")).expect("radio").module = v11.clone();
     let reason = refusal(validate(&spec, &profile, &fx_auth.inputs(&providers)));
-    assert!(reason.contains("SB-22f: binding radio names Module ezsdr.test.provider 1.0.0, but its Authority is ezsdr.test.provider 1.1.0"), "{reason}");
+    assert!(reason.contains("SB-22f: binding radio resolves to Module ezsdr.test.provider 1.0.0, but its Authority is ezsdr.test.provider 1.1.0"), "{reason}");
     let mut fx_sim = Fixture::new();
     let sim = with_sim_engine(&mut fx_sim, "sim");
     let mut own = profile_binding(&["radio"]);
-    own.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim, ..bind("ezsdr.test.sink") });
+    own.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim.into(), ..bind("ezsdr.test.sink") });
     own.authority = id("sim");
     validate_then_plan(&spec, &own, &fx_sim.inputs(&providers)).expect("its own version plans");
     fx_sim.authorities.get_mut(&id("sim")).expect("sim").module.version = ezsdr_kernel::module_api::Version::new(3, 0, 0);
@@ -5371,7 +5425,7 @@ fn sb_24_authority_is_named_and_rides_or_stands_alone() {
     let mut fx_sim = Fixture::new();
     let sim = with_sim_engine(&mut fx_sim, "sim");
     let mut own = profile_binding(&["radio"]);
-    own.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim.clone(), ..bind("ezsdr.test.sink") });
+    own.bindings.insert(id("sim"), ezsdr_kernel::binding::Binding { module: sim.clone().into(), ..bind("ezsdr.test.sink") });
     own.authority = id("sim");
     let built = validate_then_plan(&spec, &own, &fx_sim.inputs(&providers)).expect("plans");
     let fragment = built.fragments.iter().find(|f| f.id == id("sim")).expect("the Authority's own fragment");
@@ -5447,7 +5501,7 @@ fn sb_39_plan_reruns_the_structural_checks_and_refuses_a_stale_admission() {
     assert!(reason.contains("SB-39") && reason.contains("is not one its bound instance declares"), "{reason}");
     // `collect_prepare` applies the same guard, rather than skipping MA-12 and SB-44 for
     // a node it cannot find.
-    let report = PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let err = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &clean, &fx.inputs(&moved), &admission).expect_err("refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = err else { panic!("violations") };
     assert!(v.iter().any(|x| x.reason.contains("is not one its bound instance declares")), "{v:?}");
@@ -5500,7 +5554,7 @@ fn sb_30_the_check_sees_each_fragment_s_own_value() {
     let admitted_spec = spec_with([(id("a"), grid(20.0)), (id("b"), grid(20.0))].into_iter().collect());
     let admission = validate(&admitted_spec, &profile, &fx.inputs(&providers)).expect("runs");
     assert!(admission.is_admitted(), "{admission:?}");
-    let report = |v: f64| PrepareReport { effective: [(key("test.grid"), Value::num(v).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = |v: f64| PrepareReport { effective: [(key("test.grid"), Value::num(v).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     // The reports disagree with the requests on purpose: the check must judge what
     // each fragment applied, so the coercion check is the only other refusal.
     let err = collect_prepare(vec![(id("a"), Ok(report(40.0))), (id("b"), Ok(report(20.0)))], &admitted_spec, &profile, &fx.inputs(&providers), &admission)
@@ -5725,8 +5779,8 @@ fn sb_02a_a_numbered_key_reaches_every_key_position() {
     validate(&scheduled, &profile_binding(&["radio"]), &fx.inputs(&providers)).expect("the numbered declaration carries an update class");
     // `prepare` over the same Spec: the numbered key's value is the one the matcher
     // applied, and `effective` carries the concrete key.
-    let report = PrepareReport { effective: [(key("test.item0"), Value::from(3))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
-    let empty = PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() };
+    let report = PrepareReport { effective: [(key("test.item0"), Value::from(3))].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
+    let empty = PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     let reports = prepared(vec![(id("radio"), Ok(report)), (id("rec"), Ok(empty))], &fx, &spec, &profile, &providers).expect("prepare accepts the report");
     assert_eq!(reports[&id("radio")].effective[&key("test.item0")], Value::from(3));
 }
@@ -5859,7 +5913,7 @@ fn eq_num(x: f64) -> Constraint {
 }
 
 fn effective_of(pairs: &[(&str, f64)]) -> PrepareReport {
-    PrepareReport { effective: pairs.iter().map(|(k, v)| (key(k), Value::num(*v).unwrap())).collect(), coercions: Vec::new(), warnings: Vec::new() }
+    PrepareReport { effective: pairs.iter().map(|(k, v)| (key(k), Value::num(*v).unwrap())).collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() }
 }
 
 fn one_resource_spec(requires: &[(&str, Constraint)], policy: Option<CoercionPolicy>) -> ExperimentSpec {
@@ -6034,7 +6088,8 @@ fn ma_12_a_rematch_is_exact_for_a_non_coercible_or_extension_key() {
     let counted = TestProvider::new("radio", 2).with_range_capability("test.count", 0, 10);
     let counted_providers = one_provider("radio", &counted);
     let admission = validate(&spec, &profile, &fx.inputs(&counted_providers)).expect("validates");
-    let off_by_kind = PrepareReport { effective: [(key("test.count"), Value::num(2.0000000000001).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new() };
+    let off_by_kind =
+        PrepareReport { effective: [(key("test.count"), Value::num(2.0000000000001).unwrap())].into_iter().collect(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() };
     assert!(collect_prepare(vec![(id("radio"), Ok(off_by_kind))], &spec, &profile, &fx.inputs(&counted_providers), &admission).is_err());
 }
 
@@ -6074,6 +6129,7 @@ fn sb_44_exact_report_comparisons() {
         effective: [(key("test.grid"), Value::num(effective).unwrap())].into_iter().collect(),
         coercions,
         warnings: Vec::new(),
+        components: Default::default(),
     };
     // The preview governs `effective`: next_up(20) is not what `coerce` returned.
     let v = violations_of(
@@ -6119,7 +6175,12 @@ fn sb_44_a_reported_coercion_that_is_no_change_is_refused() {
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
     assert!(admission.is_admitted() && admission.coercions_preview.is_empty(), "{admission:?}");
     let reported = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(20.0).unwrap(), applied: Value::num(next_up(20.0)).unwrap(), reason: "a change of one ulp".to_owned() };
-    let report = PrepareReport { effective: [(key("test.grid"), Value::num(next_up(20.0)).unwrap())].into_iter().collect(), coercions: vec![reported.clone()], warnings: Vec::new() };
+    let report = PrepareReport {
+        effective: [(key("test.grid"), Value::num(next_up(20.0)).unwrap())].into_iter().collect(),
+        coercions: vec![reported.clone()],
+        warnings: Vec::new(),
+        components: Default::default(),
+    };
     let v = violations_of(collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("no change is refused"));
     let refusal = v.iter().find(|x| x.check == ns("ezsdr.coercion")).unwrap_or_else(|| panic!("{v:?}"));
     assert!(refusal.reason.starts_with("SB-44: ") && refusal.reason.contains("no change under SB-6a") && refusal.requested == Some(Value::num(20.0).unwrap()), "{refusal:?}");
@@ -6131,4 +6192,81 @@ fn sb_44_a_reported_coercion_that_is_no_change_is_refused() {
     assert!(admission.is_admitted() && admission.coercions_preview.len() == 1, "{admission:?}");
     let kind_only = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::from(20), applied: Value::num(20.0).unwrap(), reason: "kind".to_owned() };
     assert!(!kind_only.is_no_change(), "an `Int` is another value");
+}
+
+/// SB-3, SB-22f: two spellings of one Module and profile are one instance, and each
+/// binding's profile requirement is judged against what that instance runs.
+#[test]
+fn sb_03_two_spellings_of_one_binding_are_one_instance() {
+    let spec = spec_with([(id("a"), resource("test.device", &[])), (id("b"), resource("test.line", &[]))].into_iter().collect());
+    let fx = Fixture::new();
+    let p = TestProvider::new("radio", 2).with_profile("test", ezsdr_kernel::module_api::Version::new(1, 2, 0));
+    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &p as &dyn Provider), (id("b"), &p as &dyn Provider)].into_iter().collect();
+    let written = |version: Option<(u32, u32, u32)>| Some(ProfileReq { name: "test".to_owned(), version: version.map(|(a, b, c)| VersionReq(ezsdr_kernel::module_api::Version::new(a, b, c))) });
+    let mut profile = profile_binding(&["a", "b"]);
+    profile.bindings.get_mut(&id("a")).unwrap().profile = written(Some((1, 0, 0)));
+    let b = profile.bindings.get_mut(&id("b")).unwrap();
+    b.module.version = None;
+    b.profile = written(None);
+    validate(&spec, &profile, &fx.inputs(&providers)).expect("one instance").into_result().expect("admitted");
+
+    profile.bindings.get_mut(&id("b")).unwrap().profile = written(Some((2, 0, 0)));
+    let reason = refusal(validate(&spec, &profile, &fx.inputs(&providers)));
+    assert!(reason.contains("SB-22f: binding b needs profile test ^2.0.0, but its Provider instance runs test 1.2.0"), "{reason}");
+}
+
+/// SB-22f: a named profile must be the one reported; a binding that names none requires none.
+#[test]
+fn sb_22f_a_named_profile_must_be_reported() {
+    let spec = minimal_spec();
+    let fx = Fixture::new();
+    let silent = TestProvider::new("radio", 2);
+    let mut profile = profile_binding(&["radio"]);
+    validate(&spec, &profile, &fx.inputs(&one_provider("radio", &silent))).expect("names none").into_result().expect("admitted");
+    let reporting = TestProvider::new("radio", 2).with_profile("test", ezsdr_kernel::module_api::Version::new(1, 2, 0));
+    validate(&spec, &profile, &fx.inputs(&one_provider("radio", &reporting))).expect("names none").into_result().expect("admitted");
+
+    profile.bindings.get_mut(&id("radio")).unwrap().profile = Some(ProfileReq { name: "test".to_owned(), version: None });
+    let reason = refusal(validate(&spec, &profile, &fx.inputs(&one_provider("radio", &silent))));
+    assert!(reason.contains("SB-22f: binding radio needs profile test, but its Provider instance runs none"), "{reason}");
+}
+
+/// MA-19b, NX-3: an Island's report states a hash for each component it places and for no other, no other fragment states one, and a written hash is what was built.
+#[test]
+fn sb_41_an_island_reports_the_hashes_of_its_own_components() {
+    let mut spec = minimal_spec();
+    let mut profile = profile_binding(&["radio"]);
+    let fx = Fixture::new();
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+    for (name, island) in [("c", 0), ("d", 1)] {
+        let mut component = support::recorder_component(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id"));
+        component.implementation.hash = (name == "c").then(|| some_hash("written"));
+        spec.graph.components.insert(id(name), component);
+        profile.placements.islands.push(
+            serde_json::from_value(serde_json::json!({ "id": { "node": 0, "local": island }, "executor": "exec", "components": [{ "component": name, "memory_domain": { "node": 0, "local": 0 } }] }))
+                .expect("an Island"),
+        );
+    }
+    let report = |names: &[(&str, &str)]| PrepareReport {
+        effective: BTreeMap::new(),
+        coercions: Vec::new(),
+        warnings: Vec::new(),
+        components: names.iter().map(|(name, hash)| (id(name), some_hash(hash))).collect(),
+    };
+    let run = |radio: &[(&str, &str)], zero: &[(&str, &str)], one: &[(&str, &str)]| {
+        let reports = vec![(id("radio"), Ok(report(radio))), (id("island_0"), Ok(report(zero))), (id("island_1"), Ok(report(one)))];
+        match collect_prepare(reports, &spec, &profile, &fx.inputs(&providers), &admission) {
+            Ok(_) => Vec::new(),
+            Err(ezsdr_kernel::plan::PrepareError::Violations(violations)) => violations.into_iter().map(|v| v.reason).collect(),
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    let (c, d) = (("c", "written"), ("d", "built"));
+    assert_eq!(run(&[], &[c], &[d]), Vec::<String>::new());
+    assert_eq!(run(&[], &[], &[d]), ["MA-19b: fragment island_0 reports no hash for component c, which its Island places"]);
+    assert_eq!(run(&[c], &[c], &[d]), ["MA-19b: fragment radio reports a hash for component c, which it does not run"]);
+    assert_eq!(run(&[], &[c], &[d, ("c", "other")]), ["MA-19b: fragment island_1 reports a hash for component c, which it does not run"]);
+    assert_eq!(run(&[], &[("c", "other")], &[d]), [format!("MA-19b: fragment island_0 built component c with hash {}, and the Spec states {}", some_hash("other"), some_hash("written"))]);
 }

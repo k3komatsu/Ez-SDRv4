@@ -401,7 +401,7 @@ fn binding(dir: &Path, extra_selector: bool, profile: Option<ezsdr_kernel::modul
     if extra_selector {
         selector.insert(ident("unused"), Value::from(1));
     }
-    Binding { module: ModuleRef { id: descriptor.id, version: descriptor.version }, selector, profile, feed: None }
+    Binding { module: ModuleRef { id: descriptor.id, version: descriptor.version }.into(), selector, profile: profile.map(Into::into), feed: None }
 }
 
 /// The refusal `CaptureSink::from_binding` gives for `binding` (HD-8); a Sink is not
@@ -555,12 +555,14 @@ fn hd_09_prepare_cases() {
 
     assert!(CaptureSink::from_binding(&binding(temp.path(), true, None)).is_err());
 
-    // HD-8: the Module version the binding names must be this Sink's own.
+    // HD-8: this Sink's version must satisfy the binding's requirement; an older compatible one it does.
     let mut other_module = binding(temp.path(), false, None);
-    other_module.module = ModuleRef { id: descriptor().id, version: Version::new(1, 1, 0) };
+    other_module.module = ModuleRef { id: descriptor().id, version: Version::new(1, 1, 0) }.into();
+    CaptureSink::from_binding(&other_module).map(|_| ()).expect("1.2.0 satisfies ^1.1.0");
+    other_module.module = ModuleRef { id: descriptor().id, version: Version::new(1, 3, 0) }.into();
     let error = refused_binding(&other_module);
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
-    assert!(error.message.starts_with("HD-8: binding names a different Module version"), "{}", error.message);
+    assert_eq!(error.message, "HD-8: needs ezsdr.sink.capture ^1.3.0; registered: 1.2.0");
 
     // HD-8: the capture Sink has no profiles, so a binding must name none.
     let profiled = binding(temp.path(), false, Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(1, 0, 0) }));

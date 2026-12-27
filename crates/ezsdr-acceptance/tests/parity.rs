@@ -97,9 +97,9 @@ fn selector(rx: &[&str], tx: &[&str]) -> BTreeMap<Ident, Value> {
 fn mock_binding(mut selector: BTreeMap<Ident, Value>) -> Binding {
     selector.insert(Ident::parse("id").unwrap(), Value::from("radio".to_owned()));
     Binding {
-        module: ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").unwrap(), version: Version::new(2, 0, 0) },
+        module: ModuleRef { id: ModuleId::parse("ezsdr.radio.mock").unwrap(), version: Version::new(2, 0, 0) }.into(),
         selector,
-        profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }),
+        profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }.into()),
         feed: None,
     }
 }
@@ -108,9 +108,9 @@ fn uhd_binding(mut selector: BTreeMap<Ident, Value>) -> Binding {
     selector.insert(Ident::parse("args").unwrap(), Value::List(vec![Scalar::from("type=fake")]));
     selector.insert(Ident::parse("id").unwrap(), Value::from("radio".to_owned()));
     Binding {
-        module: ModuleRef { id: ModuleId::parse("ezsdr.radio.uhd").unwrap(), version: Version::new(0, 4, 0) },
+        module: ModuleRef { id: ModuleId::parse("ezsdr.radio.uhd").unwrap(), version: Version::new(0, 4, 0) }.into(),
         selector,
-        profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }),
+        profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }.into()),
         feed: None,
     }
 }

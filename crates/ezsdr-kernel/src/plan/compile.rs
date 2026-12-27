@@ -71,7 +71,8 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     // One fragment per slot (SB-T1): a Provider per resource, the Authority when it is
     // a slot of its own, a Sink per output, and an Executor per Island.
     let bound = |name: &Ident| -> Result<ModuleRef, SpecError> {
-        profile.bindings.get(name).map(|b| b.module.clone()).ok_or_else(|| SpecError::Structural { reason: format!("SB-22d: {name} has no binding") })
+        let binding = profile.bindings.get(name).ok_or_else(|| SpecError::Structural { reason: format!("SB-22d: {name} has no binding") })?;
+        inputs.registry.resolve(&binding.module).map_err(|why| super::not_registered(name, &why))
     };
     let mut fragments: Vec<Fragment> = Vec::new();
     let mut edges: Vec<(Ident, Ident)> = Vec::new();
@@ -89,7 +90,7 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
         for before in &after {
             edges.push((before.clone(), name.clone()));
         }
-        fragments.push(Fragment { id: name.clone(), instance: binding.module.clone(), role: Role::Provider, content: provider_content(name, binding, spec, admission)?, after });
+        fragments.push(Fragment { id: name.clone(), instance: bound(name)?, role: Role::Provider, content: provider_content(name, binding, spec, admission)?, after });
     }
     // SB-24: an Authority that is a slot of its own gets a fragment of role
     // Authority. It has no lifecycle (MA-2), so this is a record: it is how the
@@ -99,8 +100,7 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     // ponytail: no ordering edges; whether Providers arm after it is TM-16a/MA-30's
     // Phase 2 call, plan content rather than schema.
     if !spec.resources.contains_key(&authority) {
-        let binding = super::supplied(&profile.bindings, &authority, "binding")?;
-        fragments.push(Fragment { id: authority.clone(), instance: binding.module.clone(), role: Role::Authority, content: serde_json::Value::Null, after: Vec::new() });
+        fragments.push(Fragment { id: authority.clone(), instance: bound(&authority)?, role: Role::Authority, content: serde_json::Value::Null, after: Vec::new() });
     }
     // One fragment per bound output: a Sink is prepared, armed and stepped like any
     // other Module instance (MA-25, MA-30), and it is bound rather than placed, so
@@ -150,12 +150,25 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
             (name.clone(), node.memory_domains.clone())
         })
         .collect();
+    // SB-25: each placement's requirement is resolved here, once, for the admission.
+    let link_placements = profile
+        .placements
+        .links
+        .iter()
+        .map(|p| {
+            let module = inputs
+                .registry
+                .resolve(&p.link)
+                .map_err(|why| SpecError::Structural { reason: format!("SB-25: link placement {}.{} -> {}.{} {why}", p.from.component, p.from.port, p.to.component, p.to.port) })?;
+            Ok((p.from.clone(), p.to.clone(), module))
+        })
+        .collect::<Result<Vec<_>, SpecError>>()?;
     super::islands::admit_islands(&IslandContext {
         islands: &profile.placements.islands,
         components: &spec.graph.components,
         executors: &executors,
         links: inputs.registry.link_descriptors(),
-        link_placements: &profile.placements.links,
+        link_placements: &link_placements,
         graph_links: &graph_links,
         feed_links: &feed_links,
         sinks: &sinks,

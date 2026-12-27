@@ -9,6 +9,7 @@ use crate::id::{ClockDomainId, ResourceId, RunId};
 use crate::manifest::{BindingSection, RunKind, SpecSection};
 use crate::module_api::{
     ActionSubmitter, AttachedPort, Authority, Endpoint, ExecutionClass, Executor, ExecutorDescriptor, GeneratedWaveform, ModuleError, ModuleErrorKind, ModuleRef, PrepareContext, Provider, Sink,
+    Version,
 };
 use crate::plan::{CompileInputs, ExecutionPlan};
 use crate::run::{Lease, RunState, RunStateMachine, Stage};
@@ -27,10 +28,10 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         }
     };
 
-    let mut groups: BTreeMap<(ModuleRef, String), Vec<Ident>> = BTreeMap::new();
+    let mut groups: BTreeMap<crate::plan::Description, Vec<Ident>> = BTreeMap::new();
     for name in spec.resources.keys() {
         if let Some(binding) = profile.bindings.get(name) {
-            match crate::plan::binding_description(binding) {
+            match crate::plan::binding_description(&assembly.registry, binding) {
                 Ok(description) => groups.entry(description).or_default().push(name.clone()),
                 Err(error) => fail_entry(error.to_string()),
             }
@@ -41,7 +42,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
     let keep = Arc::new(super::keep::KeepRecord::new(assembly.generated_limits));
     let keeper = assembly.keeper.take();
     let mut providers = Vec::new();
-    for ((module, _), mut names) in groups {
+    for ((module_id, version, _), mut names) in groups {
         names.sort();
         let supplied: Vec<Ident> = names.iter().filter(|name| assembly.providers.contains_key(*name)).cloned().collect();
         match supplied.len() {
@@ -63,17 +64,18 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
                     let guard = lock(&object);
                     contain_all(|| {
                         let instance = guard.instance();
-                        (instance.id.clone(), instance.module.clone(), instance.driving.stepped, instance.min_command_lead)
+                        (instance.id.clone(), instance.module.clone(), instance.profile.clone(), instance.driving.stepped, instance.min_command_lead)
                     })
                 };
-                let (id, module_ref, stepped, lead) = match instance {
+                let (id, module_ref, profile, stepped, lead) = match instance {
                     Ok(fields) => fields,
                     Err(()) => {
                         fail_entry("KC-30: a Module panicked during validate: instance()".to_owned());
-                        (ResourceId::parse("kernel").expect("a valid reserved resource"), module.clone(), false, None)
+                        let module = ModuleRef { id: module_id, version: version.unwrap_or(Version::new(0, 0, 0)) };
+                        (ResourceId::parse("kernel").expect("a valid reserved resource"), module, None, false, None)
                     }
                 };
-                providers.push(ProviderSlot { names, id, module: module_ref, stepped, lead, object, queue: Arc::new(Queue::new(generated_in_flight.clone())) });
+                providers.push(ProviderSlot { names, id, module: module_ref, profile, stepped, lead, object, queue: Arc::new(Queue::new(generated_in_flight.clone())) });
             }
         }
     }
@@ -224,6 +226,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         admission: AdmissionResult::default(),
         schedule: Vec::new(),
         reports: None,
+        components: BTreeMap::new(),
         links_by_ref: assembly.links,
         attached_links: BTreeMap::new(),
         entry_failure,
@@ -464,7 +467,11 @@ impl RunHandle {
                 self.fail(Stage::Plan, format!("KC-10: no LinkPlacement for {}.{} -> {}.{}", decl.from.component, decl.from.port, decl.to.component, decl.to.port));
                 break;
             };
-            let Some(link) = self.links_by_ref.get(&placement.link) else {
+            let Ok(module) = self.shared.ctx.registry.resolve(&placement.link) else {
+                self.fail(Stage::Plan, format!("KC-10: no Link Module answers {}", placement.link.id));
+                break;
+            };
+            let Some(link) = self.links_by_ref.get(&module) else {
                 self.fail(Stage::Plan, format!("KC-10: no Link object for {}", placement.link.id));
                 break;
             };
@@ -475,7 +482,7 @@ impl RunHandle {
                     break;
                 }
             };
-            if self.shared.ctx.registry.link_descriptor(&placement.link) != Some(&descriptor) {
+            if self.shared.ctx.registry.link_descriptor(&module) != Some(&descriptor) {
                 self.fail(Stage::Plan, format!("KC-10: MA-27a: {}'s descriptor differs from the registered one", placement.link.id));
                 break;
             }
@@ -545,12 +552,12 @@ impl RunHandle {
             pairs.insert((EventSource::Node { node: instance.id }, device_lost.clone()));
         }
         for slot in &self.shared.sinks {
-            let module = self.shared.ctx.profile.bindings.get(&slot.output).map(|b| &b.module);
+            let module = self.shared.ctx.profile.bindings.get(&slot.output).and_then(|b| self.shared.ctx.registry.resolve(&b.module).ok());
             let Some(module) = module else {
                 continue;
             };
             let source = EventSource::Output { output: slot.output.clone() };
-            for kind in module_event_kinds(&self.shared, module) {
+            for kind in module_event_kinds(&self.shared, &module) {
                 pairs.insert((source.clone(), kind));
             }
             pairs.insert((source, device_lost.clone()));
@@ -559,12 +566,12 @@ impl RunHandle {
             let Some(Inst::Executor(i)) = routing.fragment_of.get(&fragment.id).copied() else {
                 continue;
             };
-            let module = self.shared.ctx.profile.bindings.get(&self.shared.executors[i].name).map(|b| &b.module);
+            let module = self.shared.ctx.profile.bindings.get(&self.shared.executors[i].name).and_then(|b| self.shared.ctx.registry.resolve(&b.module).ok());
             let Some(module) = module else {
                 continue;
             };
             let source = self.shared.source_root(Inst::Executor(i), &fragment.id);
-            for kind in module_event_kinds(&self.shared, module) {
+            for kind in module_event_kinds(&self.shared, &module) {
                 pairs.insert((source.clone(), kind));
             }
         }
@@ -671,6 +678,7 @@ impl RunHandle {
             };
             self.shared.prepared.lock().insert(fragment.id.clone());
             let slot = SlotRef::of(&self.shared, instance);
+            let placed: Vec<Ident> = island.iter().flat_map(|island| island.components.iter().map(|placement| placement.component.clone())).collect();
             let report = if self.shared.device_paced() {
                 // KC-12a: a call that does not return in time is abandoned holding its
                 // slot, so `collect_prepare`, which locks every slot, is not reached.
@@ -685,6 +693,10 @@ impl RunHandle {
             } else {
                 contain(|| slot.prepare(fragment, island.as_ref(), context))
             };
+            // KC-45: what an Executor reported is recorded, also when a later fragment fails.
+            if let Ok(report) = &report {
+                self.components.extend(placed.iter().filter_map(|name| Some((name.clone(), report.components.get(name)?.clone()))));
+            }
             let failed = report.is_err();
             reports.push((fragment.id.clone(), report));
             if failed {
@@ -1244,14 +1256,20 @@ fn child_refusal(
         Err(error) => return Err(format!("RS-25a: the child's profile: {error}")),
     };
     let parent = &run.shared.ctx.profile;
-    let described = |profile: &BindingProfile, name: &Ident| profile.bindings.get(name).map(crate::plan::binding_description).transpose();
-    let held: Result<BTreeSet<_>, _> = parent.bindings.values().map(crate::plan::binding_description).collect();
+    // Each side resolves in its own registry: the child starts with its Assembly's.
+    let description = |registry: &crate::module_api::ModuleRegistry, name: &Ident, binding: &crate::binding::Binding| {
+        registry.resolve(&binding.module).map_err(|why| crate::plan::not_registered(name, &why))?;
+        crate::plan::binding_description(registry, binding)
+    };
+    let held_as = |name: &Ident, binding| description(&run.shared.ctx.registry, name, binding);
+    let asked = |name: &Ident| child.bindings.get(name).map(|binding| description(&assembly.registry, name, binding)).transpose();
+    let held: Result<BTreeSet<_>, _> = parent.bindings.iter().map(|(name, binding)| held_as(name, binding)).collect();
     let held = match held {
         Ok(held) => held,
         Err(error) => return Err(format!("RS-25a: the parent's profile: {error}")),
     };
     for name in assembly.providers.keys() {
-        let binds_held = match described(&child, name) {
+        let binds_held = match asked(name) {
             Ok(description) => description.is_some_and(|description| held.contains(&description)),
             Err(error) => return Err(format!("RS-25a: the child's profile: {error}")),
         };
@@ -1259,8 +1277,9 @@ fn child_refusal(
             return Err(format!("RS-25a: {name} binds an instance its parent does not"));
         }
     }
-    let authority = |profile: &BindingProfile| described(profile, &profile.authority).ok().flatten();
-    if authority(&child).is_none() || authority(&child) != authority(parent) {
+    let childs = asked(&child.authority).map_err(|error| format!("RS-25a: the child's profile: {error}"))?;
+    let parents = parent.bindings.get(&parent.authority).map(|binding| held_as(&parent.authority, binding)).transpose().map_err(|error| format!("RS-25a: the parent's profile: {error}"))?;
+    if childs.is_none() || childs != parents {
         return Err("RS-25a: the Authority is not bound as its parent's is".to_owned());
     }
     for section in run.shared.ctx.checks.runtime_sections() {

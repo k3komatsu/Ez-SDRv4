@@ -74,7 +74,7 @@
     },
     "VersionReq": {
       "$ref": "#/$defs/Version",
-      "description": "A caret requirement over a `Version` (MA-33)."
+      "description": "The versions a document accepts, by the lowest one: `2.0.0` means 2.0.0 or later and below 3.0.0.\nBelow 1.0.0 the second number is fixed too: `0.1.0` means 0.1.0 or later and below 0.2.0 (MA-33)."
     },
     "VocabularyRequirement": {
       "additionalProperties": false,

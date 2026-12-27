@@ -110,6 +110,8 @@ pub(super) struct ProviderSlot {
     pub(super) names: Vec<Ident>,
     pub(super) id: ResourceId,
     pub(super) module: ModuleRef,
+    /// The profile `instance()` reported at admission, which KC-45 records (MA-10).
+    pub(super) profile: Option<crate::module_api::ProfileRef>,
     pub(super) stepped: bool,
     pub(super) lead: Option<Duration>,
     pub(super) object: Slot<dyn Provider>,

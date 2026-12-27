@@ -92,7 +92,7 @@ impl ezsdr_kernel::module_api::Sink for DrainSink {
 
     fn prepare(&mut self, _f: &ezsdr_kernel::plan::Fragment, ctx: ezsdr_kernel::module_api::PrepareContext) -> Result<ezsdr_kernel::plan::PrepareReport, ezsdr_kernel::module_api::ModuleError> {
         self.actions = Some(ctx.actions);
-        Ok(ezsdr_kernel::plan::PrepareReport { effective: std::collections::BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(ezsdr_kernel::plan::PrepareReport { effective: std::collections::BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ezsdr_kernel::module_api::ModuleError> {
@@ -216,7 +216,7 @@ impl ezsdr_kernel::module_api::Provider for NullProvider {
     }
 
     fn prepare(&mut self, _f: &ezsdr_kernel::plan::Fragment, _ctx: ezsdr_kernel::module_api::PrepareContext) -> Result<ezsdr_kernel::plan::PrepareReport, ezsdr_kernel::module_api::ModuleError> {
-        Ok(ezsdr_kernel::plan::PrepareReport { effective: std::collections::BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(ezsdr_kernel::plan::PrepareReport { effective: std::collections::BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ezsdr_kernel::module_api::ModuleError> {

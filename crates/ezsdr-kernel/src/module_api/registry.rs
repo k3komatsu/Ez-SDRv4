@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::spec::{Ident, Key, KeyDecl, Namespace};
 
-use super::{CompileRule, Factories, KERNEL_API, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, Role, VerbDecl, VocabularyDescriptor};
+use super::{CompileRule, Factories, KERNEL_API, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ModuleReq, Role, VerbDecl, VocabularyDescriptor};
 
 impl Factories {
     /// Whether a factory for `role` is present (MA-31).
@@ -104,6 +104,13 @@ impl ModuleRegistry {
         }
         self.modules.insert((d.id.clone(), d.version), d);
         Ok(())
+    }
+
+    /// The registered Module that satisfies `requirement`, or why there is not exactly
+    /// one (SB-22e).
+    pub fn resolve(&self, requirement: &ModuleReq) -> Result<ModuleRef, String> {
+        let registered: Vec<ModuleRef> = self.modules.keys().map(|(id, version)| ModuleRef { id: id.clone(), version: *version }).collect();
+        requirement.resolve(&registered)
     }
 
     /// Registers the Link descriptor supplied by a registered Link Module, keyed by

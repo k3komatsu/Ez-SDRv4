@@ -132,7 +132,7 @@
         },
         "instance": {
           "$ref": "#/$defs/ModuleRef",
-          "description": "Which exact Module version performs it, as its binding names it (SB-22, D78)."
+          "description": "Which exact Module version performs it: the one its binding resolves to (SB-22e, D78)."
         },
         "role": {
           "$ref": "#/$defs/Role",

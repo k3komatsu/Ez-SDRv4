@@ -142,9 +142,7 @@ impl SimEngine {
 
     /// Creates an Engine for its exact empty-selector, profile-free binding (SE-9).
     pub fn from_binding(binding: &Binding, clocks: Arc<ClockRegistry>) -> Result<SimEngine, ModuleError> {
-        if binding.module != module_ref() {
-            return Err(ModuleError::rejected("SE-9: binding names another Module"));
-        }
+        binding.module.resolve_own(&module_ref()).map_err(|why| ModuleError::rejected(format!("SE-9: {why}")))?;
         if !binding.selector.is_empty() {
             return Err(ModuleError::rejected("SE-9: selector must be empty"));
         }

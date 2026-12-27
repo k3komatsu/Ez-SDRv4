@@ -97,6 +97,36 @@ fn fake_profile(dir: &Path) -> serde_json::Value {
     ezsdr_server::without_feeds(&uhd_profile(dir))
 }
 
+/// A saved Spec Run's profile that writes no version, or an older compatible one, runs, and
+/// the Manifest says what ran (SB-22e, MA-33, KC-45).
+#[test]
+fn sb_22e_a_run_takes_a_profile_with_no_version_or_an_older_one() {
+    let temp = TempDir::new("versions");
+    let written = ezsdr_server::without_feeds(&ezsdr_server::default_profile(&temp.0.join("cap").to_string_lossy()));
+    for older in [None, Some(json!({ "major": 1, "minor": 0, "patch": 0 }))] {
+        let mut profile = written.clone();
+        for binding in profile["bindings"].as_object_mut().unwrap().values_mut() {
+            for named in ["module", "profile"] {
+                if let Some(named) = binding.get_mut(named) {
+                    named.as_object_mut().unwrap().remove("version");
+                }
+            }
+        }
+        if let Some(older) = older {
+            profile["bindings"]["rec"]["module"]["version"] = older;
+        }
+        profile["placements"] = json!({ "links": [{ "link": { "id": "ezsdr.link.host" }, "from": { "component": "radio", "port": "rx0_sc16" }, "to": { "component": "rec", "port": "in" } }] });
+        let mut server = greeted(&temp.0);
+        let (manifest, _) = spec_ran(run(&mut server, receive_spec(1_000), Some(profile), Some(10_000_000)));
+        assert_eq!(manifest.termination.reason, stopped_by_the_client(), "{:?}", manifest.termination);
+        let mut ran: Vec<String> =
+            manifest.modules.iter().map(|m| format!("{} {}{}", m.module.id, m.module.version, m.profile.as_ref().map_or_else(String::new, |p| format!(" {} {}", p.name, p.version)))).collect();
+        ran.sort();
+        assert_eq!(ran, ["ezsdr.link.host 1.0.0", "ezsdr.radio.mock 2.0.0 x3xx 0.1.0", "ezsdr.sim-engine 1.0.0", "ezsdr.sink.capture 1.2.0"]);
+        assert_eq!(manifest.plan.as_ref().unwrap().fragments.iter().find(|f| f.id.as_str() == "rec").unwrap().instance.version.to_string(), "1.2.0");
+    }
+}
+
 fn stopping_at(mut spec: serde_json::Value, offset_ticks: i64) -> serde_json::Value {
     spec["schedule"] = json!([{ "at": { "clock": "radio", "offset_ticks": offset_ticks }, "action": { "kind": "stop" } }]);
     spec

@@ -73,8 +73,8 @@
   "id": "F08",
   "name": "KC-37a the Authority description check skipped",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "if authority(&child).is_none() || authority(&child) != authority(parent) {",
-  "new": "if false && (authority(&child).is_none() || authority(&child) != authority(parent)) {",
+  "old": "if childs.is_none() || childs != parents {",
+  "new": "if false && (childs.is_none() || childs != parents) {",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kf_03_rs_25a_refusals"

@@ -93,7 +93,7 @@ fn layout(id: &str) -> BTreeMap<Ident, Value> {
 
 fn binding(profile: &str) -> Binding {
     let (version, selector) = if profile == "x3xx" { (Version::new(0, 1, 0), layout("mock")) } else { (Version::new(2, 0, 0), layout_support::ideal_selector("mock", 2, 2)) };
-    Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }), feed: None }
+    Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }.into()), feed: None }
 }
 
 fn key(name: &str) -> Key {
@@ -6611,4 +6611,20 @@ fn mr_29_a_start_rx_of_another_namespace_is_refused_and_starts_nothing() {
     h.step(10_000_000).unwrap();
     assert_eq!(rejected_rows(&h).len(), 1);
     assert_eq!(h.clocks.sample_clock_records().len(), 2, "`radio.start_rx` starts");
+}
+
+/// MR-2, MA-33: a binding may state no version or a caret one, and a refusal says what was asked and what there is.
+#[test]
+fn mr_02_versions_are_requirements() {
+    let mut b = binding("x3xx");
+    b.module.version = None;
+    b.profile.as_mut().unwrap().version = None;
+    assert!(MockRadio::from_binding(&b).is_ok());
+    let refused = |b: &Binding| MockRadio::from_binding(b).err().unwrap().message;
+    b.profile.as_mut().unwrap().version = Some(ezsdr_kernel::module_api::VersionReq(Version::new(0, 2, 0)));
+    assert_eq!(refused(&b), "MR-2: needs profile x3xx ^0.2.0; available: 0.1.0");
+    b.profile = None;
+    assert_eq!(refused(&b), "MR-2: the binding names no profile; this Module runs x3xx 0.1.0 and ideal 2.0.0");
+    b.module.id = ModuleId::parse("other.mock").unwrap();
+    assert_eq!(refused(&b), "MR-2: needs other.mock; this Module is ezsdr.radio.mock 2.0.0");
 }

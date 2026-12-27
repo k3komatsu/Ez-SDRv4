@@ -704,7 +704,7 @@ fn mr_06_a_replay_radio_admits_two_200_msps_transmit_streams() {
         if replay {
             selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
         }
-        Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }), feed: None }
+        Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }.into()), feed: None }
     };
     let request = |constraints: &[(&str, Constraint)]| Requested { resource: rid("mock"), constraints: constraints.iter().map(|(name, constraint)| (key(name), constraint.clone())).collect() };
     let rate = || Scalar::try_from(200e6).unwrap();
@@ -730,7 +730,7 @@ fn mr_46_rx_replay_is_accepted_on_x3xx_only() {
             selector.insert(Ident::parse("rx_replay").unwrap(), value);
         }
         let version = if profile == "x3xx" { Version::new(0, 1, 0) } else { Version::new(2, 0, 0) };
-        Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }), feed: None }
+        Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }.into()), feed: None }
     };
     let replay = MockRadio::from_binding(&binding("x3xx", Some(Value::Scalar(Scalar::Bool(true))))).expect("rx_replay is the receive Replay radio");
     assert!(replay.instance().tree.capabilities.contains_key(&key("radio.rx.record_max_samples")));
@@ -750,7 +750,7 @@ fn mr_02_the_replay_key_is_read_and_refused_where_it_does_not_apply() {
         let mut selector = if profile == "x3xx" { layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0"], tx.unwrap_or(&["0:A:ubx:0"])) } else { layout_support::ideal_selector("mock", 2, 2) };
         selector.insert(Ident::parse("tx_replay").unwrap(), replay);
         let version = if profile == "x3xx" { Version::new(0, 1, 0) } else { Version::new(2, 0, 0) };
-        Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }), feed: None }
+        Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }.into()), feed: None }
     };
     let capabilities = |radio: &MockRadio| radio.instance().tree.capabilities.contains_key(&key("radio.perf.tx_upload_bytes_per_s"));
     assert!(capabilities(&MockRadio::from_binding(&with("x3xx", Value::Scalar(Scalar::Bool(true)), None)).unwrap()));
@@ -762,7 +762,7 @@ fn mr_02_the_replay_key_is_read_and_refused_where_it_does_not_apply() {
     // The old key `replay` is no longer a key: refused as any unknown key.
     let mut old = layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0"], &["0:A:ubx:0"]);
     old.insert(Ident::parse("replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
-    let binding = Binding { module: module_ref(), selector: old, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }), feed: None };
+    let binding = Binding { module: module_ref().into(), selector: old, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }.into()), feed: None };
     let message = MockRadio::from_binding(&binding).err().expect("the old key is refused").message;
     assert!(message.contains("unsupported selector key `replay`"), "{message}");
     let none = MockRadio::from_binding(&with("x3xx", Value::Scalar(Scalar::Bool(true)), Some(&[]))).unwrap();
@@ -772,7 +772,7 @@ fn mr_02_the_replay_key_is_read_and_refused_where_it_does_not_apply() {
         let mut selector = layout_support::mock_x3xx_selector("mock", &["0:A:ubx:0", "1:A:ubx:0"], tx);
         selector.insert(Ident::parse("devices").unwrap(), Value::from(2));
         selector.insert(Ident::parse("tx_replay").unwrap(), Value::Scalar(Scalar::Bool(true)));
-        let binding = Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }), feed: None };
+        let binding = Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: "x3xx".to_owned(), version: Version::new(0, 1, 0) }.into()), feed: None };
         MockRadio::from_binding(&binding).unwrap().instance().tree.capabilities[&key("radio.tx.repeat_max_samples")].clone()
     };
     let one = |value: i64| ezsdr_kernel::spec::CapabilityValue::One { value: Scalar::from(value) };

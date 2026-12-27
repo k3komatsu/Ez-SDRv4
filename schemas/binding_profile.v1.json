@@ -36,13 +36,13 @@
           "description": "For a **Sink** binding on a Session profile: the port it records and the\ndrop-class policy and capacity of the link that feeds it. SB-22c makes it the\nimplicit Spec's output. A Spec Run's `outputs[]` already declare their feeds,\nso a binding that carries one there is refused (SB-22g)."
         },
         "module": {
-          "$ref": "#/$defs/ModuleRef",
-          "description": "The Module bound here: a Provider for a Spec resource, a Sink for an output\nid, an Executor for an Island's `executor` name, and the Authority for the name\n`authority` gives (SB-22b). Named `module` rather than `provider` because every\nrole is bound through this one map; the Vision's §8 examples wrote `provider`\nuntil Step 5 corrected them (03 §9). It names the exact `{id, version}`, as\n`LinkPlacement` does, and every bound instance declares the same `ModuleRef`\n(a Provider's `instance()`, a Sink's `descriptor()`, an Executor's or the\nAuthority's supplied descriptor), which admission compares, so one profile hash\ncannot run two Module versions (SB-22f, D78, D82, D98)."
+          "$ref": "#/$defs/ModuleReq",
+          "description": "The Module bound here: a Provider for a Spec resource, a Sink for an output\nid, an Executor for an Island's `executor` name, and the Authority for the name\n`authority` gives (SB-22b). Named `module` rather than `provider` because every\nrole is bound through this one map; the Vision's §8 examples wrote `provider`\nuntil Step 5 corrected them (03 §9). It states a requirement, as\n`LinkPlacement` does: exactly one registered version satisfies it, and every\nbound instance declares that `ModuleRef` (a Provider's `instance()`, a Sink's\n`descriptor()`, an Executor's or the Authority's supplied descriptor), which\nadmission compares (SB-22f, D78, D82, D98). One profile hash may run another\ncompatible version later; the Manifest's `modules[]` says which one ran."
         },
         "profile": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProfileRef"
+              "$ref": "#/$defs/ProfileReq"
             },
             {
               "type": "null"
@@ -172,7 +172,7 @@
           "description": "The producer end (SB-25)."
         },
         "link": {
-          "$ref": "#/$defs/ModuleRef",
+          "$ref": "#/$defs/ModuleReq",
           "description": "The Link Module (MA-27, MA-28)."
         },
         "to": {
@@ -212,22 +212,28 @@
       "description": "Names a Module implementation in the registry, matching\n`^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$`, at most 256 bytes.\n\nThe reverse-DNS-ish namespaced form (`ezsdr.test.provider`) is what keeps two\nvendors' Modules from colliding; the Kernel checks the shape, not the authority.\n\nRule: SB-1, MA-31.",
       "type": "string"
     },
-    "ModuleRef": {
+    "ModuleReq": {
       "additionalProperties": false,
-      "description": "A Module by id and version (MA-31).",
+      "description": "A Module a document names: an id and, when written, the versions it accepts.\nThe Manifest's `modules` states the exact Module that ran.\n\nRule: SB-22e, MA-33.",
       "properties": {
         "id": {
           "$ref": "#/$defs/ModuleId",
           "description": "The Module (SB-1, MA-31)."
         },
         "version": {
-          "$ref": "#/$defs/Version",
-          "description": "Its version (MA-33)."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionReq"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The versions accepted; left out, the installed one is used."
         }
       },
       "required": [
-        "id",
-        "version"
+        "id"
       ],
       "type": "object"
     },
@@ -279,22 +285,28 @@
       ],
       "type": "object"
     },
-    "ProfileRef": {
+    "ProfileReq": {
       "additionalProperties": false,
-      "description": "A declared profile, by name and version. Vision §59 bumps a Mock profile's\nversion on measurement.\n\nRule: SB-22, MA-33 (decision B7).",
+      "description": "A profile a binding names: a name and, when written, the versions it accepts.\nThe Manifest's `modules` states the exact profile that ran.\n\nRule: SB-22, MA-33.",
       "properties": {
         "name": {
           "description": "The profile's name.",
           "type": "string"
         },
         "version": {
-          "$ref": "#/$defs/Version",
-          "description": "Its version."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VersionReq"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The versions accepted; left out, the one the Module has is used."
         }
       },
       "required": [
-        "name",
-        "version"
+        "name"
       ],
       "type": "object"
     },
@@ -418,6 +430,10 @@
         "patch"
       ],
       "type": "object"
+    },
+    "VersionReq": {
+      "$ref": "#/$defs/Version",
+      "description": "The versions a document accepts, by the lowest one: `2.0.0` means 2.0.0 or later and below 3.0.0.\nBelow 1.0.0 the second number is fixed too: `0.1.0` means 0.1.0 or later and below 0.2.0 (MA-33)."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

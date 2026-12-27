@@ -528,7 +528,7 @@ pub fn try_assembly_on(
     }
     let mut links: BTreeMap<_, Box<dyn Link>> = BTreeMap::new();
     for placement in &profile.placements.links {
-        links.insert(placement.link.clone(), Box::new(ezsdr_link_host::HostLinkModule::new()) as Box<dyn Link>);
+        links.insert(registry.resolve(&placement.link).map_err(|why| why.to_string())?, Box::new(ezsdr_link_host::HostLinkModule::new()) as Box<dyn Link>);
     }
     let mut assembly = Assembly::new(wrap(authority), clocks);
     assembly.registry = registry;

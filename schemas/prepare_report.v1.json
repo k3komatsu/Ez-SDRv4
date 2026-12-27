@@ -29,6 +29,10 @@
       ],
       "type": "object"
     },
+    "ContentHash": {
+      "description": "`sha256:<64 lowercase hex>`, matching `^sha256:[0-9a-f]{64}$`. The algorithm is\nnamed in the value so a later algorithm is an additive change (OV-14, SB-1).",
+      "type": "string"
+    },
     "Finite": {
       "description": "A finite 64-bit float: NaN and the infinities are refused, so OV-15's\ncanonicaliser never meets one.\n\nRule: SB-4, OV-15.",
       "format": "double",
@@ -118,6 +122,13 @@
         "$ref": "#/$defs/Coercion"
       },
       "type": "array"
+    },
+    "components": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ContentHash"
+      },
+      "description": "An Executor's own hash of each component it built, which the Manifest records\nwhen the Spec writes none (NX-3, KC-45).",
+      "type": "object"
     },
     "effective": {
       "additionalProperties": {

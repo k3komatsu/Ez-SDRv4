@@ -63,7 +63,7 @@
   "id": "E11",
   "name": "NX-3 the implementation hash is not compared",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "if implementation.hash != named.hash {",
+  "old": "if named.hash.as_ref().is_some_and(|hash| *hash != implementation.hash) {",
   "new": "if false {",
   "crate": "ezsdr-exec-native",
   "test_bin": "native_executor",

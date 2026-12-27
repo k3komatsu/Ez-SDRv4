@@ -591,7 +591,7 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
         (Version::new(2, 0, 0), Value::from(2), Value::from(2))
     };
     let selector = BTreeMap::from([(Ident::parse("id").unwrap(), Value::from("mock".to_owned())), (Ident::parse("rx").unwrap(), rx), (Ident::parse("tx").unwrap(), tx)]);
-    let binding = Binding { module: module.clone(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }), feed: None };
+    let binding = Binding { module: module.clone().into(), selector, profile: Some(ProfileRef { name: profile.to_owned(), version }.into()), feed: None };
     let mut mock = MockRadio::from_binding(&binding).unwrap();
     let clocks = Arc::new(ClockRegistry::new());
     clocks.register(ClockDomain::root(ROOT, Rational::new(1_000_000_000, 1).unwrap(), EpochRef::Arbitrary { set_by: "test".to_owned() })).unwrap();

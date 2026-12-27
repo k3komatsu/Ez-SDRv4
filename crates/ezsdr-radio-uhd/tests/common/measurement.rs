@@ -158,7 +158,8 @@ pub fn build_record_with_identity(
         (Source::Fake, None) => metadata.uhd_version.clone().ok_or_else(|| "FakeDevice rehearsal metadata must provide uhd_version".to_owned())?,
         (Source::Hardware, None) => return Err("device metadata does not include a nonempty uhd_version".to_owned()),
     };
-    let profile = binding.profile.clone().ok_or_else(|| "radio binding has no profile".to_owned())?;
+    binding.profile.as_ref().ok_or_else(|| "radio binding has no profile".to_owned())?;
+    let profile = ezsdr_radio_uhd::profile::profile_ref();
     // A `NotCompared` key is no `values` row (RM-35): the group's measured row stays in the record as an observation.
     let (not_compared, measured): (Vec<_>, Vec<_>) = measurements.values.into_iter().partition(|row| model::rule(record_key(row).as_str()) == Some(Rule::NotCompared));
     let mut observations = measurements.observations;
@@ -5288,7 +5289,7 @@ mod tests {
         assert_eq!(keys.len(), record.values.len(), "comparable values are unique");
         assert_eq!(keys, comparable_keys(&uhd));
         assert_eq!(record.device.serial, device.serial().unwrap());
-        assert_eq!(record.profile, binding.profile.clone().unwrap());
+        assert_eq!(record.profile, ezsdr_radio_uhd::profile::profile_ref());
         assert_eq!(record.selector, binding.selector);
         assert_eq!(record.device.uhd_version, "not_applicable");
         assert_eq!(record.observations[0].condition.as_deref(), Some("rx0"));

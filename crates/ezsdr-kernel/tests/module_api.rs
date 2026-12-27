@@ -6,15 +6,15 @@ use ezsdr_kernel::spec::Scalar;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use ezsdr_kernel::binding::{LinkPlacement, Placements};
+use ezsdr_kernel::binding::Placements;
 use ezsdr_kernel::contract::{DataContractId, Port, PortDirection, PortRef};
 use ezsdr_kernel::event::{Action, ActionId, EventCollector, EventKind};
 use ezsdr_kernel::id::{ClockDomainId, DataLinkId, IslandId, MemoryDomainId};
 use ezsdr_kernel::manifest::{ArtifactRef, InputRef};
 use ezsdr_kernel::module_api::{
     ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Executor, ExecutorDescriptor, Factories,
-    GeneratedWaveform, IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink,
-    SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, StopOutcome, UpdateClass, Version, VersionReq, step_until_quiescent,
+    GeneratedWaveform, IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ModuleReq, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy,
+    Sink, SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, StopOutcome, UpdateClass, Version, VersionReq, step_until_quiescent,
 };
 use ezsdr_kernel::plan::{IslandContext, PrepareReport, admit_islands, check_cycles, check_effective_narrows};
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -170,6 +170,8 @@ fn ma_33_caret_table() {
     assert!(req(0, 3, 1).matches(v(0, 3, 9)));
     assert!(!req(0, 3, 1).matches(v(0, 4, 0)));
     assert!(!req(0, 3, 1).matches(v(0, 3, 0)));
+    // The rule reads the same at `0.0.x`: the minor agrees and the patch is at least.
+    assert!(req(0, 0, 3).matches(v(0, 0, 4)));
 }
 
 #[test]
@@ -716,7 +718,7 @@ fn component(name: &str) -> ComponentDescriptor {
         params: vec![ParamDecl { key: key("test.flag"), schema: serde_json::json!({ "type": "boolean" }), update_class: Some(UpdateClass::BlockBoundary), default: Value::from(false) }],
         timing: ComponentTiming::default(),
         requires: ComponentRequires { executor_kind: ns("any") },
-        implementation: ComponentImpl { kind: ns("test.impl"), id: name.to_owned(), hash: some_hash(name) },
+        implementation: ComponentImpl { kind: ns("test.impl"), id: name.to_owned(), hash: Some(some_hash(name)) },
     }
 }
 
@@ -995,8 +997,8 @@ fn ma_39_resource_endpoint_domain_sets_use_one_rule() {
 }
 
 /// A placement selecting `link` for the data link `from -> to` (SB-25, D76).
-fn place(link: &ModuleRef, from: (&str, &str), to: (&str, &str)) -> LinkPlacement {
-    LinkPlacement { link: link.clone(), from: PortRef { component: id(from.0), port: id(from.1) }, to: PortRef { component: id(to.0), port: id(to.1) } }
+fn place(link: &ModuleRef, from: (&str, &str), to: (&str, &str)) -> (PortRef, PortRef, ModuleRef) {
+    (PortRef { component: id(from.0), port: id(from.1) }, PortRef { component: id(to.0), port: id(to.1) }, link.clone())
 }
 
 #[test]
@@ -1441,4 +1443,64 @@ fn ma_39_a_cross_domain_link_inside_one_island_needs_a_registered_link() {
     let forward_placed = vec![place(&selected, ("a", "out"), ("b", "in")), place(&selected, ("a", "out"), ("rec", "in"))];
     let reads_1: BTreeMap<Ident, SinkDescriptor> = [(id("rec"), sink_in(1))].into_iter().collect();
     admit_islands(&IslandContext { feed_links: &forward_feeds, link_placements: &forward_placed, ..feed_ctx(&reads_1) }).expect("joined in the Link's declared direction");
+}
+
+/// SB-22e, MA-33: exactly one registered version satisfies a requirement, or it is refused.
+#[test]
+fn sb_22e_exactly_one_registered_version_satisfies_a_requirement() {
+    let v = |text: &str| {
+        let mut n = text.split('.').map(|n| n.parse().unwrap());
+        Version::new(n.next().unwrap(), n.next().unwrap(), n.next().unwrap())
+    };
+    let name = mid("ezsdr.test.provider");
+    let registry = |versions: &[&str]| {
+        let mut reg = ModuleRegistry::new();
+        reg.register_vocabulary(test_vocabulary()).expect("vocabulary");
+        for version in versions {
+            let mut d = descriptor();
+            d.version = v(version);
+            reg.register(d, Factories { provider: true, ..Factories::default() }).expect("registers");
+        }
+        reg
+    };
+    let many = "; more than one registered version satisfies it: ";
+    for (registered, written, want) in [
+        (&["1.2.3"][..], None, Ok("1.2.3")),
+        (&["1.2.3"], Some("1.2.3"), Ok("1.2.3")),
+        (&["1.2.3"], Some("1.2.0"), Ok("1.2.3")),
+        (&["1.2.3"], Some("1.1.9"), Ok("1.2.3")),
+        (&["1.2.3"], Some("1.2.4"), Err("needs ezsdr.test.provider ^1.2.4; registered: 1.2.3".to_owned())),
+        (&["1.2.3"], Some("1.3.0"), Err("needs ezsdr.test.provider ^1.3.0; registered: 1.2.3".to_owned())),
+        (&["1.2.3"], Some("2.0.0"), Err("needs ezsdr.test.provider ^2.0.0; registered: 1.2.3".to_owned())),
+        (&["1.2.3"], Some("0.9.0"), Err("needs ezsdr.test.provider ^0.9.0; registered: 1.2.3".to_owned())),
+        (&["0.3.1"], Some("0.3.0"), Ok("0.3.1")),
+        (&["0.3.1"], Some("0.2.0"), Err("needs ezsdr.test.provider ^0.2.0; registered: 0.3.1".to_owned())),
+        (&["1.2.0", "1.0.0"], None, Err(format!("needs ezsdr.test.provider{many}1.0.0, 1.2.0"))),
+        (&["1.0.0", "1.2.0"], Some("1.0.0"), Err(format!("needs ezsdr.test.provider ^1.0.0{many}1.0.0, 1.2.0"))),
+        (&["1.0.0", "1.2.0"], Some("1.1.0"), Ok("1.2.0")),
+        (&["1.2.0", "2.0.0"], Some("2.0.0"), Ok("2.0.0")),
+        (&[], None, Err("needs ezsdr.test.provider; registered: none".to_owned())),
+    ] {
+        let requirement = ModuleReq { id: name.clone(), version: written.map(|w| VersionReq(v(w))) };
+        let want = want.map(|version| ModuleRef { id: name.clone(), version: v(version) });
+        assert_eq!(registry(registered).resolve(&requirement), want, "{registered:?} {written:?}");
+    }
+}
+
+/// SB-22, SB-22e: a profile is chosen by the Module rule, and a Module's own factory says which Module it is.
+#[test]
+fn sb_22_a_profile_requirement_resolves_like_a_module_one() {
+    use ezsdr_kernel::module_api::{ModuleRef, ModuleReq, ProfileRef, ProfileReq};
+    let offered = [("x", 1, 0), ("x", 1, 1), ("y", 2, 0)].map(|(name, major, minor)| ProfileRef { name: name.to_owned(), version: Version::new(major, minor, 0) });
+    let ask = |name: &str, version: Option<Version>| ProfileReq { name: name.to_owned(), version: version.map(VersionReq) }.resolve(&offered);
+    assert_eq!(ask("x", Some(Version::new(1, 1, 0))), Ok(offered[1].clone()));
+    assert_eq!(ask("y", None), Ok(offered[2].clone()));
+    assert_eq!(ask("x", None), Err("needs profile x; more than one available version satisfies it: 1.0.0, 1.1.0".to_owned()));
+    assert_eq!(ask("x", Some(Version::new(2, 0, 0))), Err("needs profile x ^2.0.0; available: 1.0.0, 1.1.0".to_owned()));
+    assert_eq!(ask("z", Some(Version::new(2, 0, 0))), Err("no profile is named z; available: x 1.0.0, x 1.1.0, y 2.0.0".to_owned()));
+
+    let own = ModuleRef { id: ezsdr_kernel::id::ModuleId::parse("ezsdr.one").unwrap(), version: Version::new(1, 2, 0) };
+    assert_eq!(ModuleReq::from(own.clone()).resolve_own(&own), Ok(own.clone()));
+    let other = ModuleReq { id: ezsdr_kernel::id::ModuleId::parse("ezsdr.two").unwrap(), version: None };
+    assert_eq!(other.resolve_own(&own), Err("needs ezsdr.two; this Module is ezsdr.one 1.2.0".to_owned()));
 }

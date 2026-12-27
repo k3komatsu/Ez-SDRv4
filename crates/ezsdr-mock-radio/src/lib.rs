@@ -17,8 +17,8 @@ use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, Event
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::module_api::{
-    ActionReceiver, CoerceReport, Dispatched, Driving, Endpoint, ExecutionClass, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, PrepareContext, Provider, ProviderInstance, Requested, Role,
-    StepOutcome, StopMode, Version, VersionReq, VocabularyRequirement,
+    ActionReceiver, CoerceReport, Dispatched, Driving, Endpoint, ExecutionClass, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, PrepareContext, ProfileRef, Provider, ProviderInstance,
+    Requested, Role, StepOutcome, StopMode, Version, VersionReq, VocabularyRequirement,
 };
 use ezsdr_kernel::module_api::{GeneratedWaveform, InputStore};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
@@ -665,14 +665,14 @@ impl MockRadio {
     /// Constructs a Mock Provider from a binding, rejecting unsupported content (MR-2).
     pub fn from_binding(binding: &Binding) -> Result<MockRadio, ModuleError> {
         let reject = |why: &str| ModuleError::rejected(format!("MR-2: {why}"));
-        if binding.module != module_ref() {
-            return Err(reject("binding names a different Module version"));
-        }
-        let kind = match binding.profile.as_ref() {
-            Some(p) if p == &x3xx::profile_ref() => ProfileKind::X3xx,
-            Some(p) if p.version == Version::new(2, 0, 0) && p.name == "ideal" => ProfileKind::Ideal,
-            _ => return Err(reject("profile must be x3xx 0.1.0 or ideal 2.0.0")),
+        binding.module.resolve_own(&module_ref()).map_err(|why| reject(&why))?;
+        // The exact profile this radio runs, which its instance reports (MA-33).
+        let own = [x3xx::profile_ref(), ProfileRef { name: channels::IDEAL_PROFILE.to_owned(), version: channels::IDEAL_PROFILE_VERSION }];
+        let Some(needs) = binding.profile.as_ref() else {
+            return Err(reject("the binding names no profile; this Module runs x3xx 0.1.0 and ideal 2.0.0"));
         };
+        let run = needs.resolve(&own).map_err(|why| reject(&why))?;
+        let kind = if run == x3xx::profile_ref() { ProfileKind::X3xx } else { ProfileKind::Ideal };
         if binding.feed.is_some() {
             return Err(reject("Provider binding cannot carry a feed"));
         }
@@ -749,7 +749,7 @@ impl MockRadio {
         let instance = ProviderInstance {
             id: id.clone(),
             module: module_ref(),
-            profile: binding.profile.clone(),
+            profile: Some(run),
             tree: profile.tree(&id, HOST_MEMORY),
             fidelity: profile.fidelity(),
             driving: Driving { stepped: true },
@@ -3666,7 +3666,7 @@ impl Provider for MockRadio {
         self.config = config.clone();
         self.staging = Staging::new(config.clone(), self.profile.channels());
         self.prepared = true;
-        Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new() })
+        Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -3937,13 +3937,13 @@ mod cancellation_tests {
 
     fn radio_with_reservations() -> (MockRadio, std::sync::Arc<channel::TxShared>, std::sync::Arc<ezsdr_kernel::event::EventCollector>) {
         let binding = Binding {
-            module: module_ref(),
+            module: module_ref().into(),
             selector: BTreeMap::from([
                 (Ident::parse("id").unwrap(), Value::from("radio")),
                 (Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
                 (Ident::parse("tx").unwrap(), Value::List(vec![Scalar::from("0:A:ubx:0")])),
             ]),
-            profile: Some(x3xx::profile_ref()),
+            profile: Some(x3xx::profile_ref().into()),
             feed: None,
         };
         let mut radio = MockRadio::from_binding(&binding).unwrap();
@@ -4183,9 +4183,9 @@ mod view_tests {
     /// The pool slots `(cf32, sc16)` of stream 0 after a Run of one `ideal` stream linked to the views named by `(cf32 linked, sc16 linked)` has produced several blocks, driven through `prepare`, `arm`, `start` and `step`.
     fn slots_after_a_run(linked: (bool, bool)) -> (usize, usize) {
         let binding = Binding {
-            module: module_ref(),
+            module: module_ref().into(),
             selector: BTreeMap::from([(Ident::parse("id").unwrap(), Value::from("radio")), (Ident::parse("rx").unwrap(), Value::from(1_i64)), (Ident::parse("tx").unwrap(), Value::from(1_i64))]),
-            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }),
+            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }.into()),
             feed: None,
         };
         let mut radio = MockRadio::from_binding(&binding).unwrap();
@@ -4224,9 +4224,9 @@ mod view_tests {
     #[test]
     fn i144_l1_a_receive_path_delay_keeps_the_marker_the_next_block_still_reads() {
         let binding = Binding {
-            module: module_ref(),
+            module: module_ref().into(),
             selector: BTreeMap::from([(Ident::parse("id").unwrap(), Value::from("radio")), (Ident::parse("rx").unwrap(), Value::from(1_i64)), (Ident::parse("tx").unwrap(), Value::from(1_i64))]),
-            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }),
+            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }.into()),
             feed: None,
         };
         let link = std::sync::Arc::new(Keeping::default());

@@ -71,7 +71,7 @@ fn nx_03_a_component_is_loaded_by_its_impl_identity() {
     unknown.implementation.id = "test.other".to_owned();
     assert!(refused(unknown).contains("test.other"));
     let mut wrong_hash = component("c");
-    wrong_hash.implementation.hash = ContentHash::of_bytes(b"test.scripted 2.0.0");
+    wrong_hash.implementation.hash = Some(ContentHash::of_bytes(b"test.scripted 2.0.0"));
     assert!(refused(wrong_hash).contains("hash"));
     let mut wrong_kind = component("c");
     wrong_kind.implementation.kind = Namespace::parse("ezsdr.impl.wasm").unwrap();
@@ -83,6 +83,14 @@ fn nx_03_a_component_is_loaded_by_its_impl_identity() {
 
     let _ = prepared(&h, &["c"]);
     assert_eq!(log(), vec!["prepare:c:links=c.rx:source=island 100"]);
+
+    // An absent hash loads the Executor's own, which the report states.
+    let h = Harness::new();
+    let mut unhashed = component("c");
+    let own = unhashed.implementation.hash.take().expect("the helper writes one");
+    let report = NativeExecutor::new(vec![reader()]).unwrap().prepare(&island(0, &["c"]), h.ctx_links(0, ExecutionClass::Simulation, Vec::new(), &[unhashed])).expect("loads");
+    assert_eq!(report.components.into_iter().map(|(id, hash)| (id.to_string(), hash)).collect::<Vec<_>>(), [("c".to_owned(), own)]);
+    log();
 
     // NX-3: the components loaded before a refused one are kept, so `stop` and
     // `cleanup` reach them (NX-4, MA-7).

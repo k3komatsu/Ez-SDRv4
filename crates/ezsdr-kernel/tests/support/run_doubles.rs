@@ -1250,7 +1250,7 @@ impl Sink for RecordingSink {
             }
             self.record(format!("links:{}.{}:{direction}", attached.component, attached.port));
         }
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -1686,7 +1686,7 @@ impl Executor for ProbeExecutor {
             self.prev_handle = handle;
         }
         self.events = Some(ctx.events.clone());
-        Ok(PrepareReport { effective: self.effective.clone(), coercions: self.coercions.clone(), warnings: Vec::new() })
+        Ok(PrepareReport { effective: self.effective.clone(), coercions: self.coercions.clone(), warnings: Vec::new(), components: super::doubles::built(&ctx) })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {

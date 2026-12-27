@@ -139,10 +139,13 @@ fn ur_05_from_binding_refusals() {
     assert!(UhdRadio::from_binding(&binding(ok.clone(), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(device.clone())).is_ok());
     let mut other = binding(ok.clone(), Some(x3xx()));
     other.module.id = ezsdr_kernel::id::ModuleId::parse("ezsdr.radio.mock").unwrap();
-    assert!(refuse(other, device.clone()).starts_with("UR-5:"));
-    assert!(refuse(binding(ok.clone(), None), device.clone()).starts_with("UR-5:"));
+    assert_eq!(refuse(other, device.clone()), "UR-5: needs ezsdr.radio.mock; this Module is ezsdr.radio.uhd 0.4.0");
+    assert_eq!(refuse(binding(ok.clone(), None), device.clone()), "UR-5: the binding names no profile; this Module runs x3xx 0.1.0");
     let foreign = json!({ "name": "ideal", "version": { "major": 2, "minor": 0, "patch": 0 } });
-    assert!(refuse(binding(ok.clone(), Some(foreign)), device.clone()).starts_with("UR-5:"));
+    assert_eq!(refuse(binding(ok.clone(), Some(foreign)), device.clone()), "UR-5: no profile is named ideal; available: x3xx 0.1.0");
+    let mut unversioned = binding(ok.clone(), Some(json!({ "name": "x3xx" })));
+    unversioned.module.version = None;
+    assert!(UhdRadio::from_binding(&unversioned, ezsdr_radio_uhd::Bundle::one(device.clone())).is_ok());
     let mut fed = binding(ok.clone(), Some(x3xx()));
     fed.feed = serde_json::from_value(json!({ "port": { "component": "radio", "port": "rx0" }, "policy": "drop_oldest", "capacity": 4 })).unwrap();
     assert!(refuse(fed, device.clone()).starts_with("UR-5:"));

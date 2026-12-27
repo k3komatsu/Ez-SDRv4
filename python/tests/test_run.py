@@ -393,6 +393,21 @@ class Real(Bounded):
 
 
 class RunReal(Real):
+    def test_ea_14a_a_profile_that_writes_no_version_runs_and_the_manifest_says_what_ran(self) -> None:
+        with ezsdr.connect(runs_dir=self.runs) as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        del profile["bindings"]["rec"]["feed"]
+        for binding in profile["bindings"].values():
+            binding["module"].pop("version")
+            binding.get("profile", {}).pop("version", None)
+        for placement in profile["placements"]["links"]:
+            placement["link"].pop("version")
+        with ezsdr.run(SPEC, profile, duration=0.01, runs_dir=self.runs) as result:
+            modules = result.manifest["modules"]
+        ran = {m["module"]["id"]: (m["module"]["version"], m["profile"] and m["profile"]["version"]) for m in modules}
+        self.assertEqual(ran["ezsdr.radio.mock"], ({"major": 2, "minor": 0, "patch": 0}, {"major": 0, "minor": 1, "patch": 0}))
+        self.assertEqual(ran["ezsdr.sink.capture"], ({"major": 1, "minor": 2, "patch": 0}, None))
+
     def test_a_spec_run_and_its_capture_on_the_default_profile(self) -> None:
         # P8
         with ezsdr.run(SPEC, duration=0.01, runs_dir=self.runs) as result:

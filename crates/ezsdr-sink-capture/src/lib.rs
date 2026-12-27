@@ -181,9 +181,7 @@ fn step_blocks_for(capacity: u32) -> usize {
 impl CaptureSink {
     /// Builds a capture Sink from its binding, refusing unsupported Module content (HD-8).
     pub fn from_binding(binding: &Binding) -> Result<CaptureSink, ModuleError> {
-        if binding.module != module_ref() {
-            return Err(ModuleError::rejected("HD-8: binding names a different Module version"));
-        }
+        binding.module.resolve_own(&module_ref()).map_err(|why| ModuleError::rejected(format!("HD-8: {why}")))?;
         if binding.profile.is_some() {
             return Err(ModuleError::rejected("HD-8: the capture Sink has no profiles"));
         }
@@ -635,7 +633,7 @@ impl Sink for CaptureSink {
             self.queue.push_back(Capture::new(Some(request.id), n, None, None, false, true));
         }
 
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {

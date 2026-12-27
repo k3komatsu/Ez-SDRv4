@@ -17,7 +17,7 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A4 | DA DP-04 | One failed `stop` of a Sink drops the artifacts it had already finished from the Manifest | **decided** (owner, 12-27): `stop` returns the finished artifacts and its failure together, and the Manifest keeps both (MA-26) |
 | A5 | KF F4, X-12 | Inputs use the output type `ArtifactRef` and must carry three members KC-9 refuses (KL-27) | **decided** (owner, 12-27): a small `InputRef` |
 | A6 | DF DP-2 | A capture's `ArtifactRef` does not say whether its bytes are cf32 or sc16 | **decided** (owner, 12-27): `contract`, optional, written by the capture Sink |
-| A7 | KF F3 | A profile pins an exact Module version and a Spec a component's hash, so the first patch release refuses saved files | **owner**, recommended: both optional; written means exact |
+| A7 | KF F3 | A profile pins an exact Module version and a Spec a component's hash, so the first patch release refuses saved files | **decided** (owner, 12-27): both optional; a written Module or profile version is the caret requirement of MA-33, one registered version must satisfy it, a written hash must be equal (SB-22e, MA-19b) |
 | A8 | KA K10, DA DP-05, X-02 | A Link's memory-domain pairs count in both directions, and equal domains pass without asking the Link | **decided** (owner, 2026-12-27): only the ordered pairs a Link declares. Not built yet |
 | A9 | KA K01, KF F8 | `ResourceReq.needs` reserves a resource and tells nobody which | **decided** (owner, 2026-12-27): `needs` is removed. Not built yet |
 | A10 | KF F8, DF DP-6 | Detached Leases, `Adopt` and `Renew` have no way in: the only server refuses them | **decided** (owner, 2026-12-27): the detached Lease leaves v4.0. Not built yet |
@@ -46,6 +46,8 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A33 | KF F10 | Small names: `UnknownKeyPrefix`, M11's text, `EpochRef` | **fix** the text; **owner** with A20 for the name; `EpochRef` **later** under A1 |
 | A34 | review of A4 (Neon) | A Sink's `stop` that a deadline abandoned can hand in its artifacts between `record_marks` and the Manifest's copy: such an artifact carries no mark (RS-30, KC-42) | **fix**, small: take the copy under the lock that marks it. Older than A4 |
 | A35 | re-check of A23 (Neon) | OV-12b counts only a new optional member or alternative as additive, so a wider range of a value a document holds (`delivered_per_source_kind` past 100 000, a `NodeId` other than 0 for several nodes) would be a Kernel major | **decided** (owner, 2026-12-27): OV-12b says additive by a principle, what accepts more and changes no older document's meaning |
+| A36 | review of A7 (Astra 3) | `connect` derives its Spec from the Provider handed under each binding's name, so the one object KC-4 asks for two bindings of one description is refused at the second name, and two objects are refused by KC-4 | **owner**. Read: `implicit_spec` looks `providers.get(name)` up per binding; older than A7. The server builds one object per binding |
+| A37 | review of A7 (Astra 8) | A binding description spells the selector as JSON, so `1` and `1.0`, equal under SB-6, name two instances, and a child written the other way is refused (RS-25a) | **fix** by SB-6's own equality. Read; older than A7. `canonical_json` agrees only up to 2^53 |
 
 ## B. Before v4.0 has users: Radio, simulation, Python
 
@@ -53,7 +55,7 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 |---|---|---|---|
 | B1 | KA K05, RA R05 | A Reactor's setting is never checked against the radio's range | **fix**, [repaired](prefreeze-fixes-dispositions.md). |
 | B2 | DA DP-09 | `next_at()` can start one sample late at a fractional rate | **fix**, [repaired](prefreeze-fixes-dispositions.md). The X3x0 rates are whole ticks and not affected |
-| B3 | RF-3, DA (student) | A radio profile without `radio.rf_envelope` transmits at a default 1 GHz; an example can reach a radio through `EZSDR_PROFILE` | **owner**, recommended: refuse a transmit channel of a real radio without the section. Read |
+| B3 | RF-3, DA (student) | A radio profile without `radio.rf_envelope` transmits at a default 1 GHz; an example can reach a radio through `EZSDR_PROFILE` | **decided** (owner, 2026-12-27): a real radio refuses a transmit channel in use without the section, at connect; receive only and the Mock need none. Not built yet |
 | B4 | DF DP-3, DA (researcher), X-11 (2) | A late `capture(at=t)` returns later samples with no error (KL-22) | **decided** (owner, 2026-12-27): it raises, and `pieces` still reads the samples |
 | B5 | RA R12, DA DP-10 | `rx={0: [1, 0]}` is taken as a set, so rows can belong to the other antenna | **owner**, recommended: refuse an order that is not ascending |
 | B6 | RF-5, RA R06 | `path_delay_samples` says 45 for every rate; the bench measured 35 to 44 | **owner**, recommended: withdraw the capability |

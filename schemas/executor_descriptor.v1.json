@@ -214,7 +214,7 @@
     },
     "module": {
       "$ref": "#/$defs/ModuleRef",
-      "description": "The exact Module version this instance is; `plan()` refuses one that differs\nfrom its binding (SB-22, MA-38, D82)."
+      "description": "The exact Module version this instance is; `plan()` refuses one that differs\nfrom the one its binding resolves to (SB-22, MA-38, D82)."
     }
   },
   "required": [

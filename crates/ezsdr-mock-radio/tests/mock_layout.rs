@@ -263,7 +263,7 @@ fn build_layout(options: Layout<'_>, extra: &[(&str, BackPressure, usize)], inpu
     for (name, value) in options.selector {
         selector.insert(Ident::parse(name).unwrap(), value.clone());
     }
-    let binding = Binding { module: module_ref(), selector, profile: Some(ProfileRef { name: options.profile.to_owned(), version }), feed: None };
+    let binding = Binding { module: module_ref().into(), selector, profile: Some(ProfileRef { name: options.profile.to_owned(), version }.into()), feed: None };
     let mock = MockRadio::from_binding(&binding)?;
     let streams: Vec<ResourceId> = mock.instance().tree.children.iter().map(|child| child.id.clone()).collect();
     let mut constraints = options.constraints.to_vec();
@@ -448,9 +448,9 @@ fn two() -> Value {
 fn mr_38_keys_is_an_unknown_selector_key() {
     for (name, value) in [("keys", Value::from("channel")), ("rx_replay", Value::Scalar(Scalar::Bool(true)))] {
         let mut binding = Binding {
-            module: module_ref(),
+            module: module_ref().into(),
             selector: layout_support::ideal_selector("mock", 1, 0),
-            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }),
+            profile: Some(ProfileRef { name: "ideal".to_owned(), version: Version::new(2, 0, 0) }.into()),
             feed: None,
         };
         binding.selector.insert(Ident::parse(name).unwrap(), value);

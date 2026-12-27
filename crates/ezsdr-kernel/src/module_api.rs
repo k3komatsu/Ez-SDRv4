@@ -64,7 +64,8 @@ impl fmt::Display for Version {
     }
 }
 
-/// A caret requirement over a `Version` (MA-33).
+/// The versions a document accepts, by the lowest one: `2.0.0` means 2.0.0 or later and below 3.0.0.
+/// Below 1.0.0 the second number is fixed too: `0.1.0` means 0.1.0 or later and below 0.2.0 (MA-33).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub struct VersionReq(pub Version);
@@ -364,8 +365,10 @@ pub struct ComponentImpl {
     pub kind: Namespace,
     /// Its identity within that kind (MA-19b).
     pub id: String,
-    /// Its content hash, which the Manifest records (RS-45, MA-37).
-    pub hash: ContentHash,
+    /// Its content hash, which the Manifest records (RS-45, MA-37). Absent means the
+    /// Executor's own, which its `prepare` reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<ContentHash>,
 }
 
 /// What a Processor or Reactor declares about itself (MA-36).
@@ -405,7 +408,7 @@ pub enum ComponentKind {
 
 impl ComponentDescriptor {
     /// Structural validation: unique port names, registered contract ids, update
-    /// classes from the closed set, an `impl.hash` present.
+    /// classes from the closed set. An `impl.hash` is optional (MA-19b).
     ///
     /// Rule: MA-37.
     pub fn validate(&self, contracts: &[DataContractId]) -> Result<(), ModuleError> {
@@ -428,11 +431,9 @@ impl ComponentDescriptor {
                 return Err(reject(format!("MA-37: duplicate parameter key {:?}", p.key)));
             }
         }
-        // MA-37's "update classes from the closed set" and "an `impl.hash` present"
-        // are enforced by the types: `UpdateClass` is a closed enum and
-        // `ContentHash` only exists parsed, so both arrive as a deserialisation
-        // refusal at the JSON boundary, which is where a non-Rust producer sends
-        // them. `ma_37_update_class_and_hash_are_refused_at_the_boundary` covers it.
+        // MA-37's "update classes from the closed set" is enforced by the type: `UpdateClass`
+        // is a closed enum, and a written `ContentHash` only exists parsed, so both arrive as a
+        // deserialisation refusal at the JSON boundary, which is where a non-Rust producer sends them.
         // A positive budget is `RelativeBudget`'s own rule (TM-15).
         Ok(())
     }
@@ -534,6 +535,57 @@ pub struct ModuleRef {
     pub version: Version,
 }
 
+/// A Module a document names: an id and, when written, the versions it accepts.
+/// The Manifest's `modules` states the exact Module that ran.
+///
+/// Rule: SB-22e, MA-33.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleReq {
+    /// The Module (SB-1, MA-31).
+    pub id: ModuleId,
+    /// The versions accepted; left out, the installed one is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<VersionReq>,
+}
+
+impl From<ModuleRef> for ModuleReq {
+    fn from(module: ModuleRef) -> ModuleReq {
+        ModuleReq { id: module.id, version: Some(VersionReq(module.version)) }
+    }
+}
+
+/// The one of `same`, all of one name, whose version satisfies `version`; an omitted requirement is satisfied by any. The refusal
+/// reads after the name of what asked: none satisfies it, or more than one does, and Ez-SDR never chooses.
+fn one_of<T: Ord + Clone>(state: &str, asked: &str, version: Option<VersionReq>, mut same: Vec<&T>, at: impl Fn(&T) -> Version) -> Result<T, String> {
+    same.sort();
+    let fit: Vec<&T> = same.iter().copied().filter(|one| version.is_none_or(|req| req.matches(at(one)))).collect();
+    if let [one] = fit[..] {
+        return Ok(one.clone());
+    }
+    let needs = match version {
+        Some(req) => format!("needs {asked} ^{}", req.0),
+        None => format!("needs {asked}"),
+    };
+    let listed = |of: &[&T]| if of.is_empty() { "none".to_owned() } else { of.iter().map(|one| at(one).to_string()).collect::<Vec<_>>().join(", ") };
+    Err(if fit.is_empty() { format!("{needs}; {state}: {}", listed(&same)) } else { format!("{needs}; more than one {state} version satisfies it: {}", listed(&fit)) })
+}
+
+impl ModuleReq {
+    /// The one Module of `registered` that satisfies this requirement (SB-22e).
+    pub fn resolve<'a>(&self, registered: impl IntoIterator<Item = &'a ModuleRef>) -> Result<ModuleRef, String> {
+        one_of("registered", self.id.as_str(), self.version, registered.into_iter().filter(|m| m.id == self.id).collect(), |m| m.version)
+    }
+
+    /// [`resolve`](ModuleReq::resolve) for a Module's own factory, whose refusal of another Module says which one it is.
+    pub fn resolve_own(&self, own: &ModuleRef) -> Result<ModuleRef, String> {
+        if self.id != own.id {
+            return Err(format!("needs {}; this Module is {} {}", self.id, own.id, own.version));
+        }
+        self.resolve([own])
+    }
+}
+
 /// Whether `descriptor` is the exact Module version `module` names (SB-22, D78).
 pub(crate) fn is_module(descriptor: &ModuleDescriptor, module: &ModuleRef) -> bool {
     descriptor.id == module.id && descriptor.version == module.version
@@ -543,13 +595,58 @@ pub(crate) fn is_module(descriptor: &ModuleDescriptor, module: &ModuleRef) -> bo
 /// version on measurement.
 ///
 /// Rule: SB-22, MA-33 (decision B7).
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileRef {
     /// The profile's name.
     pub name: String,
     /// Its version.
     pub version: Version,
+}
+
+/// A profile a binding names: a name and, when written, the versions it accepts.
+/// The Manifest's `modules` states the exact profile that ran.
+///
+/// Rule: SB-22, MA-33.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileReq {
+    /// The profile's name.
+    pub name: String,
+    /// The versions accepted; left out, the one the Module has is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<VersionReq>,
+}
+
+impl From<ProfileRef> for ProfileReq {
+    fn from(profile: ProfileRef) -> ProfileReq {
+        ProfileReq { name: profile.name, version: Some(VersionReq(profile.version)) }
+    }
+}
+
+impl std::fmt::Display for ProfileReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.version {
+            Some(req) => write!(f, "{} ^{}", self.name, req.0),
+            None => f.write_str(&self.name),
+        }
+    }
+}
+
+impl ProfileReq {
+    /// The one profile of `offered` that satisfies this requirement, by [`ModuleReq::resolve`]'s rule (SB-22).
+    pub fn resolve<'a>(&self, offered: impl IntoIterator<Item = &'a ProfileRef>) -> Result<ProfileRef, String> {
+        let (same, others): (Vec<_>, Vec<_>) = offered.into_iter().partition(|p| p.name == self.name);
+        if same.is_empty() && !others.is_empty() {
+            return Err(format!("no profile is named {}; available: {}", self.name, others.iter().map(|p| format!("{} {}", p.name, p.version)).collect::<Vec<_>>().join(", ")));
+        }
+        one_of("available", &format!("profile {}", self.name), self.version, same, |p| p.version)
+    }
+
+    /// Whether `profile` is what this names (MA-33).
+    pub fn admits(&self, profile: &ProfileRef) -> bool {
+        self.name == profile.name && self.version.is_none_or(|req| req.matches(profile.version))
+    }
 }
 
 /// Whether the coordinator steps this instance (MA-15, MA-30).
@@ -610,7 +707,7 @@ pub struct CoerceReport {
 #[serde(deny_unknown_fields)]
 pub struct ExecutorDescriptor {
     /// The exact Module version this instance is; `plan()` refuses one that differs
-    /// from its binding (SB-22, MA-38, D82).
+    /// from the one its binding resolves to (SB-22, MA-38, D82).
     pub module: ModuleRef,
     /// The Executor kind a component's `requires.executor_kind` names (MA-39).
     pub kind: Namespace,
@@ -628,7 +725,7 @@ pub struct ExecutorDescriptor {
 #[serde(deny_unknown_fields)]
 pub struct SinkDescriptor {
     /// The exact Module version this instance is; `validate()` refuses one that
-    /// differs from its binding (SB-22, MA-25, D82).
+    /// differs from the one its binding resolves to (SB-22, MA-25, D82).
     pub module: ModuleRef,
     /// The Sink kind (MA-25).
     pub kind: Namespace,
@@ -664,9 +761,9 @@ pub struct LinkDescriptor {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityDescriptor {
-    /// The exact Module version this Authority is, which admission compares with its
-    /// binding, so a profile hash names one version of the Module that picks the
-    /// ExecutionClass (SB-22f, D98).
+    /// The exact Module version this Authority is, which admission compares with the
+    /// one its binding resolves to, so the plan and Manifest name the version that
+    /// picked the ExecutionClass (SB-22f, D98).
     pub module: ModuleRef,
     /// The domains it advances: its primary root, `host.monotonic`, and for a
     /// simulation Authority every root it simulates. The `TimeAuthority` it provides

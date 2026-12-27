@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::contract::PortRef;
 use crate::id::ResourceId;
-use crate::module_api::{IslandDecl, ModuleRef, ProfileRef};
+use crate::module_api::{IslandDecl, ModuleReq, ProfileReq};
 use crate::spec::{CapabilityValue, Coercion, Constraint, Ident, Key, KeyDecl, Namespace, RejectedConstraint, Scalar, SpecError, Value, Warning, check_top_level, check_version};
 
 /// Tests every candidate so a later kind mismatch is not hidden by an earlier hit (SB-6).
@@ -33,17 +33,18 @@ pub struct Binding {
     /// id, an Executor for an Island's `executor` name, and the Authority for the name
     /// `authority` gives (SB-22b). Named `module` rather than `provider` because every
     /// role is bound through this one map; the Vision's §8 examples wrote `provider`
-    /// until Step 5 corrected them (03 §9). It names the exact `{id, version}`, as
-    /// `LinkPlacement` does, and every bound instance declares the same `ModuleRef`
-    /// (a Provider's `instance()`, a Sink's `descriptor()`, an Executor's or the
-    /// Authority's supplied descriptor), which admission compares, so one profile hash
-    /// cannot run two Module versions (SB-22f, D78, D82, D98).
-    pub module: ModuleRef,
+    /// until Step 5 corrected them (03 §9). It states a requirement, as
+    /// `LinkPlacement` does: exactly one registered version satisfies it, and every
+    /// bound instance declares that `ModuleRef` (a Provider's `instance()`, a Sink's
+    /// `descriptor()`, an Executor's or the Authority's supplied descriptor), which
+    /// admission compares (SB-22f, D78, D82, D98). One profile hash may run another
+    /// compatible version later; the Manifest's `modules[]` says which one ran.
+    pub module: ModuleReq,
     /// Namespaced content the Provider interprets (SB-23).
     #[serde(default)]
     pub selector: BTreeMap<Ident, Value>,
     /// The declared profile, when it has one (SB-22, Vision §33).
-    pub profile: Option<ProfileRef>,
+    pub profile: Option<ProfileReq>,
     /// For a **Sink** binding on a Session profile: the port it records and the
     /// drop-class policy and capacity of the link that feeds it. SB-22c makes it the
     /// implicit Spec's output. A Spec Run's `outputs[]` already declare their feeds,
@@ -60,7 +61,7 @@ pub struct Binding {
 #[serde(deny_unknown_fields)]
 pub struct LinkPlacement {
     /// The Link Module (MA-27, MA-28).
-    pub link: ModuleRef,
+    pub link: ModuleReq,
     /// The producer end (SB-25).
     pub from: PortRef,
     /// The consumer end (SB-25).

@@ -1,6 +1,6 @@
 //! The Modules this server compiles in, and a Run's Assembly built from them (EA-7).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ezsdr_exec_native::{Implementation, NativeExecutor};
@@ -178,13 +178,15 @@ pub fn assemble(
     if profile.bindings.values().filter(|binding| binding.module.id.as_str() == UHD).count() > 1 {
         return Err("EA-7: one ezsdr.radio.uhd binding per Run in this server".to_owned());
     }
-    let link_modules: BTreeSet<ModuleRef> = profile.placements.links.iter().map(|placement| placement.link.clone()).collect();
     let mut links: BTreeMap<ModuleRef, Box<dyn Link>> = BTreeMap::new();
-    for module in link_modules {
-        if module.id.as_str() != LINK {
-            return Err(format!("EA-7: no Link Module {} in this server", module.id));
+    for placement in &profile.placements.links {
+        if placement.link.id.as_str() != LINK {
+            return Err(format!("EA-7: no Link Module {} in this server", placement.link.id));
         }
-        links.insert(module, Box::new(ezsdr_link_host::HostLinkModule::new()));
+        // A requirement no version answers gets no object: `plan` refuses it (SB-25).
+        if let Ok(module) = registry.resolve(&placement.link) {
+            links.insert(module, Box::new(ezsdr_link_host::HostLinkModule::new()));
+        }
     }
     let mut authority: Option<Box<dyn Authority>> = None;
     let medium = ezsdr_sim::channel::Medium::new();

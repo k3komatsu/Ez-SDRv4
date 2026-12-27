@@ -289,7 +289,7 @@ fn component(name: &str, budget_ns: Option<i64>) -> ComponentDescriptor {
         params: Vec::new(),
         timing: ComponentTiming { budget: budget_ns.map(|ns| RelativeBudget::new(Duration::new(HOST, ns)).unwrap()) },
         requires: ComponentRequires { executor_kind: Namespace::parse("ezsdr.exec.native").unwrap() },
-        implementation: ComponentImpl { kind: Namespace::parse("ezsdr.impl.native").unwrap(), id: SLOW.to_owned(), hash: slow_hash() },
+        implementation: ComponentImpl { kind: Namespace::parse("ezsdr.impl.native").unwrap(), id: SLOW.to_owned(), hash: Some(slow_hash()) },
     }
 }
 

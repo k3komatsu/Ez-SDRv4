@@ -445,8 +445,8 @@
   "id": "U01",
   "name": "UR-5 accepts any profile (the `x3xx` check removed)",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "        if profile_ref != &profile::profile_ref() {",
-  "new": "        if false {",
+  "old": "needs.resolve([&profile::profile_ref()]).map_err(|why| rejected(format!(\"UR-5: {why}\")))?;",
+  "new": "let _ = needs;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_05_from_binding_refusals"

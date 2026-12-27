@@ -377,7 +377,7 @@ pub fn component(name: &str, params: Vec<ParamDecl>) -> ComponentDescriptor {
         params,
         timing: ComponentTiming::default(),
         requires: ComponentRequires { executor_kind: Namespace::parse("ezsdr.exec.native").unwrap() },
-        implementation: ComponentImpl { kind: Namespace::parse("ezsdr.impl.native").unwrap(), id: READER.to_owned(), hash: reader_hash() },
+        implementation: ComponentImpl { kind: Namespace::parse("ezsdr.impl.native").unwrap(), id: READER.to_owned(), hash: Some(reader_hash()) },
     }
 }
 

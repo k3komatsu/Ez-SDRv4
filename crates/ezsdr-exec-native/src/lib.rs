@@ -168,7 +168,7 @@ pub struct ComponentContext {
 pub struct Implementation {
     /// Its identity within [`IMPL_KIND`] (MA-19b).
     pub id: String,
-    /// The hash a Spec must name for it (RS-45).
+    /// The hash a Spec that writes one must name (NX-3), and the one `prepare` reports (MA-19b).
     pub hash: ContentHash,
     /// Builds a fresh instance.
     pub make: fn() -> Box<dyn Component>,
@@ -277,12 +277,15 @@ impl Executor for NativeExecutor {
                 return Err(ModuleError::rejected(format!("NX-4: a link end names {}, which is not in this Island", link.component)));
             }
         }
+        let mut built = BTreeMap::new();
         for id in island.components.iter().map(|entry| &entry.component) {
             if self.components.contains_key(id) {
                 return Err(ModuleError::rejected(format!("NX-4: component {id} is placed twice on this Executor")));
             }
             let descriptor = ctx.components.get(id).cloned().ok_or_else(|| ModuleError::rejected(format!("NX-4: no descriptor for component {id}")))?;
-            let make = self.load(&descriptor)?.make;
+            let implementation = self.load(&descriptor)?;
+            let make = implementation.make;
+            built.insert(id.clone(), implementation.hash.clone());
             let budget = Self::budget(&ctx, &descriptor)?;
             let params = ParamTable::new(&descriptor)?;
             let refusal = Self::row(&ctx, id, EventKind::COMPONENT_ACTION_REFUSED, "NX-6")?;
@@ -303,7 +306,7 @@ impl Executor for NativeExecutor {
         self.actions = Some(ctx.actions.clone());
         self.actions_out = Some(ctx.actions_out.clone());
         self.run = Some(RunHandles { time: ctx.time.clone(), clocks: ctx.clocks.clone(), class: ctx.class });
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new() })
+        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: built })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -422,8 +425,14 @@ impl NativeExecutor {
             .implementations
             .get(&named.id)
             .ok_or_else(|| ModuleError::rejected(format!("NX-3: component {} names implementation {}, which this Executor does not have", descriptor.id, named.id)))?;
-        if implementation.hash != named.hash {
-            return Err(ModuleError::rejected(format!("NX-3: component {} names {} with hash {}, and this Executor's is {}", descriptor.id, named.id, named.hash, implementation.hash)));
+        if named.hash.as_ref().is_some_and(|hash| *hash != implementation.hash) {
+            return Err(ModuleError::rejected(format!(
+                "NX-3: component {} names {} with hash {}, and this Executor's is {}",
+                descriptor.id,
+                named.id,
+                named.hash.as_ref().expect("checked"),
+                implementation.hash
+            )));
         }
         Ok(implementation)
     }

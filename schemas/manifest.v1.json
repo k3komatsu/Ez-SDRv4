@@ -1344,7 +1344,7 @@
         },
         "instance": {
           "$ref": "#/$defs/ModuleRef",
-          "description": "Which exact Module version performs it, as its binding names it (SB-22, D78)."
+          "description": "Which exact Module version performs it: the one its binding resolves to (SB-22e, D78)."
         },
         "role": {
           "$ref": "#/$defs/Role",
@@ -2041,6 +2041,13 @@
             "$ref": "#/$defs/Coercion"
           },
           "type": "array"
+        },
+        "components": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ContentHash"
+          },
+          "description": "An Executor's own hash of each component it built, which the Manifest records\nwhen the Spec writes none (NX-3, KC-45).",
+          "type": "object"
         },
         "effective": {
           "additionalProperties": {

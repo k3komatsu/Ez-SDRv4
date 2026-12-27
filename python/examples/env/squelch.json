@@ -3,12 +3,7 @@
   "threshold_key": "ext.ezsdr.exec.native.squelch.threshold",
   "executor_binding": {
     "module": {
-      "id": "ezsdr.exec.native",
-      "version": {
-        "major": 1,
-        "minor": 0,
-        "patch": 0
-      }
+      "id": "ezsdr.exec.native"
     },
     "selector": {}
   },
@@ -41,8 +36,7 @@
     },
     "impl": {
       "kind": "ezsdr.impl.native",
-      "id": "ezsdr.acceptance.squelch",
-      "hash": "sha256:5caf9df4644c78f3aca251e23f70cd3791a0818ebbdce3435bb84b71fee101d8"
+      "id": "ezsdr.acceptance.squelch"
     }
   }
 }

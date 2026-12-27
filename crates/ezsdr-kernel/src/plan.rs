@@ -11,7 +11,7 @@ mod prepare;
 mod validation;
 
 pub(crate) use coercion::apply_coercion;
-pub(crate) use validation::{binding_description, not_registered, require_role};
+pub(crate) use validation::{Description, binding_description, not_registered, require_role};
 
 // The compile pipeline is the Kernel's own: a runtime starts a Run, and the tests see its stages through the `testing` feature (OV-23).
 #[cfg(feature = "testing")]
@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hash::ContentHash;
 use crate::module_api::{ExecutionClass, ModuleRef, Role};
 use crate::spec::{Coercion, Ident, Key, SpecError, Value, Warning};
 use crate::stream::DataLinkDecl;
@@ -52,7 +53,7 @@ fn supplied<'m, V>(map: &'m BTreeMap<Ident, V>, name: &Ident, what: &str) -> Res
 pub struct Fragment {
     /// The fragment's name (SB-1).
     pub id: Ident,
-    /// Which exact Module version performs it, as its binding names it (SB-22, D78).
+    /// Which exact Module version performs it: the one its binding resolves to (SB-22e, D78).
     pub instance: ModuleRef,
     /// In which role (MA-1).
     pub role: Role,
@@ -99,4 +100,8 @@ pub struct PrepareReport {
     /// Non-fatal notes (SB-41).
     #[serde(default)]
     pub warnings: Vec<Warning>,
+    /// An Executor's own hash of each component it built, which the Manifest records
+    /// when the Spec writes none (NX-3, KC-45).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub components: BTreeMap<Ident, ContentHash>,
 }

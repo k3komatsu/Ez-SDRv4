@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::hash::ContentHash;
 use crate::manifest::{ClocksSection, EventsSection, LinkRecord, Manifest, ModuleEntry, PrepareSection, RunSection, TerminationSection};
 use crate::module_api::{Fidelity, ModuleRef, ProfileRef, Provider, StopMode, StopOutcome};
 use crate::run::{CleanupFailure, CleanupMode, CleanupOps, CleanupStep, RunState, StopCause, Termination, run_cleanup};
@@ -53,6 +52,14 @@ impl RunHandle {
         let mut fidelities = Vec::new();
         let mut manifest_failures = Vec::new();
         let mut module_sections = Vec::new();
+        // KC-45: the profile each binding runs is the one its Provider reported at admission, which no wedged or panicking instance can lose.
+        let profiles: BTreeMap<Ident, ProfileRef> = self
+            .shared
+            .providers
+            .iter()
+            .filter_map(|slot| Some((slot, slot.profile.as_ref()?)))
+            .flat_map(|(slot, profile)| slot.names.iter().map(move |name| (name.clone(), profile.clone())))
+            .collect();
         for (i, slot) in self.shared.providers.iter().enumerate() {
             let first = self.shared.first_fragment(Inst::Provider(i));
             match try_slot(&slot.object) {
@@ -91,14 +98,21 @@ impl RunHandle {
         let prepare = PrepareSection { reports: self.reports.clone().unwrap_or_default() };
         let mut modules = Vec::new();
         let mut selected: Vec<(ModuleRef, Option<ProfileRef>)> = Vec::new();
-        for binding in self.shared.ctx.profile.bindings.values() {
-            let key = (binding.module.clone(), binding.profile.clone());
+        // A requirement no version answers ran nothing and is not listed.
+        for (name, binding) in &self.shared.ctx.profile.bindings {
+            let Ok(module) = self.shared.ctx.registry.resolve(&binding.module) else {
+                continue;
+            };
+            let key = (module, profiles.get(name).cloned());
             if !selected.contains(&key) {
                 selected.push(key);
             }
         }
         for placement in &self.shared.ctx.profile.placements.links {
-            let key = (placement.link.clone(), None);
+            let Ok(module) = self.shared.ctx.registry.resolve(&placement.link) else {
+                continue;
+            };
+            let key = (module, None);
             if !selected.contains(&key) {
                 selected.push(key);
             }
@@ -117,7 +131,6 @@ impl RunHandle {
                 }
             }
         }
-        let components: BTreeMap<Ident, ContentHash> = self.shared.ctx.spec.graph.components.iter().map(|(name, component)| (name.clone(), component.implementation.hash.clone())).collect();
         // SC-20: step 6's snapshot counts only when step 6 completed: after RS-8a abandoned it (or it failed) a late `drops()` return must not reach the Manifest.
         let drops_known = !cleanup_failures.iter().any(|failure| failure.step == CleanupStep::FlushEvents);
         let link_ids: Vec<_> = self.shared.links.lock().iter().map(|(decl, _)| decl.id).collect();
@@ -152,7 +165,7 @@ impl RunHandle {
             schedule: self.schedule.clone(),
             modules,
             vocabularies,
-            components,
+            components: self.components.clone(),
             inputs: self.inputs.clone(),
             generated_waveforms: crate::manifest::GeneratedWaveformsSection { admitted, kept: sealed.kept, not_kept: sealed.not_kept },
             clocks: ClocksSection { domains: self.shared.ctx.clocks.domains(), relations, sample_clocks: self.shared.ctx.clocks.sample_clock_records() },

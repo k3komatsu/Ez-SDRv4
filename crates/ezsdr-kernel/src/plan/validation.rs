@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::binding::{AdmissionCheckRegistry, AdmissionResult, BindingProfile, CheckStage, KERNEL_SECTIONS, Violation, check_constraint_kind, check_value_kind, island_fragment};
 use crate::contract::ContractRegistry;
 use crate::event::Target;
-use crate::id::ResourceId;
-use crate::module_api::{AuthorityDescriptor, ExecutorDescriptor, ModuleRef, ModuleRegistry, Provider, Role};
+use crate::id::{ModuleId, ResourceId};
+use crate::module_api::{AuthorityDescriptor, ExecutorDescriptor, ModuleRef, ModuleRegistry, ModuleReq, Provider, Role, Version};
 use crate::policy::EventKindRegistry;
 use crate::spec::{Constraint, ExperimentSpec, Ident, Key, KeyedEntry, Namespace, SpecError, Value};
 
@@ -245,13 +245,21 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
         if bound == reported {
             return Ok(());
         }
-        Err(SpecError::Structural { reason: format!("SB-22f: binding {name} names Module {} {}, but its {what} is {} {}", bound.id, bound.version, reported.id, reported.version) })
+        Err(SpecError::Structural { reason: format!("SB-22f: binding {name} resolves to Module {} {}, but its {what} is {} {}", bound.id, bound.version, reported.id, reported.version) })
     };
     for name in spec.resources.keys() {
         let binding = profile.bindings.get(name).ok_or_else(|| SpecError::UnboundResource { name: name.clone() })?;
-        require_role(registry, name, &binding.module, Role::Provider)?;
+        let module = require_role(registry, name, &binding.module, Role::Provider)?;
         let instance = super::supplied(inputs.providers, name, "Provider instance")?.instance();
-        version(name, "Provider instance", &binding.module, &instance.module)?;
+        version(name, "Provider instance", &module, &instance.module)?;
+        // SB-22f: two bindings of one instance are checked each, though the runtime
+        // built the object from one of them.
+        if let Some(needs) = &binding.profile {
+            if !instance.profile.as_ref().is_some_and(|runs| needs.admits(runs)) {
+                let runs = instance.profile.as_ref().map_or_else(|| "none".to_owned(), |p| format!("{} {}", p.name, p.version));
+                return Err(SpecError::Structural { reason: format!("SB-22f: binding {name} needs profile {needs}, but its Provider instance runs {runs}") });
+            }
+        }
         // SB-22f (KA-7): the one envelope value the Kernel reads is in host.monotonic
         // and not negative.
         if let Some(lead) = instance.min_command_lead {
@@ -268,9 +276,9 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
     for output in &spec.outputs {
         let name = &output.id;
         let binding = profile.bindings.get(name).ok_or_else(|| SpecError::Structural { reason: format!("SB-22d: output {name} has no binding (UnboundOutput)") })?;
-        require_role(registry, name, &binding.module, Role::Sink)?;
+        let module = require_role(registry, name, &binding.module, Role::Sink)?;
         let d = super::supplied(inputs.sinks, name, "Sink instance")?.descriptor();
-        version(name, "Sink instance", &binding.module, &d.module)?;
+        version(name, "Sink instance", &module, &d.module)?;
         // MA-25 / D86: a Sink that reads from no memory domain cannot satisfy the
         // shared feed reachability rule (MA-39).
         if d.memory_domains.is_empty() {
@@ -280,9 +288,9 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
     for name in &executors {
         let binding =
             profile.bindings.get(*name).ok_or_else(|| SpecError::Structural { reason: format!("SB-22d: an Island names executor {name}, which the profile does not bind (UnboundExecutor)") })?;
-        require_role(registry, name, &binding.module, Role::Executor)?;
+        let module = require_role(registry, name, &binding.module, Role::Executor)?;
         let d = super::supplied(inputs.executors, name, "ExecutorDescriptor")?;
-        version(name, "Executor instance", &binding.module, &d.module)?;
+        version(name, "Executor instance", &module, &d.module)?;
         // MA-18 / D86: admission reads `memory_domains`; an Executor that reaches
         // none can host no component.
         if d.memory_domains.is_empty() {
@@ -293,9 +301,9 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
     // Authority rides on as much as a slot of its own — and whose supplied descriptor
     // names that binding's version (SB-22e, D98).
     let binding = profile.bindings.get(authority).ok_or_else(|| SpecError::Structural { reason: format!("SB-24: `authority` names {authority}, which is not a binding") })?;
-    require_role(registry, authority, &binding.module, Role::Authority)?;
+    let module = require_role(registry, authority, &binding.module, Role::Authority)?;
     let a = super::supplied(inputs.authorities, authority, "AuthorityDescriptor")?;
-    version(authority, "Authority", &binding.module, &a.module)?;
+    version(authority, "Authority", &module, &a.module)?;
 
     // SB-22g: on a Spec Run no binding carries `feed`, since `outputs[]` declares each
     // feed; on a Session a binding carries one exactly when it fills a Sink slot, and
@@ -318,15 +326,15 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
     // SB-3: a `ResourceId` carries no instance qualification, so two bound instances
     // declaring one node path are one address — for the matcher's `taken` set, for
     // `arm_after` resolution and for `Event.source` attribution alike. Identity is the
-    // **binding description** `(module, selector, profile)`: two bindings with equal
+    // **binding description** `(resolved module, selector, profile name)`: two bindings with equal
     // descriptions are one instance (SB-23 reads `instances: 2` that way) and must
     // report one `instance().id`, or the runtime handed the Kernel two objects for one
     // description and the Manifest could not reproduce it.
-    let mut by_description: BTreeMap<(ModuleRef, String), (&Ident, &ResourceId)> = BTreeMap::new();
+    let mut by_description: BTreeMap<Description, (&Ident, &ResourceId)> = BTreeMap::new();
     let mut paths: BTreeMap<ResourceId, &Ident> = BTreeMap::new();
     for (name, binding) in profile.bindings.iter().filter(|(n, _)| spec.resources.contains_key(*n)) {
         let instance = super::supplied(inputs.providers, name, "Provider instance")?.instance();
-        let description = binding_description(binding)?;
+        let description = binding_description(registry, binding)?;
         let duplicate_description = if let Some((first, first_id)) = by_description.insert(description, (name, &instance.id)) {
             if *first_id != instance.id {
                 return Err(SpecError::Structural {
@@ -504,12 +512,19 @@ fn check_keys(spec: &ExperimentSpec, inputs: &CompileInputs<'_>) -> Result<(), S
     Ok(())
 }
 
-/// A binding's description `(module, selector, profile)`, which is an instance's
+/// A binding's description: the Module, then the selector and profile name.
+pub(crate) type Description = (ModuleId, Option<Version>, String);
+
+/// A binding's description `(resolved module, selector, profile name)`, which is an instance's
 /// identity (SB-3): two bindings with equal descriptions name one instance. Shared by
 /// `validate` and the coordinator's grouping (KC-4), so the two cannot disagree.
-pub(crate) fn binding_description(binding: &crate::binding::Binding) -> Result<(ModuleRef, String), SpecError> {
+/// A Module has one version of a profile name, so the name is the profile's part.
+pub(crate) fn binding_description(registry: &ModuleRegistry, binding: &crate::binding::Binding) -> Result<Description, SpecError> {
     let json = |e: serde_json::Error| SpecError::Structural { reason: format!("SB-3: a binding description: {e}") };
-    Ok((binding.module.clone(), format!("{}|{}", serde_json::to_string(&binding.selector).map_err(json)?, serde_json::to_string(&binding.profile).map_err(json)?)))
+    // An unresolved requirement keeps what was written: `validate` refuses it.
+    let version = registry.resolve(&binding.module).ok().map(|module| module.version).or(binding.module.version.map(|req| req.0));
+    let profile = binding.profile.as_ref().map(|profile| &profile.name);
+    Ok((binding.module.id.clone(), version, format!("{}|{}", serde_json::to_string(&binding.selector).map_err(json)?, serde_json::to_string(&profile).map_err(json)?)))
 }
 
 /// SB-22e: the registered Module a binding names holds `role`. A version that is not
@@ -519,20 +534,18 @@ pub(crate) fn binding_description(binding: &crate::binding::Binding) -> Result<(
 /// different errors.
 ///
 /// Rule: SB-22e, MA-1.
-pub(crate) fn require_role(registry: &ModuleRegistry, name: &Ident, module: &ModuleRef, role: Role) -> Result<(), SpecError> {
-    let Some(m) = registry.modules().find(|m| crate::module_api::is_module(m, module)) else {
-        return Err(not_registered(name, module));
-    };
-    if m.roles.contains(&role) {
-        return Ok(());
+pub(crate) fn require_role(registry: &ModuleRegistry, name: &Ident, requirement: &ModuleReq, role: Role) -> Result<ModuleRef, SpecError> {
+    let module = registry.resolve(requirement).map_err(|why| not_registered(name, &why))?;
+    if registry.modules().any(|m| crate::module_api::is_module(m, &module) && m.roles.contains(&role)) {
+        return Ok(module);
     }
     Err(SpecError::WrongBindingRole { name: name.clone(), expected: format!("{role:?}"), module: format!("{} {}", module.id, module.version) })
 }
 
-/// SB-22e's refusal of a Module version nobody registered, shared with the Session
-/// derivation so that one condition has one error on both Run kinds.
-pub(crate) fn not_registered(name: &Ident, module: &ModuleRef) -> SpecError {
-    SpecError::Structural { reason: format!("SB-22e: binding {name} names Module {} {}, which is not registered", module.id, module.version) }
+/// SB-22e's refusal of a requirement no one registered version answers, shared with the
+/// Session derivation so that one condition has one error on both Run kinds.
+pub(crate) fn not_registered(name: &Ident, why: &str) -> SpecError {
+    SpecError::Structural { reason: format!("SB-22e: binding {name} {why}") }
 }
 
 /// SB-39's guard: an `AdmissionResult` is this Run's only if `matched` holds exactly

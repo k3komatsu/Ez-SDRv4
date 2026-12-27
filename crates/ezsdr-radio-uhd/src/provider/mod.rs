@@ -285,15 +285,11 @@ struct Parsed {
 
 /// Every check of a binding that needs no device, in `from_binding`'s order: the Module and profile, no feed, the selector's keys and the types and bounds of its values, the device list and the layout.
 fn parse_binding(binding: &Binding) -> Result<Parsed, ModuleError> {
-    if binding.module != crate::module_ref() {
-        return Err(rejected("UR-5: the binding names another Module"));
-    }
-    let Some(profile_ref) = binding.profile.as_ref() else {
-        return Err(rejected("UR-5: the profile must be x3xx 0.1.0"));
+    binding.module.resolve_own(&crate::module_ref()).map_err(|why| rejected(format!("UR-5: {why}")))?;
+    let Some(needs) = binding.profile.as_ref() else {
+        return Err(rejected("UR-5: the binding names no profile; this Module runs x3xx 0.1.0".to_owned()));
     };
-    if profile_ref != &profile::profile_ref() {
-        return Err(rejected("UR-5: the profile must be x3xx 0.1.0"));
-    }
+    needs.resolve([&profile::profile_ref()]).map_err(|why| rejected(format!("UR-5: {why}")))?;
     if binding.feed.is_some() {
         return Err(rejected("UR-5: a Provider binding carries no feed"));
     }
@@ -410,7 +406,7 @@ impl UhdRadio {
         let instance = ProviderInstance {
             id: resource.clone(),
             module: crate::module_ref(),
-            profile: binding.profile.clone(),
+            profile: Some(profile::profile_ref()),
             tree,
             fidelity: device.fidelity(),
             driving: Driving { stepped: false },
@@ -752,7 +748,7 @@ impl Provider for UhdRadio {
             }
         };
         self.prepared = Some(Prepared { core, actions: ctx.actions, config: config.clone(), rx, tx });
-        Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new() })
+        Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new(), components: Default::default() })
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {

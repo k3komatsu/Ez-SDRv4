@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::LinkPlacement;
 use crate::contract::PortRef;
 use crate::id::MemoryDomainId;
 use crate::module_api::{ComponentDescriptor, ExecutorDescriptor, IslandDecl, LinkDescriptor, ModuleError, ModuleRef, SinkDescriptor};
@@ -20,9 +19,9 @@ pub struct IslandContext<'a> {
     pub executors: &'a BTreeMap<Ident, ExecutorDescriptor>,
     /// The registered Link descriptors, keyed by Module id and version (MA-28).
     pub links: &'a BTreeMap<ModuleRef, LinkDescriptor>,
-    /// The selected Link Module for each data link, named by its endpoints (SB-25,
-    /// D76).
-    pub link_placements: &'a [LinkPlacement],
+    /// The selected Link Module for each data link, named by its endpoints and
+    /// resolved to its exact version: `(from, to, module)` (SB-25, D76).
+    pub link_placements: &'a [(PortRef, PortRef, ModuleRef)],
     /// The graph's links (SB-15).
     pub graph_links: &'a [(PortRef, PortRef, BackPressure)],
     /// The links feeding the Spec's outputs, whose consumer end is `{output id,
@@ -61,10 +60,10 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
     // placement is ignored, and a pair named twice is ambiguous rather than
     // first-wins.
     let pair = |from: &PortRef, to: &PortRef| format!("{}.{} -> {}.{}", from.component, from.port, to.component, to.port);
-    let mut selected: BTreeMap<(&PortRef, &PortRef), &LinkPlacement> = BTreeMap::new();
-    for p in ctx.link_placements {
-        if selected.insert((&p.from, &p.to), p).is_some() {
-            return Err(ModuleError::rejected(format!("SB-25: link placement {} appears more than once", pair(&p.from, &p.to))));
+    let mut selected: BTreeMap<(&PortRef, &PortRef), &ModuleRef> = BTreeMap::new();
+    for (from, to, link) in ctx.link_placements {
+        if selected.insert((from, to), link).is_some() {
+            return Err(ModuleError::rejected(format!("SB-25: link placement {} appears more than once", pair(from, to))));
         }
     }
     let mut expected: BTreeSet<(&PortRef, &PortRef)> = BTreeSet::new();
@@ -76,20 +75,17 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
         let placement = selected.get(&(from, to)).ok_or_else(|| ModuleError::rejected(format!("SB-25: data link {key} has no link placement")))?;
         let descriptor = ctx
             .links
-            .get(&placement.link)
-            .ok_or_else(|| ModuleError::rejected(format!("MA-28: link placement {key} names Module {} {}, which has no registered Link descriptor", placement.link.id, placement.link.version)))?;
+            .get(placement)
+            .ok_or_else(|| ModuleError::rejected(format!("MA-28: link placement {key} names Module {} {}, which has no registered Link descriptor", placement.id, placement.version)))?;
         if descriptor.cross_process {
-            return Err(ModuleError::rejected(format!(
-                "MA-28: link placement {key} selects Module {} {}, whose cross_process capability is unsupported in v4.0",
-                placement.link.id, placement.link.version
-            )));
+            return Err(ModuleError::rejected(format!("MA-28: link placement {key} selects Module {} {}, whose cross_process capability is unsupported in v4.0", placement.id, placement.version)));
         }
         if !descriptor.policies.contains(policy) {
-            return Err(ModuleError::rejected(format!("MA-28: link placement {key} selects Module {} {}, which does not implement policy {policy:?}", placement.link.id, placement.link.version)));
+            return Err(ModuleError::rejected(format!("MA-28: link placement {key} selects Module {} {}, which does not implement policy {policy:?}", placement.id, placement.version)));
         }
     }
-    if let Some(stale) = ctx.link_placements.iter().find(|p| !expected.contains(&(&p.from, &p.to))) {
-        return Err(ModuleError::rejected(format!("SB-25: link placement {} names no graph link or output feed", pair(&stale.from, &stale.to))));
+    if let Some((from, to, _)) = ctx.link_placements.iter().find(|(from, to, _)| !expected.contains(&(from, to))) {
+        return Err(ModuleError::rejected(format!("SB-25: link placement {} names no graph link or output feed", pair(from, to))));
     }
 
     // Every component placed exactly once.
@@ -151,7 +147,7 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
                 .ok_or_else(|| ModuleError::rejected(format!("MA-39: link {}:{} -> {}:{} has no consumer memory-domain declaration", from.component, from.port, to.component, to.port)))?
         };
         let placement = selected[&(from, to)];
-        let descriptor = &ctx.links[&placement.link];
+        let descriptor = &ctx.links[placement];
         if !domains_connect(&producer, &consumer, &descriptor.connects) {
             let producer_label = format!("{}:{} has producer domains [{}]", from.component, from.port, producer.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));
             let consumer_label = if is_feed {
@@ -162,7 +158,7 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
             };
             return Err(ModuleError::rejected(format!(
                 "MA-39: {producer_label} and {consumer_label}; selected Link Module {} {} does not connect them for every producer domain",
-                placement.link.id, placement.link.version
+                placement.id, placement.version
             )));
         }
     }
