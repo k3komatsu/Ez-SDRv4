@@ -646,6 +646,8 @@ impl Control {
         let reject = |reason: &str| self.core.command_rejected(Some(id), "tx_burst", reason);
         // RM-37: a repeat with the switch mark replaces the repeat playing on its stream; the mark on anything else is refused.
         let switch = ezsdr_radio::staging::is_switch(repeat, late_policy, metadata);
+        // RM-14: the on-time mark, on a timed burst only.
+        let on_time = !untimed && ezsdr_radio::staging::is_on_time(repeat, late_policy, metadata);
         // RM-12, RM-29: the target must be a transmit stream's node.
         let k = match addressed {
             Addressed::Stream { direction: Direction::Tx, k } => k,
@@ -679,8 +681,8 @@ impl Control {
             return reject("UR-21: the waveform size is not a positive multiple of 8 · channels");
         }
         // The order MockRadio's MR-16/MR-32 refuse in, metadata, repeat length (each Provider its own limits), then the bytes (RM-13).
-        if !(metadata.is_empty() || switch) {
-            return reject("UR-21: TxBurst.metadata must be empty or the repeat-switch mark");
+        if !(metadata.is_empty() || switch || on_time) {
+            return reject("UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)");
         }
         // RM-13, MR-16: a Replay radio plays a repeated waveform only, and does not switch one (RM-37).
         if replay.is_some() && (switch || !repeat) {
@@ -779,6 +781,9 @@ impl Control {
             let mut requested = requested_at.map(|d| d.time_point);
             match outcome {
                 LateOutcome::OnTime {} => {}
+                LateOutcome::SendAsap { late_by } if on_time => {
+                    break 'section Err(Early::Reject(ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX))));
+                }
                 LateOutcome::SendAsap { late_by } => {
                     requested = requested.or(Some(at.time_point));
                     send_asap = Some(late_by);
@@ -824,6 +829,9 @@ impl Control {
                                 Ok(late_by) => late_by,
                                 Err(error) => break 'section Err(Early::Reject(format!("UR-21: {error}"))),
                             };
+                            if on_time {
+                                break 'section Err(Early::Reject(ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX))));
+                            }
                             start = moved;
                             outcome = LateOutcome::SendAsap { late_by };
                             send_asap = Some(late_by);
@@ -903,6 +911,7 @@ impl Control {
                         repeat,
                         switch,
                         untimed,
+                        on_time,
                         open,
                         policy: late_policy,
                         target: at.time_point,
@@ -1397,7 +1406,7 @@ mod tests {
             .filter(|e| e.kind.as_str() == kinds::COMMAND_REJECTED)
             .map(|e| e.payload["reason"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(reasons, ["UR-21: TxBurst.metadata must be empty or the repeat-switch mark"]);
+        assert_eq!(reasons, ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"]);
     }
 
     #[test]
@@ -1961,6 +1970,46 @@ mod tests {
         assert_eq!(verdicts[0].payload["late_by_ns"], late_ns, "{verdicts:?}");
         assert_eq!(moved.open.requested_target, Some(at), "the record reports the instant the caller asked for");
         assert!(matches!(moved.open.late, Some(LateOutcome::SendAsap { .. })), "{:?}", moved.open.late);
+    }
+
+    #[test]
+    fn rm_14_the_on_time_mark_refuses_a_late_or_displaced_repeat_at_receipt() {
+        // RM-14: with the mark, a move past the Stop region and a late start are refusals with no `TIME_ERROR` and nothing handed to uhd-tx; an on-time repeat past the region is booked, marked.
+        let mark = BTreeMap::from([(Key::parse("radio.repeat_operation").unwrap(), Value::Scalar(Scalar::from("on_time")))]);
+        let (mut control, clock, waveform, events, core) = stopped_repeat(ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag);
+        let mut id = 10;
+        let mut book = |control: &mut Control, at: i64, repeat: bool, untimed: bool| {
+            id += 1;
+            let action = Action::TxBurst {
+                target: super::super::test_support::target_of(&core.tx_id),
+                waveform: waveform.clone().into(),
+                repeat,
+                at: AbsoluteDeadline::new(TimePoint::new(clock.domain, at)),
+                requested_at: None,
+                late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
+                metadata: mark.clone(),
+            };
+            let dispatched = Dispatched::new(ActionId(id), action, Some(core.tx_id.clone()));
+            let mut dispatched = dispatched;
+            dispatched.untimed = untimed;
+            control.book(dispatched);
+            let drained = events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+            assert_eq!(drained.iter().filter(|e| e.kind.as_str() == kinds::TIME_ERROR).count(), 0, "{drained:?}");
+            drained.iter().filter(|e| e.kind.as_str() == kinds::COMMAND_REJECTED).map(|e| e.payload["reason"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        booked(&core);
+        for (what, at) in [("in the Stop region", 2_010), ("late", -1)] {
+            let reasons = book(&mut control, at, true, false);
+            assert!(reasons.len() == 1 && reasons[0].starts_with("RM-14: the repeat cannot start at its instant: the radio is "), "{what}: {reasons:?}");
+        }
+        for (what, repeat, untimed) in [("finite", false, false), ("untimed", true, true)] {
+            let reasons = book(&mut control, 20_000, repeat, untimed);
+            assert!(reasons.len() == 1 && reasons[0].starts_with("UR-21: TxBurst.metadata"), "{what}: {reasons:?}");
+        }
+        assert!(booked(&core).is_empty());
+        assert_eq!(book(&mut control, 20_000, true, false), Vec::<String>::new());
+        let held = booked(&core);
+        assert!(held.len() == 1 && held[0].on_time && held[0].k == 20_000);
     }
 
     #[test]

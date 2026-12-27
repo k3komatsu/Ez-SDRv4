@@ -140,6 +140,7 @@ The values of MR-3 come from these sources, each marked in the table:
 - **MR-16** A `TxBurst` is refused with `radio.COMMAND_REJECTED` when:
   - it breaks one of the refusals RM-13 states for every radio Provider, among them a start, end or switch boundary that does not fit the clock, whose reason is `MR-16: the burst time overflows the transmit clock`;
   - its `at` is not on the transmit SampleClock (KC-21a, RM-25);
+  - it is an on-time repeat that cannot start at its instant, with RM-14's text (the Mock is stepped and finds none late after receipt);
   - its waveform has more than 2^32 − 1 samples;
   - its region meets an accepted booking's region, or it starts before an accepted chain the hand-over horizon may already have handed (RM-15); an untimed burst is refused for the region only when no sample is free (RM-15); or
   - it is a generated finite burst and its stream already holds `tx_booked_bytes` (RM-41), the last receipt refusal, whose reason is RM-41's text.
@@ -575,3 +576,4 @@ A transmit port and `TX_UNDERFLOW` (after the v4.0 freeze); `ALIGNMENT` injectio
 | 2026-12-28 | MR-35 | the noise key's new name; no change of behaviour of the Mock | owner 2026-12-27 |
 | 2026-12-28 | MR-7, MR-34 | an untimed tune's phase follows its channel and instant, not the order of restarts; an `ideal` rate above the root rate is refused | owner 2026-12-27 |
 | 2026-12-28 | MR-34, §6 | a transmit burst of another value generation takes an untimed tune, as the USRP's does; the Mock kept the phase of `prepare` | owner 2026-12-27 |
+| 2026-12-28 | MR-16 | RM-14's on-time repeat is refused at receipt | [note 42](../plan/maintenance/42-what-python-tells.md) section 4 |

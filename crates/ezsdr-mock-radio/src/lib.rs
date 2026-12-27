@@ -2681,7 +2681,9 @@ impl MockRadio {
         let Action::TxBurst { waveform, repeat, at, requested_at, late_policy, metadata, .. } = action else { unreachable!("only TxBurst is dispatched to handle_tx_burst") };
         let size_bytes = waveform.size_bytes();
         let switch = is_switch(repeat, late_policy, &metadata);
-        let metadata_ok = metadata.is_empty() || switch;
+        // RM-14: the on-time mark, on a timed burst only.
+        let on_time = !untimed && ezsdr_radio::staging::is_on_time(repeat, late_policy, &metadata);
+        let metadata_ok = metadata.is_empty() || switch || on_time;
         let root = self.root.expect("prepared root");
         let tx_id = self.tx[k].node.clone();
         // The burst's clock: the stream's one (KC-21a, RM-25).
@@ -2831,6 +2833,10 @@ impl MockRadio {
                                 return Ok(());
                             }
                         };
+                        if on_time {
+                            self.reject_action_at(Some(id), "tx_burst", &ezsdr_radio::staging::on_time_refusal(late_ns), now)?;
+                            return Ok(());
+                        }
                         let late_by = Duration::new(ClockDomainId::HOST_MONOTONIC, late_ns);
                         start = moved;
                         policy = LateOutcome::SendAsap { late_by };
@@ -2842,6 +2848,11 @@ impl MockRadio {
                 }
             }
             LateOutcome::OnTime {} => {}
+            LateOutcome::SendAsap { late_by } if on_time => {
+                let late_ns = late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX);
+                self.reject_action_at(Some(id), "tx_burst", &ezsdr_radio::staging::on_time_refusal(late_ns), now)?;
+                return Ok(());
+            }
             LateOutcome::SendAsap { late_by } => {
                 match self.tx[k].book.record.place(ordinary, (!repeat).then_some(length), now, join_by, horizon) {
                     Some(free) => start = free,

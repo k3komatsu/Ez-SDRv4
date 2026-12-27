@@ -15,6 +15,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from typing import Any, Optional
 
@@ -50,6 +51,13 @@ class ExampleServer(unittest.TestCase):
         sdr.tx.repeat(TONE)
         sdr.sleep(0.006)  # the repeat is out (EA-17: an untimed repeat is admitted 5 ms after its Action)
         return sdr
+
+    def test_ea_16c_a_session_with_a_component_warns_nothing(self) -> None:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)
+            with self.listening() as sdr:
+                sdr.output("rec").capture(1000, timeout=1.0)
+                sdr.sleep(0.001)
 
     def test_f3_3b_sdr_set_on_the_example_binary_changes_the_captured_interval(self) -> None:
         with self.listening() as sdr:
@@ -153,7 +161,7 @@ class ExampleServer(unittest.TestCase):
         self.assertIn("EZSDR_SERVER", str(raised.exception))
 
     def test_a_top_level_run_of_a_component_spec_on_the_shipped_server_returns_a_failed_manifest(self) -> None:
-        # KL-24: the shipped server has no component implementation; `ezsdr.run` does not raise, the Manifest says what happened.
+        # KL-24: the shipped server has no component implementation; `ezsdr.run` raises `RunEnded`, whose result says what happened.
         profile, session_spec = squelch_documents(self.base)
         feed = profile["bindings"]["rec"].pop("feed")  # a Spec Run declares the feed in `outputs[]` (SB-22g)
         spec = {
@@ -162,7 +170,9 @@ class ExampleServer(unittest.TestCase):
             "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
             "outputs": [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 1000}, "feed": feed}],
         }
-        result = ezsdr.run(spec, profile, runs_dir=self.runs, duration=0.01)
+        with self.assertRaises(ezsdr.RunEnded) as failed:
+            ezsdr.run(spec, profile, runs_dir=self.runs, duration=0.01)
+        result = failed.exception.result
         reason = result.termination
         self.assertEqual(reason["kind"], "failed", result.manifest["termination"])
         self.assertEqual(reason["stage"], "prepare")
@@ -276,7 +286,7 @@ class StageModels(unittest.TestCase):
         self.assertNotIn(ezsdr.session.STAGE_HINT, str(ended))
 
     def test_a_top_level_run_of_an_unknown_stage_returns_a_failed_manifest(self) -> None:
-        # KL-24: `run` does not raise and adds no note to a Run's reason; the Manifest says what happened.
+        # KL-24: `run` raises `RunEnded` and adds no note to a Run's reason; the Manifest says what happened.
         profile = self.stage_profile(POLYNOMIAL)
         feed = profile["bindings"]["rec"].pop("feed")  # a Spec Run declares the feed in `outputs[]` (SB-22g)
         spec = {
@@ -285,7 +295,9 @@ class StageModels(unittest.TestCase):
             "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
             "outputs": [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 1000}, "feed": feed}],
         }
-        result = ezsdr.run(spec, profile, runs_dir=self.runs, duration=0.01)
+        with self.assertRaises(ezsdr.RunEnded) as failed:
+            ezsdr.run(spec, profile, runs_dir=self.runs, duration=0.01)
+        result = failed.exception.result
         reason = result.termination
         self.assertEqual(reason["kind"], "failed", result.manifest["termination"])
         self.assertIn("--list-stages", reason["reason"])

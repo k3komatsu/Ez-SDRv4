@@ -30,11 +30,12 @@ class ProtocolError(ServerError):
 
 
 class RunEnded(ServerError):
-    """The Run has ended; ``termination`` says how."""
+    """The Run has ended; ``termination`` says how. From ``run``, ``result`` is the ``RunResult`` of the Run that failed."""
 
     def __init__(self, kind: str, message: str, reply: dict):
         super().__init__(kind, message, reply)
         self.termination = reply.get("termination")
+        self.result: Any = None
 
 
 def _raise(error: dict) -> None:

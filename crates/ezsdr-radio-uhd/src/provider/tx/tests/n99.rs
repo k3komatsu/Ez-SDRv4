@@ -11,6 +11,9 @@ use super::*;
 use crate::provider::test_support::probe;
 use ezsdr_radio::staging::Overlap;
 
+/// RM-11: a burst cut short after part of it was taken (`TX_UNDERFLOW` carries no reason).
+const CUT: &str = "radio.TX_UNDERFLOW ";
+
 const UR_21_OVERLAP: &str = "radio.COMMAND_REJECTED \"UR-21: the burst overlaps an accepted booking\"";
 
 fn underflow(rig: &mut SwitchRig) {
@@ -37,7 +40,7 @@ fn n99_u1_a_booking_at_the_end_of_an_abandoned_burst_is_refused() {
     run(&mut rig, 0, 1);
     assert_eq!(sends(&rig.device), [(500, true, false), (2, false, true)], "{:?}", rig.device.calls());
     assert_eq!(dev_front(&rig.tx), Some(10_517), "the abandon's front: the cursor plus two plus the gap");
-    assert!(evs(&rig.events).is_empty(), "no event at the abandon");
+    assert_eq!(evs(&rig.events), [CUT], "the abandon tells that A was cut short");
     let clock = rig.clock;
     assert_eq!(receipt_runs(&rig.core, clock, 11_990, 12_100), "E11990..=12003 .12004..=12099", "A's footprint ends at its end plus four; no booking at its end joins it");
     book(&mut rig, 2, 1, 12_000);
@@ -63,7 +66,7 @@ fn n99_u2_every_way_a_finite_burst_is_abandoned_ends_its_chain() {
     // S2: the send's three arms (short, failed, stalled), the sequence report and the underflow report, and the open burst's expired timeline: each one reaches
     // the record's one section, `abandon`, and each leaves A's footprint and no join at its end.
     let cases = vec![
-        (Abandoned { case: "a short send", sends: vec![(500, true, false), (2, false, true)], front: Some(10_517), events: vec![] }, 0),
+        (Abandoned { case: "a short send", sends: vec![(500, true, false), (2, false, true)], front: Some(10_517), events: vec![CUT] }, 0),
         (
             Abandoned {
                 case: "a failed send",
@@ -73,7 +76,7 @@ fn n99_u2_every_way_a_finite_burst_is_abandoned_ends_its_chain() {
             },
             1,
         ),
-        (Abandoned { case: "a stalled send", sends: vec![(0, true, false)], front: None, events: vec![] }, 2),
+        (Abandoned { case: "a stalled send", sends: vec![(0, true, false)], front: None, events: vec!["radio.COMMAND_REJECTED \"UR-22: a send did not complete within 1 s\""] }, 2),
         (Abandoned { case: "an underflow report", sends: vec![(1000, true, false), (2, false, true)], front: Some(11_017), events: vec!["radio.TX_UNDERFLOW "] }, 3),
         (Abandoned { case: "a sequence error report", sends: vec![(1000, true, false), (2, false, true)], front: Some(11_017), events: vec!["radio.TX_UNDERFLOW "] }, 4),
         (Abandoned { case: "the open burst's timeline expired", sends: vec![(1000, true, false), (999, false, false), (2, false, true)], front: Some(12_004), events: vec![] }, 5),
@@ -114,7 +117,7 @@ fn n99_u3_a_piece_accepted_before_the_abandon_is_a_chain_of_its_own() {
     assert!(evs(&rig.events).is_empty(), "B joins A at receipt");
     run(&mut rig, 0, 1);
     assert_eq!(sends(&rig.device), [(500, true, false), (2, false, true)], "{:?}", rig.device.calls());
-    assert!(evs(&rig.events).is_empty());
+    assert_eq!(evs(&rig.events), [CUT]);
     assert_eq!(receipt_runs(&rig.core, rig.clock, 11_990, 12_100), "E11990..=12024 .12025..=12099", "B's region [12000, 12025) follows A's footprint");
     book(&mut rig, 3, 2, 12_014);
     assert_eq!(evs(&rig.events), [UR_21_OVERLAP], "C is refused at receipt, not dropped later");
@@ -131,7 +134,7 @@ fn n99_u3_a_piece_accepted_before_the_abandon_is_a_chain_of_its_own() {
     assert!(evs(&rig.events).is_empty());
     run(&mut rig, 0, 20);
     assert_eq!(sends(&rig.device)[2..], [(10, true, true)], "{:?}", rig.device.calls());
-    assert_eq!(evs(&rig.events), ["radio.TIME_ERROR \"drop\""], "the residual: C was accepted at B's predicted front");
+    assert_eq!(evs(&rig.events), [CUT, "radio.TIME_ERROR \"drop\""], "the residual: C was accepted at B's predicted front");
     assert_eq!(dev_front(&rig.tx), Some(12_025));
 }
 
@@ -150,7 +153,7 @@ fn n99_u4_the_abandoned_middle_piece_leaves_the_pieces_before_and_behind_it() {
     assert_eq!(receipt_runs(&rig.core, rig.clock, 13_990, 14_100), "E13990..=14024 .14025..=14099");
     assert_eq!(accepted(&rig.core, rig.clock, 14_010, 4), Err(Overlap::Booking), "C is not continued (before: accepted)");
     book(&mut rig, 4, 3, 14_014);
-    assert_eq!(evs(&rig.events), [UR_21_OVERLAP], "D at C's joined front is refused");
+    assert_eq!(evs(&rig.events), [CUT, UR_21_OVERLAP], "D at C's joined front is refused");
     run(&mut rig, 4, 30);
     assert_eq!(sends(&rig.device)[4..], [(10, true, true)], "C is sent as its own closed burst");
     assert_eq!(dev_front(&rig.tx), Some(14_025));
@@ -168,6 +171,7 @@ fn n99_u5_a_tail_that_comes_up_short_abandons_the_piece_that_waits_for_it() {
     book(&mut rig, 2, 1, 12_000);
     assert!(evs(&rig.events).is_empty(), "B joins A at receipt");
     run(&mut rig, 3, 4);
+    assert_eq!(evs(&rig.events), ["radio.COMMAND_REJECTED \"UR-22: a send did not complete within 1 s\"", CUT], "B is refused, and A lost the sample held back for B");
     assert_eq!(sends(&rig.device), [(1000, true, false), (999, false, false), (0, false, false), (2, false, true)], "{:?}", rig.device.calls());
     assert_eq!(dev_front(&rig.tx), Some(12_017));
     assert_eq!(accepted(&rig.core, rig.clock, 14_000, 10), Err(Overlap::Booking), "B's end: no join");
@@ -341,7 +345,8 @@ fn n99_u10_a_receipt_at_the_seam_is_decided_by_the_record_it_finds() {
             });
         }
         turns(&core, &time, &device, &mut tx, 0, 1, 1);
-        assert_eq!(evs(&events).is_empty(), accepted_at_seam, "B at the seam (lock {nth}): {:?}", evs(&events));
+        let told: Vec<_> = evs(&events).into_iter().filter(|event| event != CUT).collect();
+        assert_eq!(told.is_empty(), accepted_at_seam, "B at the seam (lock {nth}): {told:?}");
         assert_eq!(sends(&device), [(500, true, false), (2, false, true)], "{:?}", device.calls());
         assert_eq!(receipt_runs(&core, clock, 11_990, 12_100), if accepted_at_seam { "E11990..=12024 .12025..=12099" } else { "E11990..=12003 .12004..=12099" }, "lock {nth}");
     }
@@ -354,7 +359,7 @@ fn n99_u11_what_the_abandon_leaves_to_a_later_booking_and_a_later_stop() {
     book(&mut rig, 1, 0, 10_000);
     run(&mut rig, 0, 1);
     book(&mut rig, 2, 1, 12_000);
-    assert_eq!(evs(&rig.events), [UR_21_OVERLAP]);
+    assert_eq!(evs(&rig.events), [CUT, UR_21_OVERLAP]);
     book(&mut rig, 3, 2, 12_004);
     assert!(evs(&rig.events).is_empty());
     // S9 (RM-16): a Stop after the abandon cancels what B was, a piece the abandon framed on its own: it leaves the region [t, B) like any booking that

@@ -16,6 +16,21 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=python EZSDR_SERVER="$TARGET_DIR/debug/ezsd
 
 See [python/examples/README.md](python/examples/README.md) for runnable examples (timed loopback, reproducible sweeps, simulation-to-hardware, gap handling, and OFDM BER run unchanged on Mock and X310; `gated_frames.py` is simulation-only and requires `ezsdr-example-server`).
 
+## What did not go as asked
+Asked and not done is an exception; done, but not as asked, is a warning (`ezsdr.EzsdrWarning`):
+
+```python
+try:
+    sdr.tx.repeat(x, at=sdr.after(0.001))        # a time the radio cannot meet
+except ezsdr.Rejected as refused:
+    print(refused)                               # nothing was sent
+sdr.tx_channels[0].gain = 7.77                   # CoercionWarning: gain of tx channel 0: asked 7.77, got 8.0 (RM-8: nearest grid value)
+
+import warnings
+warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)   # warnings become exceptions
+```
+Python's `-W error::ezsdr.EzsdrWarning` does not work: `-W` is read before the package can be imported.
+
 ## Running on a USRP X300/X310
 
 - Build `ezsdr-server` with `--features uhd` inside the UHD 4.10 image ([docker/uhd4.10/Dockerfile](docker/uhd4.10/Dockerfile)) and point `EZSDR_SERVER` at it.

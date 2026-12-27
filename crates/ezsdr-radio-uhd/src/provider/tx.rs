@@ -49,6 +49,8 @@ pub(crate) struct Held {
     pub switch: bool,
     /// The burst has no requested instant (RS-19, RM-15): a late one moves at dispatch, silently, and no late policy applies.
     pub untimed: bool,
+    /// A repeat with the on-time mark (RM-14): found late at dispatch, it starts at a later period counted from its instant, and each such move is told.
+    pub on_time: bool,
     pub open: BurstOpen,
     pub policy: LatePolicy,
     pub target: TimePoint,
@@ -154,6 +156,8 @@ struct PendingReport {
     /// The repeat resumes at this sample after this device burst was dropped, planned by the expired-timeline check before any report was read: the
     /// first report that reaches the burst takes it for its event (UR-22, UR-28).
     resumes_at: Option<i64>,
+    /// This device burst's end was told (`Tx::burst_ended`): the device's report of it adds no second `TX_UNDERFLOW` (RM-11).
+    ended: bool,
     /// The device burst is a part that resumed a repeat, and no booked burst joined it: its acknowledgement is a resume's, which the record bound may leave out
     /// (UR-30). Any other device burst carries a booked burst's end.
     part: bool,
@@ -175,6 +179,7 @@ struct Reached {
     start: i64,
     tell: bool,
     resumes_at: Option<i64>,
+    ended: bool,
 }
 
 /// What a report that reached the device burst did to its burst (UR-22).
@@ -448,7 +453,7 @@ impl Tx {
         // channels the stream runs: a stream opened for `{1}` reports channel 0. The set is
         // never empty: a burst is booked only on a stream this Module opened, and a stream
         // with no channel is refused (UR-21).
-        self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, part });
+        self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, ended: false, part });
     }
 
     /// A Kernel burst whose first send continues the open device burst: the last correlation is that device burst's (UR-28).
@@ -496,6 +501,7 @@ impl Tx {
                     start: starts.expect("a reached burst has a start"),
                     tell,
                     resumes_at: pending.resumes_at.take(),
+                    ended: pending.ended,
                 });
             }
             if pending.channels.is_empty() {
@@ -751,6 +757,7 @@ impl Tx {
         let (count, eob, hold, device_eob) = (plan.count, plan.eob, plan.hold, plan.device_eob);
         let (sending, pad, device_count) = (plan.sending as usize, plan.pad as usize, plan.device_count as usize);
         let (samples, burst_open, target) = (open.booking.waveform().clone(), open.booking.open, open.booking.target);
+        let (burst_id, switch) = (open.booking.settings.action(), open.booking.switch);
         let planned = if first { open.booking.moved_from } else { None }.or(paused.map(|paused| paused.planned));
         // fits (#155): a send's samples lie below the hand-over horizon, the first sample whose tick reaches now plus the in-flight window, so their ticks are below that sum.
         let mut busy = (clock.instant(next), device_count as i64);
@@ -780,13 +787,14 @@ impl Tx {
                 let buffers = tail.buffers();
                 // fits (#155): at most a finite booking's end, whose tick receipt and the dispatch move checked (UR-21).
                 let at = Some(clock.instant(next.saturating_sub(1)));
+                let mut short = false;
                 let tail_sent = match self.core.device.tx_send(self.k, &buffers[..tail.channels], at, false, false, SEND_TIMEOUT) {
                     Ok(1) => {
                         busy = (clock.instant(next.saturating_sub(1)), busy.1 + 1);
                         true
                     }
                     Ok(_) => {
-                        self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: a send did not complete within 1 s" }));
+                        short = true;
                         false
                     }
                     Err(error) => {
@@ -795,7 +803,11 @@ impl Tx {
                     }
                 };
                 if !tail_sent {
-                    let Settle::Abandon { cursor } = self.complete_send(op, Outcome::TailShort, None, (0, 0)) else { unreachable!("a failed tail abandons the burst") };
+                    let (Settle::Abandon { cursor }, halted) = self.complete_send(op, Outcome::TailShort, None, (0, 0)) else { unreachable!("a failed tail abandons the burst") };
+                    if short {
+                        // The held sample of the burst before is lost with it, so that burst was cut short too (RM-11).
+                        self.short_send(burst_id, true, true, halted, device_first);
+                    }
                     return self.abandon(true, Some(cursor), false);
                 }
             }
@@ -833,7 +845,7 @@ impl Tx {
         let end = next + count;
         let effect = DeviceSend { sob: device_sob, eob: device_eob, first: clock.instant(next), next: end, tail, front: plan.front(next, self.short_gap(clock)).map(|front| (clock.domain, front)) };
         // fits (#155): n is an X3xx decimation (at most 2040) and busy counts at most 20 001 samples.
-        let settle = self.complete_send(op, result.as_ref().map_or(Outcome::Failed, |accepted| Outcome::Accepted(*accepted as i64)), Some(effect), (busy.0, busy.1 * clock.n));
+        let (settle, halted) = self.complete_send(op, result.as_ref().map_or(Outcome::Failed, |accepted| Outcome::Accepted(*accepted as i64)), Some(effect), (busy.0, busy.1 * clock.n));
         // The device burst is open when it was before this send, or this one's start went.
         let was_open = device_open;
         // A joiner is named with the last correlation: after a resume that is still the open device burst's, or none (UR-28).
@@ -844,7 +856,6 @@ impl Tx {
         if let Settle::Abandon { cursor } = settle {
             match result {
                 Ok(accepted) => {
-                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: a send did not complete within 1 s" }));
                     // UR-30: the device took `accepted` samples, a length known here: the burst and those samples are counted (an error's accepted length is unknown, and counts neither).
                     if accepted > 0 {
                         if first {
@@ -857,6 +868,9 @@ impl Tx {
                     } else if continuing && accepted > 0 {
                         self.join_burst(TimePoint::new(clock.domain, start));
                     }
+                    // After the correlation above: the last one is this device burst's.
+                    let open = if accepted > 0 && device_sob { Some(clock.instant(next)) } else { device_first };
+                    self.short_send(burst_id, first && accepted == 0, switch, halted, open);
                     let result = self.abandon(was_open || accepted > 0, Some(cursor), device_eob);
                     if device_eob {
                         self.core.reject_note(json!({ "call": "tx_close", "stream": self.k,
@@ -933,14 +947,16 @@ impl Tx {
     /// A send's device outcome, in its own section under the streams lock: the book settles it, and a whole send's `effect` on the device burst
     /// with it (UR-22).
     /// A whole send also moves the stream's `busy` (UR-22): `busy` is the send's first sample's instant and the root ticks it carries.
-    fn complete_send(&self, op: OpId, outcome: Outcome, effect: Option<DeviceSend<Tail>>, busy: (i64, i64)) -> Settle {
+    fn complete_send(&self, op: OpId, outcome: Outcome, effect: Option<DeviceSend<Tail>>, busy: (i64, i64)) -> (Settle, bool) {
         let mut streams = self.lock_for_send();
         let book = &mut streams.stream_mut(stream_key(Dir::Tx, self.k)).book;
         let settle = book.complete(op, outcome, effect);
         if settle == Settle::Sent {
             book.note_sent(self.core.now(), Some(busy.0), busy.1);
         }
-        settle
+        // Whether a Stop, a halt or a loss queued by now tells the end of a burst this send abandons (RM-16, UR-26): read in this section.
+        let halted = self.halt_wins(&streams);
+        (settle, halted)
     }
 
     fn record(&self, step: Result<BurstStep, ezsdr_kernel::stream::StreamError>) {
@@ -1135,13 +1151,22 @@ impl Tx {
     /// UR-22: the open booking's timeline passed before it was handed over. A repeat resumes (its device burst's report, not yet read, carries the plan,
     /// UR-28); any other booking is abandoned.
     fn timeline_expired(&mut self, clock: Clock) -> bool {
+        let open = self.with_device(|device| device.first());
         if self.resumable() {
             if let Some(at) = self.resume_repeat(clock, "expired") {
                 if let Some(entry) = self.unacked.back_mut() {
                     entry.resumes_at = Some(at);
                 }
+                // RM-11: the reopen replaces the streamer before its report is read, so the pause is told here; a queued Stop or a loss tells its own.
+                if !self.core.is_lost() && self.with_book(|book| !book.list.halted() && book.device.needs_reopen()) {
+                    self.burst_ended(TxUnderflowCause::Starved, open, Some(at));
+                }
                 return true;
             }
+        }
+        // RM-11: a booking that ends for good here is told; a device burst with none ends only the sample it still holds; a Stop, a halt or a loss tells its own.
+        if !self.core.is_lost() && self.with_book(|book| !book.list.halted() && (book.open.is_some() || book.switch_at_cursor().is_some() || book.device.tail().is_some())) {
+            self.burst_ended(TxUnderflowCause::Starved, open, None);
         }
         self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the transmit timeline expired; burst not resumed" }));
         self.abandon(self.with_device(|device| device.burst_is_open()), self.cursor(), false);
@@ -1166,7 +1191,7 @@ impl Tx {
                 Some(tick) => Some(tick),
                 None => {
                     // A device front past the clock's range leaves no resume point that fits (UR-22).
-                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the resume point does not fit the clock; burst not resumed" }));
+                    self.end_unfit("UR-22: the resume point does not fit the clock; burst not resumed");
                     return self.abandon(false, self.cursor(), false);
                 }
             },
@@ -1176,7 +1201,7 @@ impl Tx {
         // fits (#155): a paused booking's next is a resume point checked against the clock, or its handed cursor, within one sample of a hand-over horizon.
         if clock.instant(next) < decided.max(front.unwrap_or(i64::MIN)) {
             let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {
-                self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the resume point does not fit the clock; burst not resumed" }));
+                self.end_unfit("UR-22: the resume point does not fit the clock; burst not resumed");
                 return self.abandon(false, self.cursor(), false);
             };
             self.with_book(|book| {
@@ -1201,7 +1226,7 @@ impl Tx {
         let to = if h <= next { Some(next) } else { repeat_boundary(lattice.0, lattice.1, next.saturating_add(shortest)).filter(|to| clock.try_instant(*to).is_some()) };
         let Some(to) = to else {
             self.hold(held);
-            self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the switch's boundary does not fit the clock; burst not resumed" }));
+            self.end_unfit("UR-22: the switch's boundary does not fit the clock; burst not resumed");
             return self.abandon(false, self.cursor(), false);
         };
         held.k = to;
@@ -1217,6 +1242,12 @@ impl Tx {
             }
         });
         true
+    }
+
+    /// UR-22: a repeat paused in the gap that can never resume ends for good: the note, and a `TX_UNDERFLOW` without `resumes_at`, since its pause was told with one.
+    fn end_unfit(&self, reason: &str) {
+        self.underflow(TxUnderflowCause::Starved, None, self.core.event_time(self.sample_clock, self.core.now()));
+        self.core.reject_note(json!({ "kind": "tx_burst", "reason": reason }));
     }
 
     /// UR-22: the open repeat's device burst was dropped or starved (`cause`, the `timing` row's): closes it at the handed cursor `H` and pauses the
@@ -1280,6 +1311,38 @@ impl Tx {
             Some(clock) => self.resume_repeat(clock, if late { "late_at_device" } else { "underflow" }).map_or(Dropped::Ended, Dropped::Resumed),
             None => Dropped::Ended,
         }
+    }
+
+    /// UR-22: a send came up short, so the burst ends here for good. Nothing of it taken (`nothing`): its Action is refused; otherwise it was running, and `TX_UNDERFLOW { lost }` says it ended. A switch
+    /// that took nothing is both: it is refused, and the repeat it replaces ends.
+    /// `halted`: a Stop, a halt or a loss was queued by the send's completion, and tells this end itself (RM-16, UR-26).
+    /// `open`: the first instant of the device burst open now.
+    fn short_send(&mut self, id: Option<ezsdr_kernel::event::ActionId>, nothing: bool, cut: bool, halted: bool, open: Option<i64>) {
+        const REASON: &str = "UR-22: a send did not complete within 1 s";
+        if halted || !nothing {
+            self.core.reject_note(json!({ "kind": "tx_burst", "reason": REASON }));
+        } else {
+            self.core.command_rejected(id, "tx_burst", REASON);
+        }
+        if !halted && (!nothing || cut) {
+            self.burst_ended(TxUnderflowCause::Lost, open, None);
+        }
+    }
+
+    /// RM-11: a burst ends, or pauses until `resumes_at`, and is told now. `open` is the first instant of the device burst open now, none with none open:
+    /// its pending report alone is marked, so that the device's report of it adds no second event.
+    fn burst_ended(&mut self, cause: TxUnderflowCause, open: Option<i64>, resumes_at: Option<i64>) {
+        self.underflow(cause, resumes_at, self.core.event_time(self.sample_clock, self.core.now()));
+        if let (Some(open), Some(clock), Some(pending)) = (open, self.clock, self.unacked.back_mut()) {
+            if pending.target.ticks_in(clock.domain).is_ok_and(|k| clock.instant(k) == open) {
+                pending.ended = true;
+            }
+        }
+    }
+
+    fn underflow(&self, cause: TxUnderflowCause, resumes_at: Option<i64>, time: TimePoint) {
+        let payload = serde_json::to_value(TxUnderflowPayload { cause, resumes_at: self.point(resumes_at) }).expect("a payload");
+        self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TX_UNDERFLOW, Severity::Warning, payload, time);
     }
 
     /// Always true: abandoning a burst at `cursor`, the first sample the device has nothing past, is work, which `send`'s callers return.
@@ -1451,11 +1514,25 @@ impl Tx {
                 }
             }
             Ok(late @ LateOutcome::SendAsap { late_by }) => {
-                let Some(start) = bound else {
+                let Some(mut start) = bound else {
                     let Ok(held) = self.drop_unless_halted(held) else { return None };
                     self.refuse(&held, late_by, &clock_range_reason(end_tick));
                     return None;
                 };
+                let (mut late, mut late_by) = (late, late_by);
+                // RM-14: an on-time repeat keeps its phase: the first period counted from its instant at or after the bound (`held.k` is on that lattice already).
+                if held.on_time {
+                    let next = repeat_boundary(held.k, held.waveform_len as i64, start).filter(|next| clock.try_instant(*next).is_some());
+                    let told = next.zip(held.target.ticks_in(clock.domain).ok()).and_then(|(next, t)| Some((next, self.core.late_by(clock, next.checked_sub(t)?).ok()?)));
+                    let Some((next, by)) = told else {
+                        let (k, period) = (i128::from(held.k), i128::from(held.waveform_len as i64));
+                        let moved_tick = i128::from(clock.origin) + (k + (i128::from(start) - k + period - 1).div_euclid(period) * period) * i128::from(clock.n);
+                        let Ok(held) = self.drop_unless_halted(held) else { return None };
+                        self.refuse(&held, late_by, &clock_range_reason(moved_tick));
+                        return None;
+                    };
+                    (start, late, late_by) = (next, LateOutcome::SendAsap { late_by: by }, by);
+                }
                 let moved = {
                     let mut streams = lock(&self.core.streams);
                     if self.halt_wins(&streams) {
@@ -1466,7 +1543,11 @@ impl Tx {
                 match moved {
                     Ok(()) => {
                         held.k = start;
-                        self.report_send_asap(&held, late_by);
+                        if held.on_time {
+                            self.time_error_resuming(TimeErrorOutcome::SendAsap, late_by, held.target, Some(start));
+                        } else {
+                            self.report_send_asap(&held, late_by);
+                        }
                         held.open.late = Some(late);
                         held.open.requested_target = held.open.requested_target.or(Some(held.target));
                         Some(held)
@@ -1640,10 +1721,11 @@ impl Tx {
                 let resumes_at = match dropped {
                     Dropped::Resumed(at) => Some(at),
                     Dropped::Ended => None,
-                    Dropped::Nothing => reached.last().and_then(|reached| reached.resumes_at),
+                    Dropped::Nothing => reached.iter().rev().find(|reached| !reached.ended).and_then(|reached| reached.resumes_at),
                 };
-                let payload = serde_json::to_value(TxUnderflowPayload { cause, resumes_at: self.point(resumes_at) }).expect("a payload");
-                self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TX_UNDERFLOW, Severity::Warning, payload, time);
+                if !(dropped == Dropped::Nothing && !reached.is_empty() && reached.iter().all(|reached| reached.ended)) {
+                    self.underflow(cause, resumes_at, time);
+                }
                 if dropped == Dropped::Ended {
                     self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the device burst underflowed; burst not resumed" }));
                     self.abandon(self.with_device(|device| device.burst_is_open()), self.cursor(), false);
@@ -1850,6 +1932,7 @@ mod tests {
             repeat: false,
             switch: false,
             untimed: false,
+            on_time: false,
             open: BurstOpen { waveform_len: None, waveform_hash: None, late: None, requested_target: None },
             policy,
             target: TimePoint::new(clock.domain, k),
@@ -2467,20 +2550,147 @@ mod tests {
         assert_eq!(underflow(&events).time, TimePoint::new(clock.domain, 5_999));
     }
 
+    /// A finite burst of which one buffer was handed and whose timeline has then passed: the next turn finds it expired.
+    #[allow(clippy::type_complexity)]
+    fn about_to_expire(faults: Vec<FakeFault>) -> (Arc<Core>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Tx, Clock, Arc<EventCollector>, crate::host::Driver) {
+        let config = FakeConfig { faults, ..FakeConfig::default() };
+        let (core, device, time, events) = crate::provider::test_support::rig_with(config, Vec::new());
+        let guard = crate::provider::test_support::clock_guard(&device.host());
+        device_at(&core, &time, &device, 0);
+        core.device.tx_open(0, &[0]).unwrap();
+        let clock = core.register(Dir::Tx, 200, 0).unwrap();
+        let (_to_tx, cmds) = std::sync::mpsc::channel();
+        std::mem::forget(_to_tx);
+        let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
+        give(&mut tx, held(&clock, 20_000, 10_000, LatePolicy::DropAndFlag));
+        device_at(&core, &time, &device, core.ticks(11_000_000));
+        assert!(tx.step());
+        device_at(&core, &time, &device, core.ticks(70_000_000));
+        (core, device, time, tx, clock, events, guard)
+    }
+
+    /// The `TX_UNDERFLOW` of one cause.
+    fn told(cause: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        (vec![], vec![serde_json::json!({ "cause": cause })])
+    }
+
     #[test]
     fn ur_22_an_expired_timeline_is_not_resumed_before_its_report() {
-        let (core, device, time, _) = super::super::test_support::rig();
+        let (_core, device, _time, mut tx, _clock, events, _guard) = about_to_expire(Vec::new());
+        assert!(tx.step());
+        assert!(tx.open_next().is_none());
+        assert_eq!(device.calls().iter().filter(|c| c.starts_with("tx_send ")).count(), 2, "one payload buffer and one empty EOB, no resumed payload");
+        assert_eq!(ending(&events), told("starved"), "the burst that is not resumed is told at once: {:?}", device.calls());
+        tx.reports(Wall::ZERO);
+        assert_eq!(ending(&events), (vec![], vec![]), "the device's report of it adds none");
+    }
+
+    #[test]
+    fn rm_11_an_expired_burst_whose_close_comes_up_short_is_told_once_though_the_streamer_reopens() {
+        let (_core, device, _time, mut tx, _clock, events, _guard) = about_to_expire(vec![FakeFault::ShortSend(1)]);
+        assert!(tx.step());
+        assert!(tx.chain().needs_reopen(), "{:?}", device.calls());
+        assert!(tx.pass(), "the reopen");
+        tx.reports(Wall::ZERO);
+        assert_eq!(ending(&events), told("starved"), "{:?}", device.calls());
+    }
+
+    #[test]
+    fn rm_11_an_expiry_over_a_held_sample_alone_is_told_once_though_the_streamer_reopens() {
+        // A finite burst of 100 samples: its booking ends at the hand-over, and the device burst holds its last sample.
+        let config = FakeConfig { faults: vec![FakeFault::ShortSend(1)], ..FakeConfig::default() };
+        let (core, device, time, events) = crate::provider::test_support::rig_with(config, Vec::new());
+        let _guard = crate::provider::test_support::clock_guard(&device.host());
+        device_at(&core, &time, &device, 0);
         core.device.tx_open(0, &[0]).unwrap();
         let clock = core.register(Dir::Tx, 200, 0).unwrap();
         let (_to_tx, cmds) = std::sync::mpsc::channel();
         let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
-        give(&mut tx, held(&clock, 20_000, 10_000, LatePolicy::DropAndFlag));
-        time.advance_to(core.at(core.ticks(11_000_000))).unwrap();
+        give(&mut tx, held(&clock, 20_000, 100, LatePolicy::DropAndFlag));
+        device_at(&core, &time, &device, core.ticks(11_000_000));
         assert!(tx.step());
-        time.advance_to(core.at(core.ticks(70_000_000))).unwrap();
+        assert!(tx.open_next().is_none() && tx.chain().tail().is_some(), "{:?}", device.calls());
+        device_at(&core, &time, &device, core.ticks(70_000_000));
         assert!(tx.step());
-        assert!(tx.open_next().is_none());
-        assert_eq!(device.calls().iter().filter(|c| c.starts_with("tx_send ")).count(), 2, "one payload buffer and one empty EOB, no resumed payload");
+        assert!(tx.chain().needs_reopen(), "{:?}", device.calls());
+        assert!(tx.pass(), "the reopen");
+        tx.reports(Wall::ZERO);
+        assert_eq!(ending(&events), told("starved"), "{:?}", device.calls());
+    }
+
+    #[test]
+    fn rm_11_a_repeat_paused_at_its_expiry_tells_the_pause_when_the_streamer_reopens() {
+        for short in [false, true] {
+            let config = FakeConfig { faults: if short { vec![FakeFault::ShortSend(1)] } else { Vec::new() }, ..FakeConfig::default() };
+            let (core, device, time, events) = crate::provider::test_support::rig_with(config, Vec::new());
+            let _guard = crate::provider::test_support::clock_guard(&device.host());
+            device_at(&core, &time, &device, 0);
+            core.device.tx_open(0, &[0]).unwrap();
+            let clock = core.register(Dir::Tx, 200, 0).unwrap();
+            let (_to_tx, cmds) = std::sync::mpsc::channel();
+            let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
+            let mut burst = held(&clock, 20_000, 10_000, LatePolicy::DropAndFlag);
+            burst.repeat = true;
+            txp_book(&mut tx, &core, clock, burst);
+            device_at(&core, &time, &device, core.ticks(11_000_000));
+            assert!(tx.step());
+            device_at(&core, &time, &device, core.ticks(70_000_000));
+            assert!(tx.step());
+            assert_eq!(tx.chain().needs_reopen(), short, "{:?}", device.calls());
+            let (_, at_expiry) = ending(&events);
+            assert_eq!(at_expiry.len(), usize::from(short), "without a reopen the report tells it");
+            tx.pass();
+            tx.reports(Wall::ZERO);
+            let all: Vec<_> = at_expiry.into_iter().chain(ending(&events).1).collect();
+            assert!(all.len() == 1 && all[0]["cause"] == "starved" && all[0]["resumes_at"]["ticks"].is_i64(), "{short}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn rm_11_an_expiry_behind_a_queued_stop_tells_nothing() {
+        let (core, _device, _time, mut tx, clock, events, _guard) = about_to_expire(Vec::new());
+        lock(&core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.halt(ezsdr_radio::CancelReason::Stop);
+        assert!(tx.timeline_expired(clock));
+        assert_eq!(ending(&events), (vec![], vec![]));
+    }
+
+    #[test]
+    fn rm_11_a_told_end_marks_the_open_device_burst_only_and_a_report_is_silent_only_for_told_ones() {
+        let (_core, _device, _time, mut tx, clock, events, _guard) = about_to_expire(Vec::new());
+        assert!(tx.step(), "expired: no device burst is left open");
+        tx.unacked.clear();
+        drop(events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)));
+        let report = |tx: &mut Tx, sample: i64| tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: Some(clock.instant(sample)), channel: 0 });
+        let burst = |tx: &mut Tx, sample: i64| tx.remember_burst(TimePoint::new(clock.domain, sample));
+        // Two device bursts retired by one report, the newer one told: the older one is still to tell.
+        burst(&mut tx, 100_000);
+        burst(&mut tx, 101_000);
+        tx.burst_ended(ezsdr_radio::payloads::TxUnderflowCause::Lost, Some(clock.instant(101_000)), None);
+        assert_eq!(ending(&events), told("lost"));
+        report(&mut tx, 102_000);
+        assert_eq!(ending(&events), told("starved"), "the older burst's end");
+        // ... with its own resume point, not the told newer one's.
+        burst(&mut tx, 100_000);
+        tx.unacked.back_mut().expect("remembered").resumes_at = Some(100_500);
+        burst(&mut tx, 101_000);
+        tx.burst_ended(ezsdr_radio::payloads::TxUnderflowCause::Lost, Some(clock.instant(101_000)), None);
+        assert_eq!(ending(&events), told("lost"));
+        report(&mut tx, 102_000);
+        let resumed = ending(&events).1;
+        assert_eq!((resumed.len(), resumed[0]["resumes_at"]["ticks"].as_i64()), (1, Some(100_500)), "{resumed:?}");
+        // No device burst open, or the open one not the last correlation: nothing is marked.
+        for open in [None, Some(clock.instant(104_000))] {
+            burst(&mut tx, 103_000);
+            tx.burst_ended(ezsdr_radio::payloads::TxUnderflowCause::Lost, open, None);
+            assert_eq!(ending(&events), told("lost"));
+            report(&mut tx, 103_500);
+            assert_eq!(ending(&events), told("starved"), "{open:?}");
+        }
+        burst(&mut tx, 105_000);
+        tx.burst_ended(ezsdr_radio::payloads::TxUnderflowCause::Lost, Some(clock.instant(105_000)), None);
+        assert_eq!(ending(&events), told("lost"));
+        report(&mut tx, 106_000);
+        assert_eq!(ending(&events), (vec![], vec![]));
     }
 
     #[test]
@@ -2548,6 +2758,127 @@ mod tests {
                 assert!(!device.calls().iter().any(|call| call.starts_with("tx_send ")));
             }
             assert!(!held_keys(&tx).contains(&20_000));
+        }
+    }
+
+    /// An on-time repeat of `period` samples held at sample `t`, on a 1 MS/s transmit clock (lead 2 000 samples, in-flight window 10 000).
+    #[allow(clippy::type_complexity)]
+    fn on_time_rig(t: i64, period: usize) -> (Arc<Core>, Arc<FakeDevice>, Arc<ezsdr_kernel::time::ManualTimeAuthority>, Tx, Clock, Arc<EventCollector>, crate::host::Driver) {
+        let (core, device, time, events) = super::super::test_support::rig();
+        let guard = crate::provider::test_support::clock_guard(&device.host());
+        core.device.tx_open(0, &[0]).unwrap();
+        device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
+        let clock = core.register(Dir::Tx, 200, 0).unwrap();
+        let (_to_tx, cmds) = std::sync::mpsc::channel();
+        std::mem::forget(_to_tx);
+        let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
+        let mut burst = held(&clock, t, period, LatePolicy::SendAsapAndFlag);
+        burst.repeat = true;
+        burst.on_time = true;
+        txp_book(&mut tx, &core, clock, burst);
+        (core, device, time, tx, clock, events, guard)
+    }
+
+    /// The new starts told since the last call, each a `send_asap` of target `t` whose lateness is the new start less `t`.
+    fn moves(events: &EventCollector, t: i64) -> Vec<i64> {
+        events
+            .drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0))
+            .iter()
+            .filter(|e| e.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR)
+            .map(|e| {
+                let start = e.payload["resumes_at"]["ticks"].as_i64().expect("the new start is told");
+                assert_eq!((&e.payload["outcome"], e.payload["target"]["ticks"].as_i64()), (&serde_json::json!("send_asap"), Some(t)), "{e:?}");
+                assert_eq!(e.payload["late_by_ns"].as_i64(), Some((start - t) * 1_000), "{e:?}");
+                start
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rm_14_an_on_time_repeat_whose_next_period_does_not_fit_the_clock_is_refused_with_that_tick() {
+        // A period so long that the next boundary's tick is past i64 (no device clock reaches an instant near that end).
+        let (core, device, time, mut tx, _clock, events, _guard) = on_time_rig(20_000, 10_000);
+        lock(&core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.held.get_mut(&20_000).expect("held").waveform_len = 1 << 60;
+        device_at(&core, &time, &device, core.ticks(21_000_000));
+        assert!(tx.step());
+        let moved = (20_000 + (1_i128 << 60)) * 200;
+        let drained = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        assert!(drained.iter().any(|e| e.payload["reason"] == serde_json::json!(super::clock_range_reason(moved))), "{drained:?}");
+        assert_eq!((tx.open_next(), held_keys(&tx).len()), (None, 0));
+    }
+
+    #[test]
+    fn rm_14_an_on_time_repeat_late_at_dispatch_starts_a_whole_number_of_periods_after_its_instant() {
+        // Late by under one period, by several, twice in a row: each move is told with the new start, which the next one counts on from.
+        let (core, device, time, mut tx, _clock, events, _guard) = on_time_rig(20_000, 10_000);
+        device_at(&core, &time, &device, core.ticks(21_000_000));
+        assert!(tx.step());
+        assert_eq!((moves(&events, 20_000), tx.open_booking(|held| held.k)), (vec![30_000], Some(30_000)), "under one period: the next boundary, sent at once");
+
+        let (core, device, time, mut tx, _clock, events, _guard) = on_time_rig(20_000, 10_000);
+        device_at(&core, &time, &device, core.ticks(40_000_000));
+        assert!(tx.step());
+        assert_eq!((moves(&events, 20_000), tx.open_next()), (vec![50_000], None), "past the window: held again");
+        assert!(held_keys(&tx).contains(&50_000));
+        device_at(&core, &time, &device, core.ticks(60_000_000));
+        assert!(tx.step());
+        assert_eq!(moves(&events, 20_000), [70_000], "a second move is told too");
+        device_at(&core, &time, &device, core.ticks(61_000_000));
+        assert!(tx.step());
+        assert_eq!((moves(&events, 20_000), tx.open_booking(|held| held.k)), (vec![], Some(70_000)));
+        assert!(tx.open_booking(|held| held.open.late).unwrap().is_some());
+    }
+
+    #[test]
+    fn rm_14_a_stop_cancels_a_moved_on_time_repeat_and_a_queued_halt_wins_over_the_move() {
+        let (core, device, time, mut tx, _clock, events, _guard) = on_time_rig(20_000, 10_000);
+        device_at(&core, &time, &device, core.ticks(40_000_000));
+        assert!(tx.step());
+        halt(&mut tx);
+        device_at(&core, &time, &device, core.ticks(49_000_000));
+        tx.step();
+        assert!(tx.open_next().is_none() && held_keys(&tx).is_empty());
+        assert!(!device.calls().iter().any(|call| call.starts_with("tx_send ")), "{:?}", device.calls());
+        assert_eq!(moves(&events, 20_000), [50_000]);
+
+        let (core, device, time, mut tx, clock, events, _guard) = on_time_rig(20_000, 10_000);
+        device_at(&core, &time, &device, core.ticks(40_000_000));
+        let held = tx.take_held(20_000).unwrap();
+        lock(&core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.halt(ezsdr_radio::CancelReason::Stop);
+        assert!(tx.dispatch_start(clock, held, None).is_none());
+        assert_eq!(moves(&events, 20_000), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn rm_14_random_lateness_keeps_an_on_time_repeat_on_its_lattice() {
+        // The reference: from the first decision at which the start is not a lead ahead, `t + ceil((now + 2 000 − t) / period) · period`.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |below: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((seed >> 33) as i64) % below
+        };
+        for case in 0..200 {
+            let (t, period) = (20_000 + next(5_000), 1_000 + next(30_000));
+            let (core, device, time, mut tx, _clock, events, _guard) = on_time_rig(t, period as usize);
+            let (mut now, mut k, mut told, mut expected) = (0, t, Vec::new(), Vec::new());
+            for _ in 0..40 {
+                now += 1 + next(25_000);
+                device_at(&core, &time, &device, core.ticks(now * 1_000));
+                let inside = k < now + 10_000;
+                if inside && k < now + 2_000 {
+                    k = t + (now + 2_000 - t + period - 1) / period * period;
+                    expected.push(k);
+                }
+                tx.step();
+                told.extend(moves(&events, t));
+                if inside && k < now + 10_000 {
+                    break;
+                }
+            }
+            assert_eq!(told, expected, "case {case}: t {t}, period {period}, now {now}");
+            if k < now + 10_000 {
+                assert_eq!(tx.open_booking(|held| held.k), Some(k), "case {case}");
+            }
         }
     }
 
@@ -4701,6 +5032,7 @@ mod tests {
             repeat: false,
             switch: false,
             untimed: false,
+            on_time: false,
             open: BurstOpen { waveform_len: None, waveform_hash: None, late: None, requested_target: None },
             policy: LatePolicy::DropAndFlag,
             target: TimePoint::new(clock.domain, k),
@@ -4911,6 +5243,47 @@ mod tests {
         assert!(held_keys(&tx).contains(&200_000), "the farther burst is still held");
     }
 
+    /// The `action` of each `COMMAND_REJECTED` (`null` for none) and the payload of each `TX_UNDERFLOW` since the last call.
+    fn ending(events: &EventCollector) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        let events = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        let of = |kind: &str| events.iter().filter(|e| e.kind.as_str() == kind).map(|e| e.payload.clone()).collect::<Vec<_>>();
+        (of(ezsdr_radio::kinds::COMMAND_REJECTED).into_iter().map(|p| p["action"].clone()).collect(), of(ezsdr_radio::kinds::TX_UNDERFLOW))
+    }
+
+    #[test]
+    fn rm_11_a_short_send_refuses_the_burst_that_took_nothing_and_ends_the_one_that_ran() {
+        // RM-11, UR-22: a first send of which the device takes nothing refuses the burst's Action; a later one of which it takes nothing ends a burst that ran (`TX_UNDERFLOW { lost }`, no `resumes_at`).
+        for (nth, later) in [(0, false), (1, true)] {
+            let config = FakeConfig { faults: vec![FakeFault::StalledSend(nth)], ..FakeConfig::default() };
+            let (core, device, time, events) = crate::provider::test_support::rig_with(config, Vec::new());
+            let _guard = crate::provider::test_support::clock_guard(&device.host());
+            device_at(&core, &time, &device, 0);
+            core.device.tx_open(0, &[0]).unwrap();
+            device.apply(Dir::Tx, 0, &Settings { rate: Some(1e6), ..Settings::default() }).unwrap();
+            let clock = core.register(Dir::Tx, 200, 0).unwrap();
+            let (_to_tx, cmds) = std::sync::mpsc::channel();
+            std::mem::forget(_to_tx);
+            let mut tx = Tx::new(core.clone(), 0, cmds, Some(clock), Channels::first(1));
+            let mut burst = held(&clock, 40_000, 100_000, LatePolicy::DropAndFlag);
+            burst.settings = Arc::new(super::ColdConfig::of_tx(Arc::new(BTreeMap::new()), ezsdr_kernel::event::ActionId(7), 1));
+            give(&mut tx, burst);
+            for step in 1..=20 {
+                device_at(&core, &time, &device, core.ticks(31_000_000 + 1_000_000 * step));
+                tx.step();
+                if tx.open_next().is_none() && held_keys(&tx).is_empty() {
+                    break;
+                }
+            }
+            let expected = if later { (vec![], vec![serde_json::json!({ "cause": "lost" })]) } else { (vec![serde_json::json!(7)], vec![]) };
+            assert_eq!(ending(&events), expected, "send {nth}: {:?}", device.calls());
+            if later {
+                // The device runs dry after it: its report of the end already told adds no second TX_UNDERFLOW.
+                tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: Some(clock.instant(90_000)), channel: 0 });
+                assert_eq!(ending(&events), (vec![], vec![]));
+            }
+        }
+    }
+
     #[test]
     fn ur_30_n55_a_first_send_cut_short_counts_the_burst_and_the_samples_the_device_took() {
         // RM-42, note 55 step A review M2: a short first send (UHD accepted 499 of 1 000) is a burst the device took part of, so `tx_bursts` and `tx_samples` count it and what was
@@ -4918,7 +5291,7 @@ mod tests {
         for (fault, bursts, samples) in [(crate::device::FakeFault::ShortSend(0), 1, 499), (crate::device::FakeFault::FailSend(0), 0, 0)] {
             let what = format!("{fault:?}");
             let config = FakeConfig { faults: vec![fault], ..FakeConfig::default() };
-            let (core, device, time, _events) = crate::provider::test_support::rig_with(config, Vec::new());
+            let (core, device, time, events) = crate::provider::test_support::rig_with(config, Vec::new());
             let _guard = crate::provider::test_support::clock_guard(&device.host());
             device_at(&core, &time, &device, 0);
             core.device.tx_open(0, &[0]).unwrap();
@@ -4932,6 +5305,14 @@ mod tests {
             give(&mut tx, burst);
             device_at(&core, &time, &device, core.ticks(31_000_000));
             assert!(tx.step(), "{what}: the first send");
+            // RM-11: part of it was taken, so the burst ran and ended (`lost`, no resume); a send that raises is the device's refusal (`UR-21`'s, no id).
+            let ended = if bursts == 1 { (vec![], vec![serde_json::json!({ "cause": "lost" })]) } else { (vec![serde_json::json!(null)], vec![]) };
+            assert_eq!(ending(&events), ended, "{what}");
+            if bursts == 1 {
+                // The device's report of the burst the device took part of adds no second TX_UNDERFLOW.
+                tx.report(crate::device::TxReport { code: crate::device::TxCode::Underflow, tick: Some(clock.instant(41_000)), channel: 0 });
+                assert_eq!(ending(&events), (vec![], vec![]), "{what}");
+            }
             let rec = lock(&core.rec);
             assert_eq!((rec.stats.get("tx_bursts").copied(), rec.stats.get("tx_samples").copied()), (Some(bursts), Some(samples)), "{what}");
         }
@@ -7930,11 +8311,11 @@ mod tests {
         let mut rig = switch_rig(vec![vec![OLD; 1_000]]);
         let other = BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("start")))]);
         book_with(&mut rig.control, &rig.core, 1, 0, rig.clock, 2_000, &rig.waves[0], true, LatePolicy::DropAndFlag, other);
-        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or the repeat-switch mark"]);
+        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"]);
         book_with(&mut rig.control, &rig.core, 4, 0, rig.clock, 2_000, &rig.waves[0], false, LatePolicy::DropAndFlag, switch_mark());
-        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or the repeat-switch mark"], "the mark alone on a finite burst is not a switch");
+        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"], "the mark alone on a finite burst is not a switch");
         book_with(&mut rig.control, &rig.core, 6, 0, rig.clock, 2_000, &rig.waves[0], false, LatePolicy::SendAsapAndFlag, switch_mark());
-        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or the repeat-switch mark"], "nor under SendAsapAndFlag");
+        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"], "nor under SendAsapAndFlag");
         book_switch(&mut rig, 2, 2_000, 0);
         assert_eq!(refusals(&rig.events), ["UR-21: a repeat switch needs a playing repeat and no pending switch"]);
         book_repeat(&mut rig, 3, 2_000, 0);
@@ -7942,7 +8323,7 @@ mod tests {
         // RM-13: the mark on a repeat under another late policy is refused at receipt as any misplaced mark, and the repeat plays on.
         for policy in [LatePolicy::DropAndFlag, LatePolicy::RejectAtPlan] {
             book_with(&mut rig.control, &rig.core, 5, 0, rig.clock, 3_000, &rig.waves[0], true, policy, switch_mark());
-            assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or the repeat-switch mark"], "{policy:?}");
+            assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"], "{policy:?}");
         }
         assert!(time_errors(&rig.events).is_empty() && lock(&rig.core.rec).switches.is_empty());
     }

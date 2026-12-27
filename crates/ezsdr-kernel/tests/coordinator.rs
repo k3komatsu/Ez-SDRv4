@@ -8987,3 +8987,28 @@ fn kc_27_a_refusal_whose_event_is_cut_still_restores() {
     let row = manifest.events.counters.iter().find(|row| row.kind.as_str() == "test.custom" && row.count == 2).expect("both refusals were counted");
     assert_eq!(row.omitted, 1, "premise: one body was cut; {row:?}");
 }
+
+#[test]
+fn kc_17_the_schedules_actions_are_1_to_m_before_a_components() {
+    // KC-17: the start batch takes the Run's first ids, one per timed entry, and no Module's Action is admitted before `Running`; the untimed `Stop` takes none
+    // of them. A client can so tell the schedule's refusals from a component's by id alone (design/16 EA-16b).
+    let (mut spec, profile) = executor_docs();
+    let radio = serde_json::to_value(support::target("radio")).unwrap();
+    spec["schedule"] = serde_json::json!([
+        { "at": { "clock": "radio", "offset_ticks": 1_000_000_000_000i64 }, "action": { "kind": "stop", "target": null } },
+        { "at": { "clock": "radio", "offset_ticks": 20 }, "action": { "kind": "update_parameter", "target": radio.clone(), "key": "test.gain", "value": 7.0 } },
+        { "at": { "clock": "radio", "offset_ticks": 10 }, "action": { "kind": "update_parameter", "target": radio, "key": "test.gain", "value": 8.0 } }
+    ]);
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.registry = run_registry_classed();
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 1, 1)));
+    let slot: Arc<Mutex<Option<Arc<dyn ActionSubmitter>>>> = Arc::new(Mutex::new(None));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).sharing_submitter(slot.clone())));
+    let run = start_spec_run(&spec, &profile, assembly).unwrap();
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
+    let id = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "after".to_owned() } }).expect("an Abort is accepted");
+    assert_eq!(id, ActionId(3), "two timed entries took ids 1 and 2");
+    let _ = run.finish_checked();
+}

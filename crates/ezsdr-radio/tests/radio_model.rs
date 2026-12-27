@@ -777,3 +777,10 @@ fn rm_19_a_gain_exactly_at_the_limit_and_integer_values_are_admitted() {
     integers[2].1 = Value::from(20_i64);
     assert!(run_check(base_rf_envelope(), &radio_configuration(&integers), &empty, CheckStage::Prepare).is_empty());
 }
+
+#[test]
+fn rm_14_the_on_time_refusal_rounds_the_lateness_up_to_the_microsecond() {
+    for (late_ns, ms) in [(1, "0.001"), (1_000, "0.001"), (1_001, "0.002"), (1_000_000, "1.000")] {
+        assert!(ezsdr_radio::staging::on_time_refusal(late_ns).contains(&format!("the radio is {ms} ms too late")), "{late_ns}");
+    }
+}

@@ -862,18 +862,34 @@ impl ReplayTx {
             return Ok(false);
         }
         self.core.probe("replay_claim", Some(&streams));
+        // RM-14: the start a send-asap move takes: the floor's sample, or for an on-time repeat the first period counted from its instant at or after it, with the lateness from that instant.
+        let moved_start = |floor: replay::StartFloor, late_by| {
+            if !active.held.on_time {
+                return clock.try_instant(floor.k).map(|_| (floor.k, late_by));
+            }
+            let next = ezsdr_radio::staging::repeat_boundary(active.held.k, active.held.waveform_len as i64, floor.k)?;
+            // The new start and its issue edge fit the clock, or the burst is dropped as for any start that does not.
+            clock.try_instant(next)?.checked_sub(self.core.ticks(self.terms.tx_issue_lead_ns))?;
+            let t = active.held.target.ticks_in(clock.domain).ok()?;
+            Some((next, self.core.late_by(clock, next.checked_sub(t)?).ok()?))
+        };
+        let moved = match verdict {
+            Some((floor, Ok(LateOutcome::SendAsap { late_by }))) => moved_start(floor, late_by),
+            _ => None,
+        };
         let late_by = match verdict {
             Some((_, Ok(LateOutcome::OnTime {}))) => None,
-            Some((floor, Ok(LateOutcome::SendAsap { late_by }))) if clock.try_instant(floor.k).is_some() => {
+            Some((_, Ok(LateOutcome::SendAsap { .. }))) if moved.is_some() => {
+                let (next, late_by) = moved.expect("checked");
                 // The record follows the booking (a refused move drops its piece, RM-14) and so do the ledger and the booking itself (carry-in m1).
                 let (old, order, id) = (active.held.k, active.order, active.held.settings.action());
-                if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, floor.k, None, None, |_, _| Ok(())).is_err() {
+                if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, next, None, None, |_, _| Ok(())).is_err() {
                     // The refused move dropped the record's piece; the ledger entry goes in the same section.
                     streams.replay.dropped(order, self.core.now(), super::chunk_hold(&self.core, &self.terms));
                     return self.drop_late(streams, LateOutcome::Drop { late_by });
                 }
-                active.held.k = floor.k;
-                streams.replay.moved(order, floor.k);
+                active.held.k = next;
+                streams.replay.moved(order, next);
                 Some(late_by)
             }
             Some((_, Ok(late))) => {
@@ -883,6 +899,16 @@ impl ReplayTx {
                 return self.drop_late(streams, unknown());
             }
         };
+        // RM-14: an on-time repeat moved a period ahead may not be due yet: it stays held, unclaimed, until its new issue edge, and a Stop before that cancels it.
+        let waits =
+            late_by.is_some() && active.held.on_time && clock.try_instant(active.held.k).and_then(|at| at.checked_sub(self.core.ticks(self.terms.tx_issue_lead_ns))).is_some_and(|due| now < due);
+        if waits {
+            let (moved_to, late_by) = (active.held.k, late_by.expect("checked"));
+            drop(streams);
+            closing::with_slot(&self.core, self.device, self.k, |slot| slot.moved(moved_to, late_by));
+            self.moved_time_error(late_by);
+            return Ok(true);
+        }
         streams.replay.claim(active.order);
         let moved_to = active.held.k;
         self.phase = Phase::Issuing;
@@ -895,19 +921,21 @@ impl ReplayTx {
             }
         });
         if let Some(late_by) = late_by {
-            self.time_error(TimeErrorOutcome::SendAsap, late_by);
+            self.moved_time_error(late_by);
         }
         self.issue(clock)
     }
 
-    fn time_error(&self, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration) {
+    /// The `TIME_ERROR { send_asap }` of a move at the claim; an on-time repeat's says the new start (RM-11).
+    fn moved_time_error(&self, late_by: ezsdr_kernel::time::Duration) {
         let Some(active) = self.active.as_ref() else { return };
-        self.time_error_at(active.held.target, outcome, late_by);
+        let resumes_at = self.clock.filter(|_| active.held.on_time).map(|clock| TimePoint::new(clock.domain, active.held.k));
+        self.time_error_at(active.held.target, TimeErrorOutcome::SendAsap, late_by, resumes_at);
     }
 
-    fn time_error_at(&self, target: TimePoint, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration) {
+    fn time_error_at(&self, target: TimePoint, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration, resumes_at: Option<TimePoint>) {
         let payload =
-            serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX), target, resumes_at: None })
+            serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX), target, resumes_at })
                 .expect("a payload");
         self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(self.clock.map(|c| c.domain), self.core.now()));
     }
@@ -923,7 +951,7 @@ impl ReplayTx {
         let target = self.active.as_ref().map(|active| active.held.target);
         let left = self.leave_ledger(Some(streams));
         if let Some(target) = target {
-            self.time_error_at(target, outcome, late_by);
+            self.time_error_at(target, outcome, late_by, None);
         }
         self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-21: the late policy dropped the burst" }));
         if let Some(active) = left {

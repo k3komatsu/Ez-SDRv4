@@ -194,6 +194,9 @@ fn c2_s5_a_stop_in_flight_is_decided_by_the_result() {
             assert_eq!(switch_row(&rig.core, 0)["outcome"], if waits { "pending" } else { expected }, "{case}");
             rig.core.settle_unresolved_switches();
             assert_eq!(switch_row(&rig.core, 0)["outcome"], expected, "{case}: at the Manifest write");
+            if matches!(fault, Some(FakeFault::StalledSend(_))) {
+                assert_eq!(super::e3b::evs(&rig.events), Vec::<String>::new(), "{case}: the Stop tells this end, so no refusal and no TX_UNDERFLOW (RM-11)");
+            }
             if expected == "cancelled" {
                 assert!(!heard_new(&rig), "{case}");
             }
@@ -211,6 +214,13 @@ fn c2_s8_a_short_boundary_send_is_applied_when_it_took_a_sample_and_cancelled_wh
         run(&mut rig, 3, 8);
         assert_eq!(switch_row(&rig.core, 0)["outcome"], if expected == "applied" { "pending" } else { expected }, "{fault:?}: abandoned at device time 8 ms");
         run(&mut rig, 9, 30);
+        let told: Vec<_> = super::e3b::evs(&rig.events).iter().map(|event| event.split(' ').next().unwrap().to_owned()).collect();
+        let ends: &[&str] = match fault {
+            FakeFault::ShortSend(_) => &["radio.TX_UNDERFLOW"],
+            FakeFault::StalledSend(_) => &["radio.COMMAND_REJECTED", "radio.TX_UNDERFLOW"],
+            _ => &["radio.COMMAND_REJECTED"],
+        };
+        assert_eq!(told, ends, "{fault:?}");
         assert_eq!(switch_row(&rig.core, 0)["outcome"], expected, "{fault:?}");
         assert_eq!(heard_new(&rig), sounds, "{fault:?}: {:?}", rig.device.calls());
     }

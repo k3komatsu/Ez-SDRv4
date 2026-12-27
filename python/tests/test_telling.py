@@ -1,0 +1,650 @@
+"""What Python tells that did not go as asked (design/16-easy-api.md EA-16c, plan/maintenance/42-what-python-tells.md).
+
+    cargo build -p ezsdr-server
+    EZSDR_SERVER=<target>/debug/ezsdr-server python3 -m unittest discover -s python/tests
+
+The classes over a scripted connection need no server; the others fail without it, naming how to build it (GY-7).
+"""
+
+from __future__ import annotations
+
+import copy
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+import unittest.mock
+import warnings
+from contextlib import contextmanager
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import ezsdr  # noqa: E402
+from ezsdr import session as S  # noqa: E402
+
+ROOT = {"node": 0, "local": 2}
+
+
+def point(ms: float) -> dict:
+    return {"domain": ROOT, "ticks": int(ms * 1_000_000)}
+
+
+def event(of: str, ms: float = 1, severity: str = "warning", stream: str = "radio/tx/s0", **payload: object) -> dict:
+    return {"kind": of, "severity": severity, "time": point(ms), "source": {"kind": "node", "node": {"node": 0, "path": stream}}, "payload": payload}
+
+
+def underflow(ms: float, resumes: float = None, cause: str = "starved") -> dict:
+    return event("radio.TX_UNDERFLOW", ms, cause=cause, **({} if resumes is None else {"resumes_at": point(resumes)}))
+
+
+class Scripted:
+    """A connection that holds the Run's events and answers the calls a warning test makes."""
+
+    abandoned = False
+
+    def __init__(self) -> None:
+        self.events: list = []
+        self.sent: list = []
+        self.manifest: dict = None
+
+    def call(self, request: dict, body: bytes = b"", into: object = None) -> tuple:
+        op, count = request["op"], len(self.events)
+        self.sent.append(op)
+        if op == "events":
+            return {"events": self.events[request["from"]:], "next": count}, b""
+        if op == "advance":
+            return {"now": point(0), "events": count}, b""
+        if op == "status":
+            return {"now": point(0), "events": count, "sample_clocks": [], "effective": {"radio": {}}}, b""
+        if op == "wait_for":
+            index = next((i for i in range(request["from"], count) if self.events[i]["kind"] in request["kinds"]), None)
+            return {"index": index, "event": None if index is None else self.events[index], "now": point(0), "horizon": point(9), "events": count}, b""
+        if op == "submit":
+            return {"entry": {"outcome": {"kind": "admitted", "dispatched": [7]}, "action": request["action"]}, "refused": [], "now": point(0), "events": count}, b""
+        if op == "finish":
+            return {"manifest": self.manifest, "path": "/m"}, b""
+        raise AssertionError(op)
+
+    def close(self) -> None:
+        pass
+
+
+def scripted() -> tuple:
+    connection = Scripted()
+    connected = {
+        "run": "r", "dir": "/nowhere", "profile": {}, "start_instant": point(0), "now": point(0), "root_rate": {"num": 1_000_000_000, "den": 1},
+        "effective": {"radio": {}}, "capture_memory_bytes": 1 << 20, "event_kinds": ["radio.TX_UNDERFLOW", "radio.TIME_ERROR"],
+    }
+    return S.Session(connection, connected), connection
+
+
+@contextmanager
+def recorded(action: str = "always"):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter(action)
+        yield caught
+
+
+@contextmanager
+def promoted():
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)
+        yield
+
+
+class Texts(unittest.TestCase):
+    def told(self, *events: dict, **kw: object) -> list:
+        when = S._When(ROOT, S.Fraction(10**9), S.Fraction(0), [])
+        kw.setdefault("raised", set())
+        return [(type(w), str(w)) for w in S._event_warnings(events, when, kw.pop("raised"), 1000, **kw)]
+
+    def test_ea_16c_each_row_of_the_table(self) -> None:
+        T, E, R = ezsdr.TransmitWarning, ezsdr.EzsdrWarning, ezsdr.RecordBoundWarning
+        late = dict(cause="late", late_by_ns=2_000_000, target=point(1))
+        rows = [
+            (underflow(1, 2), T, "radio/tx/s0 ran out of samples at 0.001000 s and resumes at 0.002000 s: the host did not keep up. Lower the rate, or play the repeat from the device with \"tx_replay\": true; see KL-5"),
+            (underflow(1, cause="lost"), T, "transmission on radio/tx/s0 ended at 0.001000 s (lost): start it again with repeat()"),
+            (underflow(1, 2, "lost"), T, "radio/tx/s0 sent nothing, or not all, from 0.001000 s to 0.002000 s: the device got the samples late or lost some"),
+            (event("radio.TIME_ERROR", severity="error", outcome="send_asap", resumes_at=point(3), **late), T, "radio/tx/s0 was asked to start at 0.001000 s and starts at 0.003000 s: ask further ahead"),
+            (event("radio.TIME_ERROR", severity="error", outcome="send_asap", **late), T, "radio/tx/s0 was asked to start at 0.001000 s and starts 0.002000 s late: ask further ahead"),
+            (event("radio.TIME_ERROR", severity="error", outcome="late_at_device", resumes_at=point(3), **late), T,
+             "radio/tx/s0 sent nothing, or not all, from 0.001000 s to 0.003000 s: the device got the samples late or lost some"),
+            (event("radio.TIME_ERROR", severity="error", outcome="drop", **late), T, "a burst on radio/tx/s0 for 0.001000 s was not sent as asked (late, drop): ask further ahead and send it again"),
+            (event("radio.COMMAND_REJECTED", severity="error", action=3, kind="tx_burst", reason="RM-13: no"), E,
+             "tx_burst on radio/tx/s0 was refused after its call returned: RM-13: no. It did not take effect; ask again"),
+            ({**event("sink.REQUEST_REJECTED", action=3, kind="command", reason="HD-10: no"), "source": {"kind": "output", "output": "rec"}}, E,
+             "a capture request on rec was refused after its call returned: HD-10: no. It did not take effect; ask again"),
+            (event("ezsdr.EVENTS_OMITTED", source={"kind": "node", "node": {"node": 0, "path": "radio/rx/s0"}}, kind="radio.TX_UNDERFLOW"), R,
+             "more than 1000 radio.TX_UNDERFLOW of radio/rx/s0: later ones are only counted. Raise delivered_per_source_kind; see KL-48"),
+            (event("ezsdr.LINK_BACKPRESSURE", stream="radio/rx/s0"), E,
+             "ezsdr.LINK_BACKPRESSURE from radio/rx/s0 at 0.001000 s: {}. See the event tables of the specifications for what to do"),
+            (event("radio.LATE_COMMAND", applied=1), E, 'radio.LATE_COMMAND from radio/tx/s0 at 0.001000 s: {"applied": 1}. See the event tables of the specifications for what to do'),
+        ]
+        for given, cls, text in rows:
+            with self.subTest(text=text):
+                self.assertEqual(self.told(given), [(cls, text)])
+
+    def test_ea_16c_the_silent_events(self) -> None:
+        for quiet in (
+            event("sink.CAPTURE_WRITTEN", severity="info"), event("radio.RX_OVERFLOW"), event("radio.START_LEAD_SHORT"),
+            event("radio.TIME_ERROR", severity="error", cause="late", outcome="refused", late_by_ns=1, target=point(1)), event("x.DEBUG", severity="debug"),
+        ):
+            with self.subTest(kind=quiet["kind"]):
+                self.assertEqual(self.told(quiet), [])
+        for check, warned in (("ezsdr.dispatch", 0), ("radio.gain", 1)):
+            self.assertEqual(len(self.told(event("ezsdr.COMPONENT_ACTION_REFUSED", action=2, violations=1, check=check))), warned, check)
+        fatal = event("radio.CLOCK_LOST", severity="fatal")
+        self.assertEqual(len(self.told(fatal)), 1, "the Run went on after it")
+        self.assertEqual(self.told(fatal, ended=True), [], "told as the Run's end")
+        self.assertEqual(self.told(event("ezsdr.EVENTS_OMITTED"), omitted=False), [])
+        raised = {3}
+        self.assertEqual(self.told(event("radio.COMMAND_REJECTED", severity="error", action=3, kind="k", reason="r"), raised=raised), [])
+        self.assertEqual(raised, set(), "the id is dropped once its event passed")
+
+    def test_ea_16_a_sample_too_large_for_cf32_is_refused(self) -> None:
+        for x in (np.array([0, 1e300]), np.array([[1e39j]])):
+            with self.subTest(x=x), recorded() as caught:
+                with self.assertRaisesRegex(ezsdr.Error, "too large for cf32"):
+                    S._cf32(x)
+                self.assertEqual(caught, [])
+
+    def test_ea_16c_clipping_of_a_huge_sample_warns_only_that_it_clips(self) -> None:
+        with recorded() as caught:
+            S._clipping(np.array([1e35], dtype="<c8").tobytes())
+        self.assertEqual([w.category for w in caught], [ezsdr.TransmitWarning])
+
+    def test_ea_16c_the_instants_of_a_manifest_count_from_the_armed_transition(self) -> None:
+        manifest = {
+            "run": {"transitions": [{"state": {"kind": "armed"}, "at": point(1000)}, {"state": {"kind": "running"}, "at": point(1350)}]},
+            "binding": {"body": {"environment": {"ezsdr.time": {"start_lead_ns": 2_000_000_000}}}},
+        }
+        self.assertEqual(S._manifest_when(manifest).seconds(point(3050)), "0.050000 s")
+
+    def test_ea_16c_a_telling_lists_the_clocks_at_most_once(self) -> None:
+        listed: list = []
+        when = S._When(ROOT, S.Fraction(10**9), S.Fraction(0), [], lambda: listed.append(1) or [])
+        for _ in range(3):
+            self.assertEqual(when.seconds({"domain": {"node": 1, "local": 2}, "ticks": 5}), "tick 5")
+        self.assertEqual(len(listed), 1)
+
+    def test_ea_16c_clipping_is_the_radio_s_own_rule(self) -> None:
+        def clips(value: float) -> bool:
+            with recorded() as caught:
+                S._clipping(np.array([0, value], dtype="<c8").tobytes())
+            return bool(caught)
+
+        for value, warned in ((1 + 0.4 / 32767, False), (-32768 / 32767, False), (-1.00003052, False), (1 + 0.6 / 32767, True), (-32769 / 32767, True), (1j * 2, True)):
+            with self.subTest(value=value):
+                self.assertEqual(clips(value), warned)
+
+    def test_ea_16c_connect_s_values_are_compared_by_closeness(self) -> None:
+        initial = {"radio": {"rx": [{"number": 0, "channels": [0], "frequency": {"0": 2.4e9}}]}}
+        for applied, warned in ((2.4e9 * (1 + 1e-15), 0), (2.4e9 + 1, 1)):
+            self.assertEqual(len(S._initial_coercions(initial, {"effective": {"radio": {"radio.rx.c0.frequency_hz": applied}}}, {})), warned)
+
+    def test_ea_16c_two_causes_of_one_outcome_are_two_warnings(self) -> None:
+        late = dict(severity="error", outcome="drop", late_by_ns=1, target=point(1))
+        self.assertEqual(len(self.told(event("radio.TIME_ERROR", cause="late", **late), event("radio.TIME_ERROR", cause="unclosed_burst", **late))), 2)
+
+    def test_ea_16c_one_warning_per_source_kind_and_cause(self) -> None:
+        ((_, text),) = self.told(*(underflow(i + 1, i + 2) for i in range(1000)))
+        self.assertIn("ran out of samples at 0.001000 s", text)
+        self.assertTrue(text.endswith("; 1000 times, last at 1.000000 s"), text)
+        self.assertEqual(len(self.told(underflow(1, 2), underflow(2), underflow(3, 4, "lost"), event("radio.TX_UNDERFLOW", stream="radio/tx/s1", cause="starved"))), 4)
+
+
+class Cursor(unittest.TestCase):
+    def test_ea_16c_an_event_is_told_once_by_the_next_waiting_call_and_never_by_a_sending_one(self) -> None:
+        sdr, connection = scripted()
+        connection.events.append(underflow(1, 2))
+        with recorded() as caught:
+            sdr.set("radio", "radio.tx.c0.gain_db", 1.0)
+            sdr.stop("radio/tx/s0")
+            self.assertEqual(sdr.events(), connection.events)
+            self.assertEqual(caught, [], "sending calls and events() tell nothing")
+            sdr.sleep(0.001)
+            sdr.sleep(0.001)
+            connection.events.append(underflow(3))
+            sdr.wait_until(point(1))
+            self.assertEqual(len(caught), 2, "wait_until tells")
+            caught.pop()
+        self.assertEqual([w.category for w in caught], [ezsdr.TransmitWarning])
+        self.assertEqual(caught[0].filename, __file__, "it points at the caller")
+        self.assertEqual(connection.sent.count("events"), 3, "the user's, and one for each new event")
+
+    def test_ea_16c_the_answer_to_the_clients_own_cancel_is_not_told(self) -> None:
+        sdr, connection = scripted()
+        artifact = {"id": "a", "uri": "mem:a", "hash": "h", "continuity": []}
+        connection.events += [event("sink.CAPTURE_WRITTEN", severity="info", action=3, artifact=artifact), event("sink.REQUEST_REJECTED", action=7, reason="HD-14: no queued request 3")]
+        handle = S.CaptureRequest("rec", 100, 0, {"outcome": {"dispatched": [3]}}, sdr)
+        self.assertEqual(sdr._cancel(handle, 0, 1.0), (artifact, False), "it filled before the cancel")
+        with recorded() as caught:
+            sdr.sleep(0.001)
+        self.assertEqual(caught, [])
+
+    def test_ea_16c_a_refusal_the_wait_raised_is_not_told_after_an_earlier_event(self) -> None:
+        sdr, connection = scripted()
+        connection.events += [underflow(1), event("sink.REQUEST_REJECTED", action=3, reason="HD-8: stopped")]
+        handle = S.CaptureRequest("rec", 100, 0, {"outcome": {"dispatched": [3]}}, sdr)
+        with self.assertRaises(ezsdr.Rejected):
+            sdr._await(handle, 1.0)
+        with recorded() as caught:
+            sdr.sleep(0.001)
+        self.assertEqual([w.category.__name__ for w in caught], ["TransmitWarning"])
+
+    def test_ea_16c_a_warning_queued_earlier_carries_the_capture_of_the_call_that_gives_it(self) -> None:
+        sdr, connection = scripted()
+        first, second = ({"id": name, "contract": "ezsdr.stream.cf32", "continuity": [{"channels": 1, "first": point(ms), "end": point(ms + 1)}]} for name, ms in (("a", 10), ("b", 20)))
+        connection.events += [underflow(1, 2), underflow(3)]
+        sdr._status()  # the reply that counts the events
+        given = []
+        with promoted():
+            for artifact in (first, second):
+                with self.assertRaises(ezsdr.TransmitWarning) as raised:
+                    sdr._tell(artifact=artifact)
+                given.append(raised.exception)
+        self.assertEqual([w.artifact["id"] for w in given], ["a", "b"])
+        self.assertTrue(str(given[1]).endswith("; this capture is 0.020000 s to 0.021000 s"), str(given[1]))
+
+    def test_ea_16c_two_pending_warnings_come_from_two_calls_under_an_error_filter(self) -> None:
+        sdr, connection = scripted()
+        connection.events += [underflow(1, 2), underflow(3)]
+        with promoted():
+            with self.assertRaises(ezsdr.TransmitWarning) as first:
+                sdr.sleep(0.001)
+            with self.assertRaises(ezsdr.TransmitWarning) as second:
+                sdr.sleep(0.001)
+            sdr.sleep(0.001)
+        self.assertIn("ran out", str(first.exception))
+        self.assertIn("ended", str(second.exception))
+        self.assertIsNone(first.exception.artifact)
+        self.assertIsNone(first.exception.result)
+
+    def test_ea_16c_wait_for_tells_what_came_before_its_event_and_keeps_it_after_a_promoted_warning(self) -> None:
+        sdr, connection = scripted()
+        connection.events += [underflow(1, 2), event("radio.TIME_ERROR", severity="error", cause="late", outcome="drop", late_by_ns=1, target=point(3))]
+        with promoted():
+            with self.assertRaises(ezsdr.TransmitWarning):
+                sdr.wait_for(["radio.TIME_ERROR"], 0.01)
+            self.assertEqual(sdr.wait_for(["radio.TIME_ERROR"], 0.01)["kind"], "radio.TIME_ERROR")
+        with recorded() as caught:
+            sdr.sleep(0.001)
+        self.assertEqual(len(caught), 1, "the returned event may be told again")
+        self.assertIn("was not sent as asked", str(caught[0].message))
+
+    def test_ea_16c_the_callers_filter_wins_and_the_default_shows_every_time(self) -> None:
+        sdr, connection = scripted()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("ignore", ezsdr.EzsdrWarning)
+            connection.events.append(underflow(1, 2))
+            sdr.sleep(0.001)
+        self.assertEqual(caught, [])
+        # A filter set before the import wins too, and with none every occurrence shows.
+        program = "import warnings\n{}import ezsdr\nfor _ in range(2): warnings.warn(ezsdr.EzsdrWarning('told'))"
+        for filtering, shown in (("warnings.filterwarnings('ignore', category=UserWarning)\n", 0), ("", 2)):
+            done = subprocess.run([sys.executable, "-c", program.format(filtering)], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual((done.returncode, done.stderr.count("EzsdrWarning: told")), (0, shown), done.stderr)
+
+    def test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight(self) -> None:
+        omitted = event("ezsdr.EVENTS_OMITTED", source={"kind": "kernel"}, kind="x.Y")  # the totals tell it
+        fatal = event("radio.CLOCK_LOST", severity="fatal")  # told as the Run's end
+        manifest = {
+            "run": {"transitions": []}, "events": {"delivered": [underflow(1, 2), underflow(3), omitted, fatal], "counters": []},
+            "termination": {"reason": {"kind": "stopped", "cause": {"kind": "abort", "message": "lost"}},
+                            "cleanup_failures": [{"step": "stop", "fragment": "radio", "reason": "timeout", "timed_out": True}]},
+        }
+        sdr, connection = scripted()
+        connection.manifest = manifest
+        with recorded() as caught:
+            with self.assertRaises(KeyError):
+                with sdr:
+                    raise KeyError("mine")
+        self.assertEqual(caught, [])
+        with recorded() as caught:
+            sdr.close()
+            sdr.close()
+        self.assertEqual(
+            [str(w.message).split(":")[0] for w in caught],
+            ["radio/tx/s0 ran out of samples at 0.001000 s and resumes at 0.002000 s", "transmission on radio/tx/s0 ended at 0.003000 s (starved)",
+             "the Session had ended before close()", "cleanup failed at stop of radio"],
+        )
+
+    def test_ea_16c_what_was_told_is_not_told_again_by_close(self) -> None:
+        sdr, connection = scripted()
+        connection.events.append(underflow(1, 2))
+        connection.manifest = {"run": {"transitions": []}, "events": {"delivered": [underflow(1, 2), underflow(3)]}, "termination": {"reason": {"kind": "stopped", "cause": {"kind": "client"}}}}
+        with recorded() as caught:
+            sdr.sleep(0.001)
+            connection.events.append(underflow(3))
+            sdr.close()
+        self.assertEqual(len(caught), 2)
+
+
+def ran_manifest(delivered: list, timed: list, reason: dict = None, policies: dict = None, **extra: object) -> dict:
+    return {
+        "run": {"transitions": [{"state": {"kind": "running"}, "at": point(0)}]},
+        "spec": {"body": {"schedule": timed, "policies": policies or {}}},
+        "events": {"delivered": delivered, "counters": []},
+        "artifacts": {},
+        "termination": {"reason": reason or {"kind": "stopped", "cause": {"kind": "client"}}},
+        **extra,
+    }
+
+
+def refused(action: int, reason: str) -> dict:
+    return event("radio.COMMAND_REJECTED", severity="error", action=action, kind="tx_burst", reason=reason)
+
+
+class Runs(unittest.TestCase):
+    SCHEDULE = [{"action": {"kind": "stop"}}, {"action": {"kind": "tx_burst"}}, {"action": {"kind": "tx_burst", "target": {"resource": "radio"}}}]
+
+    def tell(self, manifest: dict):
+        result = ezsdr.RunResult(None, None, manifest, None)
+        S._tell_run(result)
+        return result
+
+    def test_ea_16c_run_raises_for_refused_scheduled_work_only(self) -> None:
+        manifest = ran_manifest([refused(2, "RM-16: two"), refused(3, "RM-16: three")], self.SCHEDULE)
+        with recorded() as caught:
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                self.tell(manifest)
+        self.assertEqual(str(raised.exception), "1 scheduled operation(s) were refused: RM-16: two", "action 3 is not the schedule's: two entries are timed")
+        self.assertIs(raised.exception.result.manifest, manifest)
+        self.assertEqual([str(w.message).split(": ")[1] for w in caught], ["RM-16"], "the component's refusal is warned about, the schedule's is not")
+        self.assertIs(caught[0].message.result, raised.exception.result)
+
+    def test_ea_16c_run_raises_for_a_failed_run_unless_its_stop_was_asked(self) -> None:
+        policy = {"kind": "stopped", "cause": {"kind": "policy", "event": "radio.RX_OVERFLOW"}}
+        for reason, policies, text in (
+            ({"kind": "failed", "stage": "run", "reason": "HD-10: x"}, {}, "EA-16: the Run failed: HD-10: x"),
+            ({"kind": "stopped", "cause": {"kind": "abort", "message": "boom"}}, {}, "EA-16: the Run was aborted: boom"),
+            (policy, {}, "EA-16: the Run was stopped by the policy on radio.RX_OVERFLOW"),
+            (policy, {"failure": {"radio.RX_OVERFLOW": "abort"}}, "EA-16: the Run was stopped by the policy on radio.RX_OVERFLOW"),
+            (policy, {"failure": {"radio.RX_OVERFLOW": "stop"}}, None),
+            ({"kind": "completed"}, {}, None),
+        ):
+            with self.subTest(reason=reason, policies=policies):
+                manifest = ran_manifest([], [], reason, policies)
+                if text is None:
+                    self.tell(manifest)
+                    continue
+                with self.assertRaises(ezsdr.RunEnded) as ended:
+                    self.tell(manifest)
+                self.assertEqual(ended.exception.message, text)
+                self.assertEqual(ended.exception.termination, reason)
+                self.assertIs(ended.exception.result.manifest, manifest)
+
+    def test_ea_16c_a_failure_wins_over_a_promoted_warning_and_coercions_are_warned(self) -> None:
+        coercion = {"key": "radio.rx.c0.gain_db", "requested": 7.77, "applied": 8.0, "reason": "RM-8: nearest grid value"}
+        extra = {"prepare": {"reports": {"radio": {"coercions": [coercion]}}}, "schedule": [{"entry": 1, "coercions": [dict(coercion, key="radio.tx.c0.gain_db")]}]}
+        with recorded() as caught:
+            self.tell(ran_manifest([], self.SCHEDULE, **extra))
+        self.assertEqual(
+            [str(w.message) for w in caught],
+            ["gain of rx channel 0: asked 7.77, got 8.0 (RM-8: nearest grid value)", "gain of tx channel 0: asked 7.77, got 8.0 (RM-8: nearest grid value)"],
+        )
+        accepting = {"coercion": {"radio.rx.c0.gain_db": "accept", "radio.tx.c0.gain_db": "accept"}}
+        with recorded() as caught:
+            self.tell(ran_manifest([], self.SCHEDULE, policies=accepting, **extra))
+        self.assertEqual(caught, [])
+        with promoted():
+            with self.assertRaises(ezsdr.CoercionWarning) as first:
+                self.tell(ran_manifest([], self.SCHEDULE, **extra))
+            self.assertIsNotNone(first.exception.result)
+            with self.assertRaises(ezsdr.RunEnded):
+                self.tell(ran_manifest([], self.SCHEDULE, {"kind": "failed", "stage": "run", "reason": "x"}, **extra))
+
+
+class Mock(unittest.TestCase):
+    def setUp(self) -> None:
+        ezsdr._client.find_server()
+        self.runs = tempfile.mkdtemp(prefix="ezsdr-telling-")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.runs, ignore_errors=True)
+
+    def connect(self, profile: dict = None, **kw: object) -> ezsdr.Session:
+        kw.setdefault("rx", {0: 0})
+        return ezsdr.connect(profile, runs_dir=self.runs, **kw)
+
+    def counted(self, sdr: ezsdr.Session) -> list:
+        sent: list = []
+        call = sdr._connection.call
+        sdr._connection.call = lambda request, *args, **kw: (sent.append(request["op"]), call(request, *args, **kw))[1]
+        return sent
+
+    x = np.full(1000, 0.3 + 0j)
+
+    def test_ea_16c_a_healthy_session_warns_nothing_and_asks_nothing_more(self) -> None:
+        with promoted():
+            with self.connect(tx={0: 0}) as sdr:
+                tx, rx = sdr.tx, sdr.rx  # `sdr.tx` itself asks `status`, as before
+                sent = self.counted(sdr)
+                tx.repeat(self.x)
+                self.assertEqual([op for op in sent if op != "status"], ["submit"])
+                for _ in range(2):
+                    del sent[:]
+                    rx.capture(1000)
+                    self.assertEqual([op for op in sent if op != "status"], ["submit", "wait_for", "read"])
+                del sent[:]
+                sdr.sleep(0.001)
+                self.assertEqual(sent, ["advance"])
+                sdr.stop("radio/rx/s0")
+                del sent[:]
+                sdr.set("radio", "radio.rx.c0.gain_db", 1.0)
+                sdr.close()
+                self.assertEqual(sent, ["submit", "finish"])
+
+    def test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect(self) -> None:
+        closed = unittest.mock.patch.object(ezsdr._client.Connection, "close", autospec=True, side_effect=ezsdr._client.Connection.close)
+        with promoted(), closed as close:
+            with self.assertRaises(ezsdr.CoercionWarning) as at_connect:
+                self.connect(rx={0: ezsdr.Stream(0, gain={0: 7.77})})
+            self.assertEqual(close.call_count, 1, "its server has ended")
+        self.assertEqual(str(at_connect.exception), "gain of rx channel 0: asked 7.77, got 8.0")
+        with self.connect(tx={0: 0}) as sdr:
+            with recorded() as caught:
+                sdr.tx_channels[0].gain = 7.77
+            self.assertEqual([str(w.message) for w in caught], ["gain of tx channel 0: asked 7.77, got 8.0 (RM-8: nearest grid value)"])
+            self.assertEqual(sdr.tx_channels[0].gain, 8.0)
+            with promoted():
+                with self.assertRaises(ezsdr.CoercionWarning):
+                    sdr.tx_channels[0].gain = 3.33
+                self.assertEqual(sdr.tx_channels[0].gain, 3.5, "a set's value stands")
+                for call in (lambda: sdr.tx.repeat(self.x, gain={0: 7.77}), lambda: sdr.rx.start(gain={0: 7.77})):
+                    sdr.rx.stop()
+                    before = (sdr.tx_channels[0].gain, sdr.rx_channels[0].gain)
+                    sent = len([e for e in sdr._call({"op": "events", "from": 0})[0]["events"]])
+                    with self.assertRaises(ezsdr.CoercionWarning):
+                        call()
+                    self.assertEqual((sdr.tx_channels[0].gain, sdr.rx_channels[0].gain), before, "set back")
+                    self.assertEqual(len(sdr.events()), sent)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                sdr.close()
+        self.assertEqual([e["action"]["kind"] for e in sdr.manifest["action_log"] if e["action"].get("verb") in ("start_repeat", "start_rx")], [], "nothing started")
+
+    def test_ea_16c_clipping_is_warned_before_anything_is_sent(self) -> None:
+        loud = self.x.copy()
+        loud[:2] = [1.5 + 0j, -2j]
+        text = "2 of 1000 samples are beyond full scale 1 (largest 2) and will be clipped: scale x"
+        with self.connect(tx={0: 0}) as sdr:
+            tx = sdr.tx
+            sent = self.counted(sdr)
+            with promoted():
+                for call in (lambda: tx.repeat(loud), lambda: tx.switch(loud), lambda: ezsdr.waveform(loud)):
+                    with self.assertRaises(ezsdr.TransmitWarning) as raised:
+                        call()
+                    self.assertEqual(str(raised.exception), text)
+                self.assertEqual([op for op in sent if op != "status"], [])
+                tx.repeat(self.x / 0.3)  # |x| = 1 is full scale, not beyond it
+            sdr.sleep(0.01)
+            with recorded() as caught:
+                tx.switch(loud)
+            self.assertEqual([str(w.message) for w in caught], [text])
+
+    def refused_capture(self, sdr: ezsdr.Session) -> None:
+        sdr.submit({"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": ezsdr.Target.output("rec"), "at": None, "params": {}})
+
+    def test_ea_16c_a_capture_tells_before_it_reads_and_a_promoted_warning_keeps_its_samples(self) -> None:
+        with self.connect() as sdr:
+            self.refused_capture(sdr)
+            with promoted():
+                with self.assertRaises(ezsdr.EzsdrWarning) as raised:
+                    sdr.rx.capture(1000)
+            self.assertIn("HD-14: sink.capture needs sink.capture_samples", str(raised.exception))
+            self.assertIn("; this capture is 0.0", str(raised.exception))
+            (piece,) = sdr.pieces(raised.exception.artifact)
+            self.assertEqual(piece.samples.shape, (1000,))
+            handle = sdr.rx.request(1000)
+            self.refused_capture(sdr)
+            with promoted():
+                with self.assertRaises(ezsdr.EzsdrWarning) as raised:
+                    sdr.rx.pieces(handle)
+            (piece,) = sdr.pieces(raised.exception.artifact)
+            self.assertEqual(piece.samples.shape, (1000,), "a promoted warning left it in memory")
+
+    def test_ea_16c_a_pending_event_survives_a_capture_timeout_and_the_own_cancel_is_not_told(self) -> None:
+        with self.connect() as sdr:
+            with promoted():
+                with self.assertRaises(ezsdr.CaptureTimeout):
+                    sdr.rx.capture(100_000, timeout=0.001)
+                first = sdr.rx.request(100_000)
+                second = sdr.rx.request(100)
+                with self.assertRaises(ezsdr.CaptureTimeout):
+                    sdr.rx.result(second, 0.001)  # not started: the recorder answers the request itself
+                sdr.rx.result(first, 1.0)
+                sdr.sleep(0.001)
+            self.refused_capture(sdr)
+            with promoted():
+                with self.assertRaises(ezsdr.CaptureTimeout):
+                    sdr.rx.capture(100_000, timeout=0.001)
+                with self.assertRaises(ezsdr.EzsdrWarning):
+                    sdr.sleep(0.001)
+                with self.assertRaises(ezsdr.Rejected):
+                    sdr.rx.capture(0)
+                sdr.sleep(0.001)
+                with self.assertRaises(ezsdr.Rejected):
+                    sdr.rx_channels[0].gain = 1.0  # the stream is streaming: refused by the radio, and raised
+                sdr.sleep(0.001)
+
+    def test_ea_16c_a_late_capture_keeps_the_pending_event_and_its_pieces_warn(self) -> None:
+        with self.connect() as sdr:
+            first = sdr.rx.request(2000)
+            late = sdr.rx.request(1000, at=sdr.after(0.0005))
+            self.refused_capture(sdr)
+            with promoted():
+                with self.assertRaises(ezsdr.CaptureGap):
+                    sdr.rx.result(late)
+            with recorded() as caught:
+                again = sdr.rx.request(100, at=sdr.after(-0.001))
+                sdr.rx.pieces(again)
+            self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning, ezsdr.EzsdrWarning])
+            self.assertIn("ms after the asked instant: ask further ahead", str(caught[0].message))
+
+    def test_ea_16c_a_late_timed_start_is_not_warned_of(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.stop()
+            sdr.sleep(0.01)
+            with recorded() as caught:
+                at = sdr.after(0.001)  # nearer than the start lead after a Stop
+                sdr.rx.start(at=at)
+                sdr.sleep(0.05)
+            self.assertEqual(caught, [], "KL-72")
+            with self.assertRaises(ezsdr.CaptureGap):
+                sdr.rx.capture(1000, at=at)
+
+    def test_ea_16c_the_user_s_own_cancel_is_not_told(self) -> None:
+        with self.connect() as sdr:
+            first = sdr.rx.request(100_000)
+            second = sdr.rx.request(100)
+            sdr.submit({"kind": "vocabulary", "ns": "sink", "verb": "cancel", "target": ezsdr.Target.output("rec"), "at": None,
+                        "params": {"sink.request": second.entry["outcome"]["dispatched"][0]}})
+            with promoted():
+                sdr.rx.result(first, 1.0)
+                sdr.sleep(0.001)
+
+    def test_ea_16c_run_keeps_its_server_for_the_artifacts_it_raises_with(self) -> None:
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        spec, inputs = self.spec(5000, 1000)
+        feed = profile["bindings"]["rec"].pop("feed")  # a Spec Run declares the feed in `outputs[]` (SB-22g)
+        spec["requirements"]["vocabularies"].append({"id": "sink", "major": 1})
+        spec["outputs"] = [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 100}, "feed": feed}]
+        spec["resources"]["radio"]["requires"]["radio.rx.c0.stream"] = {"kind": "eq", "value": 0}
+        with self.assertRaises(ezsdr.Rejected) as raised:
+            ezsdr.run(spec, profile, inputs, duration=0.05, runs_dir=self.runs)
+        result = raised.exception.result
+        self.assertEqual(result.capture("rec").shape, (1, 100))
+        result.close()
+
+    def test_ea_16c_close_tells_that_the_session_had_ended(self) -> None:
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        profile["environment"]["sim.faults"] = [{"at_ns": 1_000_000, "fault": "device_lost", "target": "radio"}]
+        sdr = self.connect(profile)
+        with self.assertRaises(ezsdr.RunEnded):
+            sdr.sleep(0.01)
+            sdr.sleep(0.01)
+        with promoted():
+            sdr.close()  # the call that raised RunEnded told it
+        sdr = self.connect(profile)
+        with recorded() as caught:
+            sdr.close()
+        self.assertEqual(caught, [], "the fault had not happened yet")
+
+    def test_ea_16c_the_record_bound_is_told_once_by_run_and_by_the_events_of_a_session(self) -> None:
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        profile["environment"]["ezsdr.events"] = {"delivered_per_source_kind": 1}
+        profile["environment"]["sim.faults"] = [{"at_ns": ms * 1_000_000, "fault": "rx_overflow", "target": "radio"} for ms in (1, 300)]
+        with self.connect(profile) as sdr:
+            with recorded() as caught:
+                sdr.sleep(0.5)
+            self.assertEqual([w.category for w in caught], [ezsdr.RecordBoundWarning])
+            self.assertIn("more than 1 radio.RX_OVERFLOW of radio/rx/s0", str(caught[0].message))
+            with recorded() as caught:
+                sdr.close()
+            self.assertEqual([w.category for w in caught], [ezsdr.RecordBoundWarning], "the totals")
+
+    def spec(self, *bursts: tuple) -> tuple:
+        reference, data = ezsdr.waveform(self.x)
+        spec = {
+            "version": 1,
+            "requirements": {"vocabularies": [{"id": "radio", "major": 2}]},
+            "resources": {"radio": {"kind": "radio.device", "requires": {"radio.tx.c0.stream": {"kind": "eq", "value": 0}}}},
+            "schedule": [
+                {"at": {"clock": "radio", "offset_ticks": at}, "action": {
+                    "kind": "tx_burst", "target": ezsdr.Target.resource("radio", "tx/s0"), "waveform": reference, "repeat": True,
+                    "late_policy": "send_asap_and_flag", "metadata": {}}}
+                for at in bursts
+            ],
+        }
+        return spec, [(reference, data)]
+
+    def test_ea_16c_run_and_session_run_raise_with_the_result(self) -> None:
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        profile["bindings"].pop("rec")
+        profile["placements"]["links"] = []
+        spec, inputs = self.spec(5000, 1000)
+        with self.assertRaises(ezsdr.Rejected) as raised:
+            ezsdr.run(spec, profile, inputs, duration=0.05, runs_dir=self.runs)
+        self.assertRegex(str(raised.exception), r"^1 scheduled operation\(s\) were refused: ")
+        self.assertIsNotNone(raised.exception.result.manifest)
+        self.assertFalse(raised.exception.result._finalizer.alive, "no artifact: its server has ended")
+        with self.connect(rx=None) as sdr:
+            with promoted():
+                with self.assertRaises(ezsdr.Rejected) as raised:
+                    sdr.run(spec, profile, inputs, duration=0.05)
+            self.assertIsNotNone(raised.exception.result.entry)
+            sdr.sleep(0.001)
+
+
+if __name__ == "__main__":
+    unittest.main()

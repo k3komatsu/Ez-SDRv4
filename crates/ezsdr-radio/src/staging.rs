@@ -2473,10 +2473,26 @@ pub fn repeat_boundary(origin: i64, period: i64, bound: i64) -> Option<i64> {
 
 /// RM-13: whether a burst is a repeat switch: a repeat under `send_asap_and_flag` whose metadata is exactly the mark `radio.repeat_operation = "switch"`.
 pub fn is_switch(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key, Value>) -> bool {
+    is_marked(repeat, late_policy, metadata, "switch")
+}
+
+/// RM-14: whether a burst's metadata is the mark `radio.repeat_operation = "on_time"` of a repeat under `send_asap_and_flag`: one that is refused when it cannot start at its instant
+/// (and, found late only at dispatch, starts at a later period counted from it). A Provider takes it on a timed burst only.
+pub fn is_on_time(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key, Value>) -> bool {
+    is_marked(repeat, late_policy, metadata, "on_time")
+}
+
+fn is_marked(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key, Value>, mark: &str) -> bool {
     repeat
         && late_policy == LatePolicy::SendAsapAndFlag
         && metadata.len() == 1
-        && metadata.get(&Key::parse("radio.repeat_operation").expect("a declared metadata key")) == Some(&Value::Scalar(Scalar::from("switch")))
+        && metadata.get(&Key::parse("radio.repeat_operation").expect("a declared metadata key")) == Some(&Value::Scalar(Scalar::from(mark)))
+}
+
+/// RM-14: the refusal of an on-time repeat its radio would start `late_by_ns` after its instant.
+pub fn on_time_refusal(late_by_ns: i64) -> String {
+    let us = late_by_ns.max(1).unsigned_abs().div_ceil(1_000);
+    format!("RM-14: the repeat cannot start at its instant: the radio is {}.{:03} ms too late for it; give a later at, or none to start as soon as possible", us / 1_000, us % 1_000)
 }
 
 /// RM-13: the refusal of a `TxBurst` whose input states a contract other than cf32, or another channel count than the `channels` transmit stream `k` holds. Both Providers call it at receipt, before the size check.

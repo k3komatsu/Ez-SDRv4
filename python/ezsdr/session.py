@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import sys
 import unicodedata
 import warnings
 import weakref
@@ -51,8 +52,45 @@ STAGE_HINT = (
 )
 
 
-class RecordBoundWarning(UserWarning):
-    """The Run's Manifest left rows or event bodies out (RM-42, RS-34a): the counts remain, the rows past the bound do not."""
+class EzsdrWarning(UserWarning):
+    """Something was done, but not as asked: the base of every warning of this package (EA-16c). Read the text for what to do.
+    ``warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)`` turns them into exceptions. ``artifact`` is the capture that was not yet read when a
+    ``capture``, ``result`` or ``pieces`` gave the warning (``sdr.pieces(w.artifact)`` reads it), ``result`` the ``RunResult`` of ``run``; each else ``None``.
+
+    Turned into an exception, a warning leaves the Session usable: ``capture`` and ``result`` have not read the capture; ``pieces`` has not either; ``sleep`` and
+    ``wait_until`` have advanced the Run; ``wait_for`` returns the same event next time; ``set`` and assignment have taken effect; ``start`` and ``repeat`` have started
+    nothing and set their values back; ``switch`` and ``waveform`` (clipping) have sent nothing; ``connect`` has ended its server; ``close`` has ended the Session and a
+    further ``close()`` gives the rest; ``run`` raises it with ``w.result``. Warnings still pending are given by the next such call."""
+
+    def __init__(self, message: str, artifact: Optional[dict] = None, result: Any = None):
+        super().__init__(message)
+        self.artifact = artifact
+        self.result = result
+
+
+class CoercionWarning(EzsdrWarning):
+    """A radio used another value than the one asked: ask for a value on its grid, or set ``policies.coercion`` of the Spec to ``accept``."""
+
+
+class TransmitWarning(EzsdrWarning):
+    """A transmission was not sent as asked (late, paused, ended or clipped): do what the text says, and send it again if it ended."""
+
+
+class RecordBoundWarning(EzsdrWarning):
+    """The Run's Manifest left rows or event bodies out (RM-42, RS-34a): the counts remain, the rows past the bound do not. Raise the bound the text names."""
+
+
+# Shown every time, and any filter of the user wins: appended behind them.
+warnings.filterwarnings("always", category=EzsdrWarning, append=True)
+
+
+def _warn(warning: Warning) -> None:
+    """``warnings.warn`` pointing at the first frame outside this package."""
+    here = os.path.dirname(_warn.__code__.co_filename) + os.sep
+    level, frame = 1, sys._getframe()
+    while frame is not None and frame.f_code.co_filename.startswith(here):
+        level, frame = level + 1, frame.f_back
+    warnings.warn(warning, stacklevel=level)
 
 
 def _source_text(source: Any) -> str:
@@ -115,11 +153,161 @@ def _left_out_warning(manifest: Optional[dict]) -> Optional[str]:
     return text
 
 
-def _warn_left_out(manifest: Optional[dict], stacklevel: int) -> None:
-    """One warning per Run end, never one per row; ``stacklevel`` counts from the caller of this function (1 is the caller)."""
+def _root_ticks(point: Optional[dict], root: dict, clocks: Mapping[Tuple[int, int], dict]) -> Optional[Fraction]:
+    """``point`` in ticks of ``root``, through its SampleClock record of ``clocks`` (by ``(node, local)``); ``None`` for no instant or an unrelated clock."""
+    if point is None:
+        return None
+    if point["domain"] == root:
+        return Fraction(point["ticks"])
+    clock = clocks.get((point["domain"]["node"], point["domain"]["local"]))
+    if clock is None or clock["root"] != root:
+        return None
+    return clock["origin"]["ticks"] + point["ticks"] * Fraction(clock["root_ticks_per_tick"]["num"], clock["root_ticks_per_tick"]["den"])
+
+
+class _When:
+    """Instants as seconds after the Run's start, for the warnings' texts. ``refresh`` lists the SampleClocks again for one not listed yet."""
+
+    def __init__(self, root: dict, rate: Fraction, start: Fraction, clocks: List[dict], refresh: Any = None):
+        self.root, self.rate, self.start, self.refresh = root, rate, start, refresh
+        self._set(clocks)
+
+    def _set(self, clocks: List[dict]) -> None:
+        self.clocks = {(c["domain"]["node"], c["domain"]["local"]): c for c in clocks}
+
+    def seconds(self, point: dict) -> str:
+        ticks = _root_ticks(point, self.root, self.clocks)
+        if ticks is None and self.refresh is not None:
+            refresh, self.refresh = self.refresh, None  # at most once per telling
+            self._set(refresh())
+            ticks = _root_ticks(point, self.root, self.clocks)
+        return f"tick {point['ticks']}" if ticks is None else f"{float((ticks - self.start) / self.rate):.6f} s"
+
+
+def _manifest_when(manifest: dict, start: Optional[dict] = None) -> _When:
+    """``_When`` from a Manifest alone: the root is the one the Run was ``armed`` on, its start that instant plus the profile's start lead (the Kernel then rounds up to a sample instant)."""
+    clocks = manifest.get("clocks") or {}
+    at = {t["state"]["kind"]: t["at"] for t in manifest["run"]["transitions"] if t.get("at")}
+    running = at.get("armed") or at.get("running")  # `running` is published after the devices have started
+    root = (start or running or {"domain": None})["domain"]
+    rate = next((Fraction(d["kind"]["tick_rate"]["num"], d["kind"]["tick_rate"]["den"]) for d in clocks.get("domains", []) if d["id"] == root and d["kind"]["kind"] == "root"), Fraction(10**9))
+    if start is not None:
+        t0 = Fraction(start["ticks"])
+    else:
+        environment = ((manifest.get("binding") or {}).get("body") or {}).get("environment") or {}
+        lead = (environment.get("ezsdr.time") or {}).get("start_lead_ns", 0)
+        t0 = (running or {"ticks": 0})["ticks"] + Fraction(lead) * rate / 10**9
+    return _When(root, rate, t0, clocks.get("sample_clocks", []))
+
+
+def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int, omitted: bool = True, ended: bool = False) -> List[EzsdrWarning]:
+    """One warning per class, source, kind and cause of ``events`` (EA-16c), with the count and the first and last instants. ``raised`` holds the ids of the actions an exception
+    already told of; ``omitted`` is false where the totals of the record bound tell ``EVENTS_OMITTED``; ``ended`` is that the Run was ended by an event, so a fatal one is told as its end."""
+    groups: Dict[tuple, list] = {}
+    for event in events:
+        kind, payload, severity = event["kind"], event.get("payload") or {}, event.get("severity")
+        source = _source_text(event.get("source"))
+        made: Optional[Tuple[type, str, Any]] = None  # class, text, cause
+        if kind in (CAPTURE_WRITTEN, "radio.RX_OVERFLOW", "radio.START_LEAD_SHORT") or severity not in ("warning", "error", "fatal") or (severity == "fatal" and ended):
+            continue
+        if kind == "ezsdr.COMPONENT_ACTION_REFUSED" and payload.get("check") == "ezsdr.dispatch":
+            continue  # refused only because the Run was ending (RS-6)
+        if kind == "radio.TX_UNDERFLOW":
+            resumes, cause = payload.get("resumes_at"), payload.get("cause")
+            if resumes is None:
+                made = (TransmitWarning, f"transmission on {source} ended at {when.seconds(event['time'])} ({cause}): start it again with repeat()", (cause, False))
+            elif cause == "starved":
+                made = (TransmitWarning, f"{source} ran out of samples at {when.seconds(event['time'])} and resumes at {when.seconds(resumes)}: the host did not keep up. "
+                        'Lower the rate, or play the repeat from the device with "tx_replay": true; see KL-5', (cause, True))
+            else:
+                made = (TransmitWarning, f"{source} sent nothing, or not all, from {when.seconds(event['time'])} to {when.seconds(resumes)}: the device got the samples late or lost some", (cause, True))
+        elif kind == "radio.TIME_ERROR":
+            outcome, resumes, target = payload.get("outcome"), payload.get("resumes_at"), payload["target"]
+            if outcome == "refused":
+                continue
+            if outcome == "send_asap":
+                starts = f"starts at {when.seconds(resumes)}" if resumes is not None else f"starts {payload['late_by_ns'] / 1e9:.6f} s late"
+                made = (TransmitWarning, f"{source} was asked to start at {when.seconds(target)} and {starts}: ask further ahead", outcome)
+            elif outcome == "late_at_device" and resumes is not None:
+                made = (TransmitWarning, f"{source} sent nothing, or not all, from {when.seconds(target)} to {when.seconds(resumes)}: the device got the samples late or lost some", (outcome, True))
+            else:
+                made = (TransmitWarning, f"a burst on {source} for {when.seconds(target)} was not sent as asked ({payload.get('cause')}, {outcome}): ask further ahead and send it again", (payload.get("cause"), outcome))
+        elif kind in ("radio.COMMAND_REJECTED", REQUEST_REJECTED):
+            action = payload.get("action")
+            if action is not None and action in raised:
+                raised.discard(action)
+                continue
+            what = "a capture request" if kind == REQUEST_REJECTED else payload.get("kind") or "a command"
+            source = (event.get("source") or {}).get("output") or source
+            made = (EzsdrWarning, f"{what} on {source} was refused after its call returned: {payload.get('reason')}. It did not take effect; ask again", (what, payload.get("reason")))
+        elif kind == "ezsdr.EVENTS_OMITTED":
+            if not omitted:
+                continue
+            of = payload.get("source")
+            made = (RecordBoundWarning, f"more than {bound} {payload.get('kind')} of {_source_text(of)}: later ones are only counted. Raise delivered_per_source_kind; see KL-48", (str(of), payload.get("kind")))
+        else:
+            made = (EzsdrWarning, f"{kind} from {source} at {when.seconds(event['time'])}: {json.dumps(payload, sort_keys=True)}. See the event tables of the specifications for what to do", None)
+        key = (made[0], source, kind, made[2])
+        if key in groups:
+            groups[key][1] += 1
+            groups[key][2] = event["time"]
+        else:
+            groups[key] = [made[1], 1, event["time"]]
+    return [cls(text + (f"; {n} times, last at {when.seconds(last)}" if n > 1 else "")) for (cls, *_), (text, n, last) in groups.items()]
+
+
+def _failure(reason: dict, policies: Mapping[str, Any]) -> Optional[str]:
+    """How a Run that ended with ``reason`` failed, or ``None`` when it ended as asked (a policy ``stop`` the Spec's own ``policies.failure`` asks for included)."""
+    cause = reason.get("cause") or {}
+    if reason.get("kind") == "failed":
+        return f"the Run failed: {reason.get('reason')}"
+    if cause.get("kind") == "abort":
+        return f"the Run was aborted: {cause.get('message')}"
+    if cause.get("kind") == "policy" and (policies.get("failure") or {}).get(cause.get("event")) != "stop":
+        return f"the Run was stopped by the policy on {cause.get('event')}"
+    return None
+
+
+def _cleanup_warnings(manifest: dict) -> List[EzsdrWarning]:
+    return [
+        EzsdrWarning(f"cleanup failed at {f['step']} of {f.get('fragment') or 'the Run'}: {f['reason']}. Check the device before the next Run")
+        for f in (manifest.get("termination") or {}).get("cleanup_failures", [])
+    ]
+
+
+def _left_out_warnings(manifest: Optional[dict]) -> List[EzsdrWarning]:
+    """One warning per Run end, never one per row."""
     text = _left_out_warning(manifest)
-    if text is not None:
-        warnings.warn(text, RecordBoundWarning, stacklevel=stacklevel + 1)
+    return [] if text is None else [RecordBoundWarning(text)]
+
+
+def _coercion_text(radio: str, coercion: dict) -> str:
+    key, asked, applied = coercion["key"], coercion["requested"], coercion["applied"]
+    found = re.fullmatch(r"radio\.(tx|rx)\.([cs])(\d+)\.(\w+)", key)
+    what = key
+    if found:
+        direction, group, number, leaf = found.groups()
+        name = next((name for name, suffix in _PARAMS.items() if suffix == leaf), leaf)
+        what = f"{name} of {direction} {'channel' if group == 'c' else 'stream'} {number}"
+    reason = f" ({coercion['reason']})" if coercion.get("reason") else ""
+    return f"{'' if radio == 'radio' else radio + ': '}{what}: asked {asked}, got {applied}{reason}"
+
+
+def _coercion_warnings(radio: str, coercions: Iterable[dict], policies: Mapping[str, Any]) -> List[CoercionWarning]:
+    accepted = policies.get("coercion") or {}
+    return [CoercionWarning(_coercion_text(radio, c)) for c in coercions if accepted.get(c["key"]) != "accept"]
+
+
+def _clipping(data: bytes) -> None:
+    """A ``TransmitWarning`` when a sample of the cf32 ``data`` is beyond full scale in I or Q (EA-16c)."""
+    raw = np.frombuffer(data, dtype="<f4")
+    if not raw.size or (raw.min() >= -1 and raw.max() <= 1):  # no copy for a waveform in range
+        return
+    with np.errstate(over="ignore"):  # a huge sample's code is inf, which counts as clipped
+        codes = np.rint(raw.reshape(-1, 2) * np.float32(32767))  # RM-13: saturates only outside [-32768, 32767]
+    over = int(((codes > 32767) | (codes < -32768)).any(axis=1).sum())
+    if over:
+        _warn(TransmitWarning(f"{over} of {len(codes)} samples are beyond full scale 1 (largest {float(np.abs(raw).max()):.6g}) and will be clipped: scale x"))
 
 
 def _violation_text(violation: dict) -> str:
@@ -137,9 +325,10 @@ class Rejected(Error):
     it (``violations``), or admitted it and the Provider refused it: ``event`` is then that
     ``radio.COMMAND_REJECTED`` event, matched by the Action's id (EA-11, EA-16). A refused setting keeps its
     previous value; ``entry`` still says admitted when it was the radio that refused (``event`` tells). If the
-    refusal ends the Run, ``RunEnded`` is raised instead."""
+    refusal ends the Run, ``RunEnded`` is raised instead. From ``run``, ``result`` is the ``RunResult`` and ``entry`` is empty."""
 
-    def __init__(self, entry: dict, event: Optional[dict] = None):
+    def __init__(self, entry: dict, event: Optional[dict] = None, message: Optional[str] = None):
+        self.result: Any = None
         outcome = entry.get("outcome", {}) if entry else {}
         self.entry = entry
         self.event = event
@@ -147,7 +336,7 @@ class Rejected(Error):
         reasons = "; ".join(_violation_text(v) for v in self.violations)
         if event is not None:
             reasons = f"{event['kind']}: {event['payload'].get('reason', event['payload'])}"
-        super().__init__(reasons or "rejected")
+        super().__init__(message or reasons or "rejected")
 
 
 class CaptureTimeout(Error):
@@ -162,7 +351,7 @@ class CaptureTimeout(Error):
 
 class CaptureGap(Error):
     """A capture that one array would hide something of (a gap, an invalid stretch, a restart, a change of channel
-    count, or a partial capture), refused before any of its bytes is read (EA-17): ``artifact`` is its
+    count, a partial capture, or a first sample later than the request's ``at``), refused before any of its bytes is read (EA-17, EA-17i): ``artifact`` is its
     ``ArtifactRef``, and ``Session.pieces(artifact)`` (``RunResult.pieces`` for a result of ``ezsdr.run``) returns what it holds."""
 
     def __init__(self, message: str, artifact: dict):
@@ -282,6 +471,7 @@ def waveform(x: Any, id: str = "waveform") -> Tuple[dict, bytes]:
     """An ``InputRef`` document for ``x`` and its bytes (EA-16, EA-17), for a Spec's
     ``inputs`` or schedule; the hash is the Kernel's (``sha256:`` of the bytes), ``channels`` is ``x``'s channel count (1 for a 1-D array) and ``contract`` is ``ezsdr.stream.cf32``."""
     channels, data = _cf32(x)
+    _clipping(data)
     digest = "sha256:" + hashlib.sha256(data).hexdigest()
     reference = {
         "id": id,
@@ -300,11 +490,11 @@ def _cf32(x: Any) -> Tuple[int, bytes]:
     array = np.asarray(x)
     if array.ndim not in (1, 2):
         raise Error("a waveform is a 1-D array or a (channels, n) array")
-    if not np.isfinite(array).all():
-        raise Error("EA-16: a waveform's samples must be finite")
-    if array.ndim == 1:
-        return 1, array.astype("<c8").tobytes()
-    return array.shape[0], np.ascontiguousarray(array.T).astype("<c8").tobytes()
+    with np.errstate(over="ignore"):
+        cast = np.ascontiguousarray(array.T).astype("<c8")
+    if not np.isfinite(cast).all():
+        raise Error("EA-16: a waveform's samples must be finite, and none too large for cf32 (float32)")
+    return 1 if array.ndim == 1 else array.shape[0], cast.tobytes()
 
 
 def _allocate(size: int) -> bytearray:
@@ -634,19 +824,24 @@ class _Stream(_Strict):
         before = self._session.effective[self._radio] if values else {}
         sent: List[str] = []
         try:
+            coerced: List[dict] = []
             for key, value in values:
-                self._session._set(self._radio, key, value)
+                coerced += self._session._set(self._radio, key, value)["outcome"].get("coercions", [])
                 sent.append(key)
+            for warning in _coercion_warnings(self._radio, coerced, self._session._policies):
+                _warn(warning)  # promoted, it sets the values back and nothing starts
             if action["at"] is None and self._direction == "rx":
                 action["at"] = self._session.now  # read after the values are sent: an earlier instant would be past by then
-            return _admitted(*self._session._submit(action, waveform))
+            return self._session._checked(*self._session._submit(action, waveform))
         except RunEnded:
             raise
         except Exception:  # a refusal, or an `at` that is no TimePoint
+            told = self._session._ended_raised, set(self._session._raised)
             for key in reversed(sent):
                 if key in before:
                     with suppress(Error):  # the first failure is the one to raise
                         self._session._set(self._radio, key, before[key])
+            self._session._ended_raised, self._session._raised = told  # what is swallowed here was not raised to the caller: it stays to be told
             raise
 
     def _channel_values(self, given: Mapping[str, Optional[Mapping[Any, Any]]]) -> List[Tuple[str, Any]]:
@@ -703,12 +898,13 @@ class CaptureRequest(_Strict):
     ``Rx.request`` makes one, ``Rx.result`` waits for its samples. The recorder's answer
     names the Action it answers, one of the entry's ``dispatched`` ids (HD-16). It belongs to the Session that made it, and a timeout ends it (EA-17)."""
 
-    def __init__(self, recorder: str, n: int, start: int, entry: dict, session: Optional["Session"] = None):
+    def __init__(self, recorder: str, n: int, start: int, entry: dict, session: Optional["Session"] = None, at: Optional[dict] = None):
         self.recorder = recorder
         self.n = n
         self.entry = entry
         self._start = start
         self._session = session
+        self._at = at  # the instant asked for, which `result` judges the capture's start against (EA-17)
         # How long the wait that cancelled it was, once one did (EA-17): a handle that timed out is not used again.
         self._timed_out: Optional[float] = None
         self._built = True
@@ -814,7 +1010,7 @@ class Rx(_Stream):
     def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False) -> CaptureRequest:
         """Asks the recorder for ``n`` samples and returns at once (EA-17). Requests are
         served one after another, each from the end of the one before it (HD-10), so
-        requests made before the earlier ones are answered capture contiguous samples.
+        requests made before the earlier ones are answered capture contiguous samples (with ``at``, one that starts later than it asked raises ``CaptureGap`` at ``result``).
         Held in the Session's memory unless ``keep=True`` (a file); a capture that alone is more than the Session's
         ``capture_memory`` raises ``Error`` before anything is sent."""
         return self._output().request(n, at, keep=keep)
@@ -826,14 +1022,15 @@ class Rx(_Stream):
         least ``n / rate`` plus the readout of ``n`` samples plus 1 (EA-17h). It does not know a start this client did not
         book, nor an ``at`` on another clock than ``sdr.now``'s: give ``timeout`` then. A request not answered within it is cancelled and
         ``CaptureTimeout`` raised: its ``artifact`` is ``None`` when the request had not started and what it had recorded (``partial``) when it had, and ``handle`` is no longer
-        usable (``Error``); to wait on, ``wait_for`` the capture's event instead. A capture that filled while it was being cancelled is returned. An exception that
+        usable (``Error``); to wait on, ``wait_for`` the capture's event instead. A capture that filled while it was being cancelled is returned.
+        A capture whose first sample is later than the request's ``at`` raises ``CaptureGap``; ``sdr.pieces(e.artifact)`` returns what it holds. An exception that
         ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
         return self._output().result(handle, timeout)
 
     def pieces(self, handle: CaptureRequest, timeout: Optional[float] = None) -> List[Piece]:
         """Waits as ``result`` does and returns what the capture holds as ``Piece`` s with their times (EA-17, EA-17g):
         one piece when it is whole, split at each gap. A timeout cancels the request and raises ``CaptureTimeout``,
-        whose ``artifact`` holds what a request that had started recorded. A request the recorder refused is ``Rejected``."""
+        whose ``artifact`` holds what a request that had started recorded. A request the recorder refused is ``Rejected``. Where ``result`` would raise ``CaptureGap`` for a late start, this returns the pieces and warns."""
         return self._output().pieces(handle, timeout)
 
 
@@ -892,7 +1089,7 @@ class Output(_Strict):
     def pieces(self, handle: CaptureRequest, timeout: Optional[float] = None) -> List[Piece]:
         """Waits like ``result`` (``timeout``, the cancel, a dead handle) and returns what the capture holds as ``Piece`` s with their times (EA-17): one piece when it is whole, split
         at each gap. A timeout cancels the request and raises ``CaptureTimeout``, whose ``artifact`` holds what a request that had started recorded (``None`` otherwise).
-        A request the recorder refused is ``Rejected``."""
+        A request the recorder refused is ``Rejected``. Where ``result`` would raise ``CaptureGap`` for a late start, this returns the pieces and warns."""
         self._session._refuse_inside_aligned("pieces")
         self._session._owns(handle, self.name)
         return self._session._pieces_of(handle, self._timeout(handle.n, timeout))
@@ -919,17 +1116,22 @@ class Tx(_Stream):
         keyed by logical channel, sent as ``UpdateParameter``s before the burst (RM-21), as
         ``Rx.start`` does. A bad argument sends nothing; a refused value or burst (``Rejected``, a booked
         or playing stream) stops the call, and the values already taken are set back. A second ``repeat`` on a playing stream is refused the same way:
-        ``switch`` replaces the waveform instead."""
+        ``switch`` replaces the waveform instead.
+
+        With an instant (``at``, or ``aligned``'s) the first sample goes out at it or the call raises ``Rejected`` (RM-14): nothing is sent. A radio that takes the call and then finds
+        the instant past (a USRP, when the host is late) starts at the next whole number of ``len(x)`` samples after it, told by a ``radio.TIME_ERROR``."""
         channels, data = _cf32(x)
         self._check_channels(channels)
         values = self._channel_values({"frequency": frequency, "gain": gain, "antenna": antenna})
+        _clipping(data)
+        at = at if at is not None else self._session._aligned
         action = {
             "kind": "vocabulary",
             "ns": "radio",
             "verb": "start_repeat",
             "target": Target.resource(self._radio, f"tx/s{self._number}"),
-            "at": at if at is not None else self._session._aligned,
-            "params": {},
+            "at": at,
+            "params": {} if at is None else {"radio.repeat_operation": "on_time"},
         }
         return self._submit_after(values, action, data)
 
@@ -954,6 +1156,7 @@ class Tx(_Stream):
         section, and ``close()`` warns once with ``RecordBoundWarning``."""
         channels, data = _cf32(x)
         self._check_channels(channels)
+        _clipping(data)
         action = {
             "kind": "vocabulary",
             "ns": "radio",
@@ -962,7 +1165,7 @@ class Tx(_Stream):
             "at": self._session._aligned,
             "params": {"radio.repeat_operation": "switch"},
         }
-        return _admitted(*self._session._submit(action, data))
+        return self._session._checked(*self._session._submit(action, data))
 
 
 class _Streams(_Strict, list):
@@ -1167,12 +1370,62 @@ class RunResult(_Strict):
         self.close()
 
 
+def _tell_run(result: RunResult) -> None:
+    """Gives every warning of a Spec Run, then raises what failed in it (EA-16c): the failed Run or the refused scheduled work, else the first warning an error filter
+    promoted. Each carries ``result``."""
+    manifest = result.manifest
+    body = (manifest.get("spec") or {}).get("body") or {}
+    policies = body.get("policies") or {}
+    schedule = body.get("schedule") or []
+    reason = (manifest.get("termination") or {}).get("reason") or {}
+    failure = _failure(reason, policies)
+    delivered = (manifest.get("events") or {}).get("delivered", [])
+    # The schedule's actions are 1 to m, the timed entries' count, in (instant, index) order (KC-17).
+    timed = sum(1 for entry in schedule if entry["action"]["kind"] != "stop")
+    refusals = [
+        e for e in delivered
+        if e["kind"] in ("radio.COMMAND_REJECTED", REQUEST_REJECTED) and isinstance((e.get("payload") or {}).get("action"), int) and 1 <= e["payload"]["action"] <= timed
+    ]
+    error: Optional[Error] = None
+    raised: set = set()
+    if failure is not None:
+        error = RunEnded("ended", f"EA-16: {failure}", {"termination": reason})
+    elif refusals:
+        error = Rejected({}, message=f"{len(refusals)} scheduled operation(s) were refused: " + "; ".join(str(e["payload"].get("reason")) for e in refusals))
+        raised = {e["payload"]["action"] for e in refusals}
+
+    coercions: List[Tuple[str, dict]] = [(name, c) for name, report in ((manifest.get("prepare") or {}).get("reports") or {}).items() for c in report.get("coercions", [])]
+    for row in manifest.get("schedule") or []:
+        target = schedule[row["entry"]]["action"].get("target") or {}
+        coercions += [(target.get("resource", "radio"), c) for c in row.get("coercions", [])]
+    bound = (manifest.get("events") or {}).get("delivered_per_source_kind") or 1000
+    given: List[EzsdrWarning] = []
+    for name, coercion in coercions:
+        given += _coercion_warnings(name, [coercion], policies)
+    if delivered:
+        given += _event_warnings(delivered, _manifest_when(manifest), raised, bound, omitted=False, ended=failure is not None)
+    given += _cleanup_warnings(manifest) + _left_out_warnings(manifest)
+
+    promoted: Optional[Warning] = None
+    for warning in given:
+        warning.result = result
+        try:
+            _warn(warning)
+        except Warning as caught:
+            promoted = promoted or caught
+    if error is not None:
+        error.result = result
+        raise error
+    if promoted is not None:
+        raise promoted
+
+
 class Session(_Strict, _Readers):
     """A Session: a Run whose Spec is implicit and whose Manifest records an action log
     (Vision §3). Leaving the ``with`` block ends it and keeps its Manifest. A call that ends
     while its reply is awaited (an exception such as ``KeyboardInterrupt``) closes the server's
     input and output, which ends the Session: later calls raise ``ProtocolError`` and ``close``
-    sends no ``finish`` (EA-16)."""
+    sends no ``finish`` (EA-16). It is used by one thread. A call that waits warns of what has not gone as asked since the last one (``EzsdrWarning``, EA-16d)."""
 
     def __init__(self, connection: Connection, connected: dict, session_spec: Optional[dict] = None, bare: Iterable[Tuple[str, str, int]] = ()):
         self._connection = connection
@@ -1187,6 +1440,8 @@ class Session(_Strict, _Readers):
         self.profile: dict = connected["profile"]
         # The bindings as connected, which recorder selection and widths read: `profile` is the caller's to change (EA-17).
         self._bindings: Dict[str, dict] = copy.deepcopy(connected["profile"].get("bindings", {}))
+        # Read once too: the record bound `N` (RS-34a).
+        self._bound: int = ((connected["profile"].get("environment") or {}).get("ezsdr.events") or {}).get("delivered_per_source_kind", 1000)
         self.start_instant: dict = connected["start_instant"]
         self._now: dict = connected["now"]
         # The primary root and its nominal rate, on which a Duration's ticks count (EA-12).
@@ -1208,8 +1463,16 @@ class Session(_Strict, _Readers):
         self._owed: Dict[Any, Fraction] = {}
         # Per kind, the index below which `wait_for` has no event left to return (EA-16).
         self._waited: Dict[str, int] = {}
+        # The SampleClock records the last reply that listed them held (EA-17).
+        self._clocks: List[dict] = []
         # The instant `aligned` gives the timed calls in its block (EA-16).
         self._aligned: Optional[dict] = None
+        # Telling (EA-16c): the events the server counts, the first one not yet read, the warnings not yet given, the actions an exception already told of.
+        self._seen = 0
+        self._cursor = 0
+        self._queue: List[EzsdrWarning] = []
+        self._raised: set = set()
+        self._ended_raised = False
         self.manifest: Optional[dict] = None
         self.manifest_path: Optional[str] = None
         # The artifacts the server has told this Session of, by (id, uri, hash, continuity): another Session's can have the same uri, whose bytes here are others (EA-17).
@@ -1220,15 +1483,59 @@ class Session(_Strict, _Readers):
     # -- the protocol
 
     def _call(self, request: dict, body: bytes = b"", into: Optional[bytearray] = None) -> Tuple[dict, Any]:
-        result, data = self._connection.call(request, body) if into is None else self._connection.call(request, body, into)
+        try:
+            result, data = self._connection.call(request, body) if into is None else self._connection.call(request, body, into)
+        except RunEnded:
+            self._ended_raised = True
+            raise
+        if isinstance(result.get("events"), int):
+            self._seen = max(self._seen, result["events"])
         if "now" in result:
             self._now = result["now"]
+        if "sample_clocks" in result:
+            self._clocks = result["sample_clocks"]
         listed = result.get("events")  # `status` counts them (an int); `events` lists them
         for event in ([result["event"]] if result.get("event") else []) + (listed if isinstance(listed, list) else []):
             payload = event.get("payload") or {}
             if event.get("kind") == CAPTURE_WRITTEN and "artifact" in payload:
                 self._artifacts[_identity(payload["artifact"])] = self._bare_output((event.get("source") or {}).get("output"))
         return result, data
+
+    # -- telling
+
+    @property
+    def _policies(self) -> Mapping[str, Any]:
+        return (self._session_spec or {}).get("policies") or {}
+
+    def _flush(self, artifact: Optional[dict] = None, when: Optional[_When] = None) -> None:
+        """Gives the pending warnings one by one: an error filter takes the first, and the rest stay for the next call. A capture's call puts its own unread ``artifact``
+        and span on what it gives, whenever the warning was queued."""
+        span = ""
+        runs = _runs(artifact, _width(artifact)) if artifact is not None and self._queue else []
+        if runs:
+            ends = [{**m["first"], "ticks": tick} for m, tick in ((runs[0][0], runs[0][1]), (runs[-1][0], runs[-1][2]))]
+            span = f"; this capture is {when.seconds(ends[0])} to {when.seconds(ends[1])}"
+        while self._queue:
+            warning = self._queue.pop(0)
+            warning.artifact, warning.args = artifact, (str(warning) + span,)
+            _warn(warning)
+
+    def _tell(self, before: Optional[int] = None, artifact: Optional[dict] = None, first: Sequence[EzsdrWarning] = ()) -> None:
+        """Warns of the events not yet read (those below index ``before`` only, when given), after ``first``, a call's own warnings (EA-16c)."""
+        self._queue.extend(first)
+        when = _When(self._root, self._rate, Fraction(self.start_instant["ticks"]), self._clocks, lambda: (self._status(), self._clocks)[1])
+        if self._seen > self._cursor and (before is None or before > self._cursor):
+            events = self._call({"op": "events", "from": self._cursor})[0]["events"]
+            if before is not None:
+                events = events[: before - self._cursor]
+            self._cursor += len(events)
+            self._queue.extend(_event_warnings(events, when, self._raised, self._bound))
+        self._flush(artifact, when)
+
+    def _checked(self, entry: dict, refused: Sequence[dict] = ()) -> dict:
+        """``_admitted``, remembering the refusals it raises for, which are not warned about again."""
+        self._raised.update(a for a in (e["payload"].get("action") for e in refused) if a is not None)
+        return _admitted(entry, refused)
 
     @property
     def capture_memory(self) -> int:
@@ -1317,8 +1624,8 @@ class Session(_Strict, _Readers):
             "at": at if at is not None else self._aligned,
             "params": {"sink.capture_samples": int(n), **({} if keep else {"sink.in_memory": True})},
         }
-        entry = _admitted(*self._submit(action))
-        return CaptureRequest(recorder, int(n), start, entry, self)
+        entry = self._checked(*self._submit(action))
+        return CaptureRequest(recorder, int(n), start, entry, self, action["at"])
 
     def _await(self, handle: CaptureRequest, timeout: float) -> Tuple[Optional[dict], bool]:
         """Waits for ``handle``'s answer: ``(artifact, False)`` for a capture that finished; ``Rejected`` for a request the recorder refused. After ``timeout`` seconds of Run
@@ -1338,7 +1645,11 @@ class Session(_Strict, _Readers):
             # The answer names the Action it answers (HD-16).
             if event["payload"].get("action") not in dispatched:
                 continue
+            if start == self._cursor + 1:  # the answer was the only event not yet read
+                self._cursor = start
             if event["kind"] == REQUEST_REJECTED:
+                if self._cursor < start:  # else it is already passed
+                    self._raised.update(dispatched)
                 raise Rejected(entry, event)
             return event["payload"]["artifact"], False
 
@@ -1353,6 +1664,7 @@ class Session(_Strict, _Readers):
         if (cancel.get("outcome") or {}).get("kind") != "admitted":
             raise Rejected(cancel)
         ours = cancel["outcome"].get("dispatched", [])
+        self._raised.update(ours)  # the recorder's answer to the client's own cancel
         answers = [e for e in self.events(start) if (e.get("payload") or {}).get("action") in dispatched + ours]
         # The Sink answers a cancel of a request it does not hold under the cancel's own id (HD-14): the request had left the queue before the cancel, so what it was
         # answered with, whole or partial, is not the cancel's doing.
@@ -1367,6 +1679,7 @@ class Session(_Strict, _Readers):
                     handle._timed_out = timeout
                 return artifact, not missed and bool(artifact.get("partial"))
             if event.get("kind") == REQUEST_REJECTED:
+                self._raised.update(dispatched)  # raised below: here, or as CaptureTimeout
                 if missed:
                     raise Rejected(entry, event)
                 break
@@ -1378,13 +1691,79 @@ class Session(_Strict, _Readers):
         if timed_out:
             raise _timed_out(handle, timeout, artifact)
         _width(artifact)  # `pieces`, which a CaptureGap points at, needs it
+        late = self._late_text(handle, artifact)
+        if late is not None:
+            raise CaptureGap(f"{late}: ask further ahead, or after the earlier requests; sdr.pieces(e.artifact) returns what it holds", artifact)
         _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it
+        self._tell(artifact=artifact)  # before `read`: a promoted warning leaves the capture in memory
         return self._read_capture(artifact, self._bare_output(handle.recorder))
+
+    def _late_text(self, handle: CaptureRequest, artifact: dict) -> Optional[str]:
+        late = self._late_ms(handle._at, artifact)
+        if late is None:
+            return None
+        reason = _hides(artifact)
+        return f"EA-17: {artifact['id']} starts {late} ms after the asked instant{'' if reason is None else f' and {reason}'}"
+
+    def _late_ms(self, at: Optional[dict], artifact: dict) -> Optional[str]:
+        """How many milliseconds after ``at`` the first stored sample of ``artifact`` is (EA-17i), or ``None`` when it is the asked sample: the first at or after ``at`` on the capture's own
+        SampleClock. A radio's clock begins on a whole multiple of ``ratio.numerator`` root ticks (RM-25), so when it begins after ``at`` by less than that, and no earlier
+        segment of the stream had a sample at or after ``at``, its sample 0 is the asked one; a component output's clock keeps no such lattice. ``None`` also with no ``at``, no stored sample or an instant on an unrelated clock."""
+        runs = _runs(artifact, _width(artifact))
+        if at is None or not runs:
+            return None
+        first_map, first = runs[0][0], runs[0][1]
+        listed = False
+
+        def clock_of(domain: dict) -> Optional[dict]:
+            nonlocal listed
+            found = next((c for c in self._clocks if c["domain"] == domain), None)
+            if found is None and not listed and all(c["root"] != domain for c in self._clocks):
+                self._status()  # a clock the last listing did not have
+                listed = True
+                return clock_of(domain)
+            return found
+
+        capture = clock_of(first_map["first"]["domain"])
+        if capture is None:
+            return None
+        root, origin = capture["root"], capture["origin"]["ticks"]
+        ratio = Fraction(capture["root_ticks_per_tick"]["num"], capture["root_ticks_per_tick"]["den"])
+
+        def root_ticks(point: dict) -> Optional[Fraction]:
+            if point["domain"] == root:
+                return Fraction(point["ticks"])
+            clock = clock_of(point["domain"])
+            if clock is None or clock["root"] != root:
+                return None
+            return clock["origin"]["ticks"] + point["ticks"] * Fraction(clock["root_ticks_per_tick"]["num"], clock["root_ticks_per_tick"]["den"])
+
+        t = root_ticks(at)
+        if t is None:
+            return None
+        k = math.ceil((t - origin) / ratio)
+        if "stream" in capture and 0 < origin - t < ratio.numerator:
+            def reached(c: dict) -> bool:  # an earlier segment of this stream with a sample at or after `t`: sample 0 here is not the asked one
+                if c.get("stream") != capture["stream"] or c["root"] != root or c["origin"]["ticks"] >= origin:
+                    return False
+                start, per = c["origin"]["ticks"], Fraction(c["root_ticks_per_tick"]["num"], c["root_ticks_per_tick"]["den"])
+                return c["ended_at"] is None or start + math.ceil(max(0, math.ceil((t - start) / per)) * per) < c["ended_at"]["ticks"]
+
+            if not any(map(reached, self._clocks)):
+                k = 0
+        if first <= k:
+            return None
+        root_rate = ratio * Fraction(capture["nominal_rate"]["num"], capture["nominal_rate"]["den"])  # the capture's root may not be the primary one
+        microseconds = math.ceil((origin + first * ratio - t) / root_rate * 1_000_000)
+        return f"{microseconds // 1000}.{microseconds % 1000:03}"
 
     def _pieces_of(self, handle: CaptureRequest, timeout: float) -> List[Piece]:
         artifact, timed_out = self._await(handle, timeout)
         if timed_out:
             raise _timed_out(handle, timeout, artifact)
+        _width(artifact)
+        late = self._late_text(handle, artifact)
+        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f"{late}: ask further ahead, or after the earlier requests", artifact)])
         return self._pieces(artifact, self._bare_output(handle.recorder))
 
     def output(self, name: str) -> "Output":
@@ -1455,7 +1834,8 @@ class Session(_Strict, _Readers):
         instant (EA-16): ``with sdr.aligned(at): tx1.repeat(x1); tx2.repeat(x2);
         r = rx1.request(n)``, then ``rx1.result(r)`` after it. ``capture``, ``result`` and ``pieces``, which wait (``Rx`` and
         ``Output``), are refused inside the block with ``ezsdr.Error``: the Run's time would pass ``at`` before the calls after it.
-        So are ``stop`` and ``set`` (a channel's assignment too), which act at the call."""
+        So are ``stop`` and ``set`` (a channel's assignment too), which act at the call.
+        A call the radio refuses raises and leaves the calls before it in the block booked: when the second radio's ``repeat`` raises ``Rejected``, the first's stays booked; ``stop()`` it."""
         if self._aligned is not None:
             raise Error("EA-16: aligned blocks do not nest")
         self._aligned = at
@@ -1496,13 +1876,17 @@ class Session(_Strict, _Readers):
         ``time.sleep``. Returns the instant the Run stands at (EA-16, VE-6). An exception that
         ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as
         ``close`` says."""
-        return self._call({"op": "advance", "by": self._duration(seconds)})[0]["now"]
+        now = self._call({"op": "advance", "by": self._duration(seconds)})[0]["now"]
+        self._tell()
+        return now
 
     def wait_until(self, t: dict) -> dict:
         """Advances the Run to the ``TimePoint`` ``t`` (Vision §15) and returns the instant
         it stands at (EA-16, VE-6). An exception that ends the call while it waits
         (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
-        return self._call({"op": "advance", "to": t})[0]["now"]
+        now = self._call({"op": "advance", "to": t})[0]["now"]
+        self._tell()
+        return now
 
     def wait_for(self, kinds: Sequence[str], timeout: float) -> Optional[dict]:
         """Waits, in Run time, for the next event of one of ``kinds`` that this method has not
@@ -1515,7 +1899,8 @@ class Session(_Strict, _Readers):
         ``ezsdr.EVENTS_OMITTED`` event with the row's ``source`` and ``kind``: wait for it too
         (``["radio.RX_OVERFLOW", "ezsdr.EVENTS_OMITTED"]``) to learn that bodies are missing. The first refusal
         or ``sink.CAPTURE_WRITTEN`` that answers an Action this Session submitted is always delivered and uses no slot. An exception that ends the call while it waits
-        (``KeyboardInterrupt`` included) ends the Session, as ``close`` says."""
+        (``KeyboardInterrupt`` included) ends the Session, as ``close`` says.
+        It warns of what came before the event it returns, which a later call may warn of again."""
         if isinstance(kinds, (str, bytes)):
             raise Error(f"EA-16: wait_for takes a list of event kinds, not the string {kinds!r}: wait_for([{kinds!r}], timeout)")
         kinds = list(kinds)
@@ -1531,6 +1916,7 @@ class Session(_Strict, _Readers):
             if index is None or index >= self._waited.get(event["kind"], 0):
                 # Nothing of any of `kinds` below here is still to return: the next call starts past it, for each of them.
                 passed = start if index is None else index + 1
+                self._tell(before=index)  # before the event is marked as returned: after a promoted warning the next call returns it
                 for kind in kinds:
                     self._waited[kind] = max(self._waited.get(kind, 0), passed)
                 return None if index is None else event
@@ -1541,7 +1927,7 @@ class Session(_Strict, _Readers):
     def events(self, start: int = 0) -> List[dict]:
         """The events the Run has delivered, from index ``start``. An ordinary body omitted past the Run's event
         bound (``wait_for``) has no index and is counted in the Manifest; the row's first omission is told by one
-        ``ezsdr.EVENTS_OMITTED`` event."""
+        ``ezsdr.EVENTS_OMITTED`` event. It neither warns of them nor marks them told: a later call may warn of one you read here."""
         return self._call({"op": "events", "from": start})[0]["events"]
 
     # -- actions
@@ -1549,7 +1935,10 @@ class Session(_Strict, _Readers):
     def submit(self, action: dict, waveform: Optional[bytes] = None) -> dict:
         """Submits any ``SessionAction`` document and returns its log entry, admitted or rejected. It does not
         raise for a refusal by the radio; the Easy API's calls do (``Rejected``, EA-16). A value a radio refused is not kept. A refusal that ends the Run raises ``RunEnded``."""
-        return self._submit(action, waveform)[0]
+        entry = self._submit(action, waveform)[0]
+        if (action.get("ns"), action.get("verb")) == ("sink", "cancel") and entry["outcome"]["kind"] == "admitted":
+            self._raised.add((action.get("params") or {}).get("sink.request"))  # cancelled as asked
+        return entry
 
     def _submit(self, action: dict, waveform: Optional[bytes] = None) -> Tuple[dict, List[dict]]:
         """The log entry and the ``radio.COMMAND_REJECTED`` events the Provider answered the submit with (EA-11)."""
@@ -1563,20 +1952,24 @@ class Session(_Strict, _Readers):
         no parameter: ask for one with ``capture`` or ``request``.
         ``aligned()`` does not fill it in, and ``set`` is refused inside its block: it acts at the call."""
         self._refuse_timeless("set")
-        return self._set(target, key, value, at)
+        entry = self._set(target, key, value, at)
+        radio = _target(target).get("resource", "radio")
+        for warning in _coercion_warnings(radio, entry["outcome"].get("coercions", []), self._policies):
+            _warn(warning)
+        return entry
 
     def _set(self, target: Any, key: str, value: Any, at: Optional[dict] = None) -> dict:
         """``set``, also for the values ``start`` and ``repeat`` send before what they start, inside ``aligned`` too."""
         action = {"kind": "set_parameter", "target": _target(target), "key": key, "value": value}
         if at is not None:
             action["at"] = at
-        return _admitted(*self._submit(action))
+        return self._checked(*self._submit(action))
 
     def stop(self, target: Any = None) -> dict:
         """``Stop``: of ``target``, a ``Target`` or a resource string, or of the Session
         itself when it is ``None``. Refused inside ``aligned``: it acts at the call."""
         self._refuse_timeless("stop")
-        return _admitted(*self._submit({"kind": "stop", "target": None if target is None else _target(target)}))
+        return self._checked(*self._submit({"kind": "stop", "target": None if target is None else _target(target)}))
 
     # -- radios
 
@@ -1643,8 +2036,9 @@ class Session(_Strict, _Readers):
         duration: Optional[float] = None,
     ) -> RunResult:
         """Runs ``spec`` as a child Run for this Session (Vision §54): for
-        ``duration`` seconds after its start, or until its schedule stops it. A scheduled action the radio refuses at run
-        time raises nothing: it is a ``radio.COMMAND_REJECTED`` event in the Manifest."""
+        ``duration`` seconds after its start, or until its schedule stops it. Raises ``RunEnded`` when the Run failed, was aborted or was stopped by a policy the Spec
+        does not ask for, else ``Rejected`` when the radio refused scheduled work; ``e.result`` is the ``RunResult``. What was done otherwise is warned (``EzsdrWarning``);
+        this Session's own pending events are not told here."""
         request, body = _run_request("run_child", spec, profile, inputs, duration)
         result, _ = self._call(request, body)
         entry = _admitted(result["entry"])
@@ -1652,7 +2046,7 @@ class Session(_Strict, _Readers):
             self._artifacts.update({_identity(artifact): False for artifact in listed})
         child = RunResult(self, entry, result["manifest"], result["path"])
         # The child's Manifest is its own document (the Session's keeps only its hash), so only its result can say what it left out.
-        _warn_left_out(child.manifest, 2)
+        _tell_run(child)
         return child
 
     # -- the end
@@ -1660,9 +2054,9 @@ class Session(_Strict, _Readers):
     def close(self) -> Optional[dict]:
         """Ends the Session and returns its Manifest, also kept in ``manifest`` (EA-15, EA-16).
 
-        Warns once (``RecordBoundWarning``) when a radio Provider left rows out of the Manifest past its
-        ``record_rows_per_kind`` (RM-42; only the outcome counts in ``stats``, such as ``tx_switches_*``, remain for them),
-        or the Kernel omitted event bodies (RS-34a); the message names the sections, the kinds and the key to raise.
+        Then, the connection closed, warns of the events no call has told of, cleanup failures, a Run that had already ended, and once
+        (``RecordBoundWarning``) of what was left out past a record bound (RM-42, RS-34a). What an error filter stops stays for the next ``close()``; what
+        ``close`` could not tell is in the Manifest. A ``with`` block left by an exception warns nothing.
 
         After a call that ended while its reply was awaited (``KeyboardInterrupt`` or any other
         exception), the connection is closed and the Session has ended: ``close`` sends no
@@ -1673,10 +2067,10 @@ class Session(_Strict, _Readers):
         the Manifest). ``close`` may be called again.
         When ``close``'s own ``finish`` fails it raises ``ProtocolError``, unless the server
         wrote the Manifest."""
-        return self._end(3)
+        return self._end(True)
 
-    def _end(self, stacklevel: Optional[int]) -> Optional[dict]:
-        """``close``'s body; ``stacklevel`` places the warning on the caller of ``close`` or of ``__exit__``, ``None`` gives none."""
+    def _end(self, tell: bool) -> Optional[dict]:
+        """``close``'s body; ``tell`` is false when an exception is in flight, which gets no warning."""
         if self.manifest is None:
             failed: Optional[ProtocolError] = None
             try:
@@ -1696,16 +2090,30 @@ class Session(_Strict, _Readers):
                 except (OSError, ValueError):
                     if failed is not None:
                         raise failed from None
-            if stacklevel is not None:
-                _warn_left_out(self.manifest, stacklevel)
+            if self.manifest is not None:
+                self._queue.extend(self._closing_warnings(self.manifest))
+        if tell:
+            self._flush()
         return self.manifest
+
+    def _closing_warnings(self, manifest: dict) -> List[EzsdrWarning]:
+        reason = (manifest.get("termination") or {}).get("reason") or {}
+        failure = _failure(reason, self._policies)
+        delivered = (manifest.get("events") or {}).get("delivered", [])
+        rest, self._cursor = delivered[self._cursor:], max(self._cursor, len(delivered))
+        told: List[EzsdrWarning] = []
+        if rest:
+            when = _manifest_when(manifest, self.start_instant)
+            told = _event_warnings(rest, when, self._raised, self._bound, omitted=False, ended=failure is not None)
+        early = [] if failure is None or self._ended_raised else [EzsdrWarning(f"the Session had ended before close(): {failure}")]
+        return told + early + _cleanup_warnings(manifest) + _left_out_warnings(manifest)
 
     def __enter__(self) -> "Session":
         return self
 
     def __exit__(self, *exc: Any) -> None:
         # An exception in flight gets no warning: it must neither be replaced (an error filter) nor accompanied.
-        self._end(3 if exc[0] is None else None)
+        self._end(exc[0] is None)
 
 
 @dataclass(frozen=True)
@@ -1836,8 +2244,8 @@ def run(
     its ``feed`` removed. The result owns the server until ``close()``, the end of its ``with`` block or its collection; the
     device is released before this returns, unless it was lost during the Run: a lost device's handle is kept until the server exits (UR-29), so close the result to free it. No Run (a document the server refuses, a device it cannot open) raises
     ``ServerError``; an exception while the Run is awaited ends it ``Stopped { client_disconnect }``, and the server has exited
-    when it propagates (EA-16). A scheduled action the radio refuses at run time raises nothing: it is a
-    ``radio.COMMAND_REJECTED`` event in ``result.manifest["events"]``."""
+    when it propagates (EA-16). Raises ``RunEnded`` when the Run failed, was aborted or was stopped by a policy the Spec does not ask for, else ``Rejected`` when the radio
+    refused scheduled work; ``e.result`` is the ``RunResult``, to be closed when it holds artifacts. What was done otherwise is warned (``EzsdrWarning``)."""
     request, body = _run_request("run", spec, profile, inputs, duration)
     encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned
     # shortcut: an interrupt between the constructor returning and the assignment below leaves `connection` unset and the server unwaited (a window of bytecode, not closable without masking signals); it ends when the lost `Connection` is collected.
@@ -1853,10 +2261,11 @@ def run(
             raise ServerError(error.kind, f"{error.message}\n{CLAIM_HINT}", error.reply) from None
         raise
     try:
-        _warn_left_out(run_result.manifest, 2)
-    except BaseException:
-        # An error filter turns the warning into an exception: the finished Run's result is unreachable then, so its server ends here.
-        run_result.close()
+        _tell_run(run_result)
+    except BaseException as error:
+        # The exception carries the result: its server lives only for artifacts it still holds.
+        if getattr(error, "result", None) is not run_result or not any((run_result.manifest.get("artifacts") or {}).values()):
+            run_result.close()
         raise
     return run_result
 
@@ -1942,4 +2351,39 @@ def connect(
         # The server puts a stream of a channel name under the radio that owns it (EA-10a).
         home = next((radio for radio, table in result.get("channels", {}).items() if channel in table.get(direction, {})), target)
         stream_numbers.append((home, direction, result["streams"][home][direction][key] if isinstance(key, str) else int(key)))
-    return Session(connection, result, session_spec, stream_numbers)
+    session = Session(connection, result, session_spec, stream_numbers)
+    try:
+        for warning in _initial_coercions(request.get("initial") or {}, result, session._policies):
+            _warn(warning)
+    except BaseException:
+        connection.close()
+        raise
+    return session
+
+
+def _initial_coercions(initial: Mapping[str, dict], connected: dict, policies: Mapping[str, Any]) -> List[CoercionWarning]:
+    """The values ``connect`` was given that are not the effective ones, by SB-6a's closeness. The reply carries no reason."""
+    found: List[CoercionWarning] = []
+    for target, directions in initial.items():
+        for direction, inits in directions.items():
+            for init in inits:
+                # A stream or channel name is numbered by `connected`, under the radio that owns it (EA-10a).
+                names = [c for c in init["channels"] if isinstance(c, str)]
+                radio = next((r for r, table in connected.get("channels", {}).items() if any(c in table.get(direction, {}) for c in names)), target)
+                asked: List[Tuple[str, Any]] = []
+                named = connected.get("streams", {}).get(radio, {}).get(direction, {})
+                number = init.get("number", named.get(init.get("name")))
+                if "sample_rate" in init:
+                    asked.append((f"radio.{direction}.s{number}.sample_rate_hz", init["sample_rate"]))
+                for name, leaf in _CHANNEL_VALUES.items():
+                    for ref, value in init.get(name, {}).items():
+                        channel = ref if ref.isdigit() else connected.get("channels", {}).get(radio, {}).get(direction, {}).get(ref)
+                        asked.append((f"radio.{direction}.c{channel}.{leaf}", value))
+                for key, value in asked:
+                    applied = connected["effective"].get(radio, {}).get(key)
+                    if applied is None:
+                        continue
+                    same = applied == value if isinstance(value, str) else math.isclose(value, applied, rel_tol=1e-12, abs_tol=1e-12)
+                    if not same:
+                        found += _coercion_warnings(radio, [{"key": key, "requested": value, "applied": applied}], policies)
+    return found

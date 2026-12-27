@@ -849,7 +849,7 @@ pub mod payloads {
         pub late_by_ns: i64,
         /// The requested burst target (RM-22).
         pub target: TimePoint,
-        /// The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. Absent when the repeat ended and for a burst that is not a repeat.
+        /// The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. On the `send_asap` of an on-time repeat (RM-14) it is the new start. Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resumes_at: Option<TimePoint>,
     }

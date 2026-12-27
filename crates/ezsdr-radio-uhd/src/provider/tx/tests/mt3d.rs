@@ -8,6 +8,7 @@
 
 use super::e1::{MS, at, book, rows};
 use super::e2a::closing_sends;
+use super::e3b::evs;
 use super::mt3::{go, report, unit};
 use super::*;
 
@@ -1438,7 +1439,9 @@ fn mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repea
     let mut rig = late_repeat();
     rig.tx.reports(Wall::ZERO);
     rig.tx.with_book(|book| book.device.advance_front(rig.clock.domain, top));
+    emitted(&rig.events);
     assert!(rig.tx.step());
+    assert_eq!(emitted(&rig.events), [("underflow", None)], "the end of the repeat is told");
     assert_eq!((ended_notes(&rig.core), rig.tx.open_next()), (1, None), "{:?}", lock(&rig.core.rec).rejected);
     assert!(lock(&rig.core.rec).rejected.iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.contains("resume point does not fit the clock"))), "{:?}", lock(&rig.core.rec).rejected);
     let mut rig = late_repeat();
@@ -1447,7 +1450,9 @@ fn mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repea
     let mut held = super::held(&rig.clock, top + 10, 100, LatePolicy::SendAsapAndFlag);
     (held.repeat, held.switch) = (true, true);
     super::hold(&rig.tx, held);
+    emitted(&rig.events);
     assert!(rig.tx.step());
+    assert_eq!(emitted(&rig.events), [("underflow", None)], "the end of the repeat is told");
     assert_eq!((ended_notes(&rig.core), rig.tx.open_next()), (1, None), "{:?}", lock(&rig.core.rec).rejected);
     assert!(
         lock(&rig.core.rec).rejected.iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.contains("switch's boundary does not fit the clock"))),
@@ -1745,4 +1750,35 @@ fn mt3d_a_part_is_a_start_of_burst_after_the_first_send_while_paused() {
     assert!(!is(true, true), "a switch that replaced a paused repeat");
     assert!(!is(true, false), "a booking's first send");
     assert!(!is(false, false), "a running repeat's later device burst");
+}
+
+#[test]
+fn rm_11_a_switch_that_stalls_over_a_paused_repeat_leaves_the_repeat_s_own_end_to_be_told() {
+    // The switch joined at 15 000 is found expired (the repeat resumes at R, its report unread); its first send at R takes nothing: the switch is refused and the
+    // end told. The first device burst's report, read after, still tells that burst's starvation.
+    let scene = |faults: Vec<FakeFault>| {
+        let mut rig = switch_rig_with(vec![vec![OLD; 1_000], vec![NEW; 300]], faults);
+        book_repeat(&mut rig, 1, 2_000, 0);
+        run(&mut rig, 0, 3);
+        book_switch(&mut rig, 2, 3_000, 1);
+        drain_tx(&mut rig.tx);
+        rig.tx.with_book(|book| book.open.as_mut().expect("the repeat is handed").next = 15_000);
+        assert!(rig.tx.step(), "the held switch joins the open burst at its boundary");
+        at(&rig, rig.clock.instant(15_001));
+        assert!(rig.tx.step(), "expired: the repeat resumes");
+        assert_eq!(resumes(&rig.core).len(), 1);
+        rig
+    };
+    let sends = |rig: &SwitchRig| rig.device.calls().iter().filter(|call| call.starts_with("tx_send ")).count();
+    let part = sends(&scene(Vec::new()));
+    let mut rig = scene(vec![FakeFault::StalledSend(part)]);
+    let resumed = rig.tx.open_next().expect("paused until R");
+    at(&rig, rig.clock.instant(resumed) - rig.core.device_lead());
+    drop(evs(&rig.events));
+    assert!(rig.tx.step(), "the switch's first send at R");
+    let told: Vec<_> = evs(&rig.events).iter().map(|event| event.split(' ').next().unwrap().to_owned()).collect();
+    assert_eq!(told, ["radio.TIME_ERROR", "radio.COMMAND_REJECTED", "radio.TX_UNDERFLOW"], "the switch is late, refused and the end told: {:?}", rig.device.calls());
+    rig.tx.report(TxReport { code: TxCode::Underflow, tick: Some(rig.clock.instant(15_000)), channel: 0 });
+    let told: Vec<_> = drained(&rig.events).into_iter().map(|event| (event.kind.as_str().to_owned(), event.payload["cause"].clone())).collect();
+    assert_eq!(told, [("radio.TX_UNDERFLOW".to_owned(), serde_json::json!("starved"))]);
 }

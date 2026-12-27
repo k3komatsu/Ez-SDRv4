@@ -20,9 +20,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from decimal import Decimal
 from fractions import Fraction
+from typing import Any, Optional
 import unittest.mock
 from unittest.mock import Mock
 from pathlib import Path
@@ -577,6 +579,14 @@ class EasyApi(unittest.TestCase):
                     np.testing.assert_array_equal(piece.samples, again.samples)
                     self.assertEqual(piece.samples.shape, (1, 500))
 
+    def ran_refused(self, refused: bool, spec: dict, **kw) -> "ezsdr.RunResult":
+        """The result of ``ezsdr.run``, which raises ``Rejected`` when the radio refused scheduled work (EA-16c)."""
+        if not refused:
+            return ezsdr.run(spec, **kw)
+        with self.assertRaises(ezsdr.Rejected) as raised:
+            ezsdr.run(spec, **kw)
+        return raised.exception.result
+
     def two_channel_spec(self, reference: dict) -> dict:
         """A Spec whose transmit stream 0 holds c0 and c1, with one scheduled burst of ``reference``."""
         return {
@@ -598,7 +608,7 @@ class EasyApi(unittest.TestCase):
         silent = {key: value for key, value in reference.items() if key != "channels"}
         for given, refused in ((reference, True), (silent, False)):
             with self.subTest(refused=refused):
-                result = ezsdr.run(self.two_channel_spec(given), profile=profile, inputs=[(given, data)], duration=0.05, runs_dir=self.runs)
+                result = self.ran_refused(refused, self.two_channel_spec(given), profile=profile, inputs=[(given, data)], duration=0.05, runs_dir=self.runs)
                 reasons = [e["payload"]["reason"] for e in result.manifest["events"]["delivered"] if e["kind"] == "radio.COMMAND_REJECTED"]
                 self.assertEqual(reasons, ["RM-13: the input's channel count is 1 and transmit stream s0's is 2"] if refused else [], result.termination)
                 result.close()
@@ -616,7 +626,7 @@ class EasyApi(unittest.TestCase):
         profile["placements"]["links"] = []
         spec = self.two_channel_spec(reference)
         spec["resources"]["radio"]["requires"].pop("radio.tx.c1.stream")
-        result = ezsdr.run(spec, profile=profile, inputs=[(reference, data)], duration=0.05, runs_dir=self.runs)
+        result = self.ran_refused(True, spec, profile=profile, inputs=[(reference, data)], duration=0.05, runs_dir=self.runs)
         with result:
             reasons = [e["payload"]["reason"] for e in result.manifest["events"]["delivered"] if e["kind"] == "radio.COMMAND_REJECTED"]
         self.assertEqual(reasons, ["RM-13: the input's contract is ezsdr.stream.sc16 and a transmit stream takes ezsdr.stream.cf32: convert it with waveform(samples(data, artifact))"], result.termination)
@@ -632,7 +642,9 @@ class EasyApi(unittest.TestCase):
         # SB-25: the default profile places `radio.rx0_sc16 -> rec.in`; a Spec that feeds `rx0` has no placement there (EA-9).
         with self.connect() as sdr:
             spec, _ = self.cf32_child(sdr)
-            result = sdr.run(spec, duration=0.01)
+            with self.assertRaises(ezsdr.RunEnded) as failed:
+                sdr.run(spec, duration=0.01)
+            result = failed.exception.result
             self.assertEqual(
                 result.termination, {"kind": "failed", "stage": "plan", "reason": "SB-25: data link radio.rx0 -> rec.in has no link placement"},
                 "the child ends `failed` at the plan stage, as any Spec the placements do not cover",
@@ -658,7 +670,9 @@ class EasyApi(unittest.TestCase):
                 "outputs": [{"id": name, "kind": "sink.capture", "params": {"sink.capture_samples": 1},
                               "feed": {"port": {"component": "radio", "port": "rx0_sc16"}, "policy": "drop_oldest", "capacity": 64}}],
             }
-            result = sdr.run(spec, profile=profile, duration=0.001)
+            with self.assertRaises(ezsdr.RunEnded) as failed:
+                sdr.run(spec, profile=profile, duration=0.001)
+            result = failed.exception.result
             self.assertEqual((result.termination["kind"], result.termination["stage"]), ("failed", "run"))
             self.assertTrue(result.termination["reason"], result.termination)
             self.assertEqual(result.manifest["artifacts"], {})
@@ -1084,6 +1098,108 @@ class EasyApi(unittest.TestCase):
         counts = {c["kind"]: c["count"] for c in sdr.manifest["events"]["counters"] if c["source"] == {"kind": "node", "node": {"node": 0, "path": "radio"}}}
         self.assertEqual(counts["radio.TIME_ERROR"], 0)
 
+    def test_ea_16_a_repeat_that_cannot_start_at_its_instant_raises_and_sends_nothing(self) -> None:
+        x = ramp()
+        with self.connect(tx={0: [0]}) as sdr:
+            gain = sdr.tx_channels[0].gain
+            at = sdr.after(0.001)  # inside the 2 ms the radio needs from receipt
+            with self.assertRaises(ezsdr.Rejected) as refused:
+                sdr.tx.repeat(x, at=at, gain={0: 3.0})
+            self.assertEqual(sdr.tx_channels[0].gain, gain, "the value sent before is set back")
+            with self.assertRaises(ezsdr.Rejected):
+                with sdr.aligned(at):
+                    sdr.tx.repeat(x)
+            untimed = sdr.tx.repeat(x)
+            sdr.sleep(0.02)
+        self.assertEqual(
+            refused.exception.event["payload"]["reason"],
+            "RM-14: the repeat cannot start at its instant: the radio is 1.000 ms too late for it; give a later at, or none to start as soon as possible",
+        )
+        self.assertNotIn("radio.repeat_operation", untimed["action"]["params"], "an untimed repeat carries no mark")
+        delivered = sdr.manifest["events"]["delivered"]
+        self.assertEqual([e for e in delivered if e["kind"] == "radio.TIME_ERROR"], [])
+        (stats,) = [s["content"] for s in sdr.manifest["sections"] if s["name"] == "ezsdr.radio.mock.stats"]
+        self.assertEqual(stats["tx_bursts"], 1, "only the untimed one was sent")
+
+    def test_ea_17_a_capture_behind_another_that_starts_after_its_at_raises(self) -> None:
+        with self.connect() as sdr:
+            r1 = sdr.rx.request(2000)
+            r2 = sdr.rx.request(1000, at=sdr.after(0.0005))
+            self.assertEqual(sdr.rx.result(r1).shape, (2000,))
+            with self.assertRaises(ezsdr.CaptureGap) as late:
+                sdr.rx.result(r2)
+            (piece,) = sdr.pieces(late.exception.artifact)
+            self.assertEqual(piece.samples.shape, (1000,))
+            # A capture at a piece's start (an instant on the SampleClock) that can still be met is not late.
+            at = dict(piece.start, ticks=piece.start["ticks"] + 100_000)
+            self.assertEqual(sdr.rx.capture(1000, at=at).shape, (1000,))
+        self.assertRegex(
+            str(late.exception),
+            r"^EA-17: \S+ starts [0-9.]+ ms after the asked instant: ask further ahead, or after the earlier requests; sdr\.pieces\(e\.artifact\) returns what it holds$",
+        )
+
+    def test_ea_17_a_capture_before_the_first_segment_of_a_session_raises(self) -> None:
+        with self.connect() as sdr:
+            with self.assertRaises(ezsdr.CaptureGap) as raised:
+                sdr.rx.capture(1000, at={"domain": sdr.now["domain"], "ticks": sdr.start_instant["ticks"] - 1_000_000})
+            self.assertIn("starts 1.000 ms after the asked instant", str(raised.exception))
+
+    def test_ea_17_a_capture_of_a_segment_that_began_on_time_is_not_late_after_a_stop_or_a_later_start(self) -> None:
+        for rate in (3e6, 30.72e6):
+            with self.subTest(rate=rate):
+                profile = self.default_profile()
+                profile["bindings"]["radio"]["profile"] = {"name": "ideal", "version": {"major": 2, "minor": 0, "patch": 0}}
+                profile["bindings"]["radio"]["selector"] = {"id": "radio", "rx": 1, "tx": 2}
+                with self.connect(profile, rx={0: ezsdr.Stream(0, sample_rate=rate)}) as sdr:
+                    # Stopped before the result is read.
+                    sdr.rx.stop()
+                    at = sdr.after(0.0500001)  # off both sample lattices: the segment begins a part of a period later, and is on time
+                    sdr.rx.start(at=at)
+                    request = sdr.rx.request(1000, at=at)
+                    sdr.sleep(0.06)
+                    sdr.rx.stop()
+                    self.assertEqual(sdr.rx.result(request).shape, (1000,))
+                    # Two finite segments booked ahead, the first read after the second was booked.
+                    first, second = sdr.after(0.0500001), sdr.after(0.1000001)
+                    sdr.rx.start(at=first, samples=5000)
+                    one = sdr.rx.request(5000, at=first)
+                    sdr.rx.start(at=second, samples=5000)
+                    two = sdr.rx.request(5000, at=second)
+                    self.assertEqual((sdr.rx.result(one).shape, sdr.rx.result(two).shape), ((5000,), (5000,)))
+
+    def test_ea_17_a_capture_of_an_earlier_segment_s_instant_served_by_the_next_is_late(self) -> None:
+        profile = self.default_profile()
+        profile["bindings"]["radio"]["profile"] = {"name": "ideal", "version": {"major": 2, "minor": 0, "patch": 0}}
+        profile["bindings"]["radio"]["selector"] = {"id": "radio", "rx": 1, "tx": 2}
+        with self.connect(profile, rx={0: ezsdr.Stream(0, sample_rate=30.72e6)}) as sdr:
+            sdr.rx.stop()
+            first = sdr.after(0.05)
+            first["ticks"] += -first["ticks"] % 3125  # 96 samples are 3 125 ns: on the lattice
+            sdr.rx.start(at=first, samples=191)  # ends 6 218 ns on
+            one = sdr.rx.request(191, at=first)
+            sdr.rx.start(at={**first, "ticks": first["ticks"] + 6250}, samples=5000)
+            two = sdr.rx.request(100, at={**first, "ticks": first["ticks"] + 3126})  # less than 3 125 ns before the second segment
+            sdr.rx.result(one)
+            with self.assertRaises(ezsdr.CaptureGap):
+                sdr.rx.result(two)
+
+    def test_ea_17_a_capture_at_the_start_s_instant_is_not_late(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.stop()
+            t = sdr.after(0.0523456)  # off the sample lattice: the segment begins within a sample after it
+            sdr.rx.start(at=t)
+            self.assertEqual(sdr.rx.capture(1000, at=t).shape, (1000,))
+            sdr.rx.stop()
+            t = sdr.after(0.0123456)  # nearer than the restart: the start is late, and the capture with it
+            sdr.rx.start(at=t)
+            with self.assertRaises(ezsdr.CaptureGap):
+                sdr.rx.capture(1000, at=t)
+            sdr.rx.stop()
+            t = sdr.after(0.005)
+            sdr.rx.start()  # untimed: the segment begins at the start's ready instant, long after `t`
+            with self.assertRaises(ezsdr.CaptureGap):
+                sdr.rx.capture(1000, at=t)
+
     def test_ea_16_aligned_gives_its_calls_one_instant(self) -> None:
         x = ramp()
         with self.connect(tx={0: [0]}) as sdr:
@@ -1214,7 +1330,7 @@ class EasyApi(unittest.TestCase):
     def test_ea_16_a_finite_segment_on_a_host_radio_ends_itself(self) -> None:
         with self.connect(rx={0: ezsdr.Stream(0, sample_rate=1e6)}) as sdr:
             sdr.rx.stop()
-            t = sdr.after(0.01)
+            t = sdr.after(0.05)
             sdr.rx.start(at=t, samples=5_000)
             y = sdr.rx.capture(5_000, at=t)
             self.assertEqual(y.shape, (5_000,))
@@ -1672,6 +1788,8 @@ class EasyApi(unittest.TestCase):
             def failing(radio, key, value):
                 sent.append((key, value))
                 if (key, value) == ("radio.rx.c0.gain_db", 0.0):
+                    sdr._raised.add(99)  # as `_checked` and `_call` would
+                    sdr._ended_raised = True
                     raise ezsdr.Rejected({"outcome": {"kind": "rejected", "violations": []}, "action": {}})
                 return real(radio, key, value)
 
@@ -1681,6 +1799,7 @@ class EasyApi(unittest.TestCase):
             self.assertIn("antenna", str(raised.exception.entry))
             self.assertEqual([key.rsplit(".", 1)[1] for key, _ in sent], ["frequency_hz", "gain_db", "antenna", "gain_db", "frequency_hz"], "set back in the reverse order")
             self.assertEqual(sdr.rx_channels[0].frequency, 2.0e9)
+            self.assertEqual((sdr._raised & {99}, sdr._ended_raised), (set(), False), "what the set-back swallowed stays to be told")
 
     def test_ea_16_a_value_set_while_finite_segments_run_and_wait_is_for_the_next_start(self) -> None:
         x = ramp()
@@ -2294,6 +2413,65 @@ class DurationRequests(unittest.TestCase):
         ])
         self.assertEqual([r["op"] for r in requests[2:]], ["submit", "events"], "the cancel, then the answers from the cursor, and no wait")
         self.assertEqual(requests[3]["from"], 4)
+
+
+class LateCapture(unittest.TestCase):
+    """EA-17: how late a capture is, from its artifact alone, at a fractional ratio of root ticks a sample."""
+
+    ROOT = {"node": 0, "local": 0}
+    CLOCK = {"node": 0, "local": 5}
+
+    def late(self, at: Optional[dict], first: int, origin: int, gaps: list = [], end: int = 10_000, known: bool = True, port: bool = False, rate: int = 3_000_000, earlier: object = "none") -> Optional[str]:
+        owner = {"port": {"component": "comp", "port": "out"}} if port else {"stream": {"node": 0, "path": "radio/rx/s0"}}
+        clock = {**owner, "domain": self.CLOCK, "root": self.ROOT, "origin": {"domain": self.ROOT, "ticks": origin}, "root_ticks_per_tick": {"num": 1000, "den": 3},
+                 "nominal_rate": {"num": rate, "den": 1}}
+        session = types.SimpleNamespace(_clocks=[])
+        before = [] if earlier == "none" else [{**owner, "domain": {"node": 0, "local": 4}, "root": self.ROOT, "origin": {"domain": self.ROOT, "ticks": 0},
+                  "root_ticks_per_tick": {"num": 1000, "den": 1}, "ended_at": None if earlier is None else {"domain": self.ROOT, "ticks": earlier}}]
+        session._status = lambda: session._clocks.extend(before + [clock] if known else [])
+        artifact = {
+            "id": "rec.0",
+            "contract": "ezsdr.stream.cf32",
+            "continuity": [{"channels": 1, "first": {"domain": self.CLOCK, "ticks": first}, "end": {"domain": self.CLOCK, "ticks": end}, "gaps": gaps}],
+        }
+        return ezsdr.Session._late_ms(session, at, artifact)
+
+    def test_ea_17_the_asked_sample_is_the_first_at_or_after_at(self) -> None:
+        at = lambda ticks: {"domain": self.ROOT, "ticks": ticks}
+        # Origin 1000: sample 3 is at root tick 2000, and tick 1999 asks for it too.
+        for ticks in (1999, 2000):
+            self.assertIsNone(self.late(at(ticks), first=3, origin=1000))
+        self.assertEqual(self.late(at(2001), first=5, origin=1000), "0.001", "asked sample 4")
+        self.assertEqual(self.late(at(2000), first=3003, origin=1000), "1.000")
+        self.assertIsNone(self.late({"domain": self.CLOCK, "ticks": 7}, first=7, origin=1000), "an instant on the capture's own clock")
+        self.assertEqual(self.late({"domain": self.CLOCK, "ticks": 7}, first=3007, origin=1000), "1.000")
+
+    def test_ea_17_a_clock_that_begins_after_at(self) -> None:
+        at = lambda ticks: {"domain": self.ROOT, "ticks": ticks}
+        # A radio's clock begins on a multiple of 1 000 root ticks, the ratio's numerator: less than that after `at`, sample 0 is the first there could be.
+        for ticks in (2001, 2500, 3000):
+            self.assertIsNone(self.late(at(ticks), first=0, origin=3000))
+        self.assertEqual(self.late(at(2000), first=0, origin=3000), "0.001", "a segment could have begun at 2 000")
+        self.assertEqual(self.late(at(2500), first=3, origin=3000), "0.002")
+        # A component output's clock begins where its input's does, on no lattice of its own: sample 0 only when it begins less than one of its samples after `at`.
+        self.assertIsNone(self.late(at(2999), first=0, origin=3000, port=True))
+        self.assertEqual(self.late(at(2500), first=0, origin=3000, port=True), "0.001")
+
+    def test_ea_17_an_earlier_segment_with_a_sample_at_or_after_at_leaves_no_allowance(self) -> None:
+        at = {"domain": self.ROOT, "ticks": 2500}
+        # An earlier clock of the stream at 1 000 root ticks a sample, from 0: sample 3, at tick 3 000, is the first at or after 2 500.
+        for ended, late in ((None, "0.001"), (3001, "0.001"), (3000, None), (2000, None)):
+            with self.subTest(ended=ended):
+                self.assertEqual(self.late(at, first=0, origin=3000, earlier=ended), late)
+
+    def test_ea_17_the_first_stored_sample_counts(self) -> None:
+        at = {"domain": self.ROOT, "ticks": 0}
+        leading = [{"start": {"domain": self.CLOCK, "ticks": 0}, "len": 3000}]
+        self.assertEqual(self.late(at, first=0, origin=0, gaps=leading), "1.000", "a leading gap")
+        self.assertEqual(self.late(at, first=0, origin=0, gaps=leading, rate=600_000), "5.000", "in the seconds of the capture's own root, here 200 MHz")
+        self.assertIsNone(self.late(at, first=0, origin=0, gaps=[{"start": {"domain": self.CLOCK, "ticks": 0}, "len": 10_000}]), "no stored sample")
+        self.assertIsNone(self.late(None, first=9, origin=0), "no at")
+        self.assertIsNone(self.late(at, first=9, origin=0, known=False), "a clock the Run does not have")
 
 
 class StartValues(unittest.TestCase):

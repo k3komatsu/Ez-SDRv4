@@ -22,6 +22,7 @@ def found(y: np.ndarray) -> int:
     return int(np.argmax(peak))
 
 
+# 19.5 MS/s is asked on purpose, to show the coercion: the CoercionWarning this gives is right.
 with ezsdr.connect(rx={0: ezsdr.Stream(0, sample_rate=19.5e6)}, tx={0: 0}) as sdr:
     sdr.tx.repeat(x)
     # A capture meant to start at an instant names one ahead of the Run's time (EA-17).
@@ -29,7 +30,11 @@ with ezsdr.connect(rx={0: ezsdr.Stream(0, sample_rate=19.5e6)}, tx={0: 0}) as sd
     y = sdr.rx.capture(N, at=ahead)
     # Whether a capture at an instant just passed still starts there: EA-17's INFERRED case.
     t = sdr.sleep(0.1)
-    z = sdr.rx.capture(N, at=t)
+    try:
+        z = sdr.rx.capture(N, at=t)
+    except ezsdr.CaptureGap as late:
+        print(late)
+        z = sdr.pieces(late.artifact)[0].samples
     print(f"sample rate {sdr.rx.sample_rate} S/s (19.5 MS/s asked at connect, coerced)")
     # A receive retune is a Stop, then a start with the new frequency (RM-21): the new segment begins tuned to it.
     sdr.rx.stop()

@@ -124,7 +124,7 @@
           "type": "null"
         }
       ],
-      "description": "The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. Absent when the repeat ended and for a burst that is not a repeat."
+      "description": "The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. On the `send_asap` of an on-time repeat (RM-14) it is the new start. Absent otherwise."
     },
     "target": {
       "$ref": "#/$defs/TimePoint",

@@ -119,7 +119,7 @@ fn e2a_s6_a_short_send_with_a_stop_unread_closes_once_then_cancels_held() {
     assert_eq!(notes(&core), ["UR-26: cancelled by Stop"], "H: {:?}", lock(&core.rec).rejected);
     turns(&core, &time, &device, &mut tx, 2, 70, 1);
     assert_eq!(device.transmitted(clock.instant(60_000), 200), ramp(6, 200).into_iter().map(Some).collect::<Vec<_>>(), "H' plays: {:?}", device.calls());
-    assert!(rejection_events(&events).is_empty());
+    assert_eq!(super::e3b::evs(&events), Vec::<String>::new(), "a Stop unread at the short send tells this end: no refusal and no TX_UNDERFLOW");
 }
 
 #[test]

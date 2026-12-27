@@ -409,8 +409,8 @@
   "id": "V10",
   "name": "sleep returns None",
   "file": "python/ezsdr/session.py",
-  "old": "        return self._call({\"op\": \"advance\", \"by\": self._duration(seconds)})[0][\"now\"]",
-  "new": "        self._call({\"op\": \"advance\", \"by\": self._duration(seconds)})",
+  "old": "        self._tell()\n        return now\n\n    def wait_until",
+  "new": "        self._tell()\n\n    def wait_until",
   "python": "test_easy_api.EasyApi.test_sleep_returns_the_instant"
  },
  {
@@ -566,8 +566,8 @@
   "id": "U15",
   "name": "SendAsap does not move the start",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let Some(start) = bound else {\n                    let Ok(held) = self.drop_unless_halted(held) else { return None };\n                    self.refuse(&held, late_by, &clock_range_reason(end_tick));\n                    return None;\n                };",
-  "new": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let start = held.k;",
+  "old": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let Some(mut start) = bound else {\n                    let Ok(held) = self.drop_unless_halted(held) else { return None };\n                    self.refuse(&held, late_by, &clock_range_reason(end_tick));\n                    return None;\n                };",
+  "new": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let mut start = held.k;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_first_dispatch_rechecks_all_late_policies"

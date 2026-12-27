@@ -5290,8 +5290,8 @@
    "id": "P350",
    "name": "a pending transmit report is retained by the device channels, not the streamer's positions (UR-28)",
    "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-   "old": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, part });",
-   "new": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: self.channels.iter().map(|chan| chan as usize).collect(), told: false, resumes_at: None, part });",
+   "old": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: (0..self.channels.count() as usize).collect(), told: false, resumes_at: None, ended: false, part });",
+   "new": "self.unacked.push_back(PendingReport { target, joined: Vec::new(), unnamed: 0, channels: self.channels.iter().map(|chan| chan as usize).collect(), told: false, resumes_at: None, ended: false, part });",
    "crate": "ezsdr-radio-uhd",
    "test_bin": "lib",
    "filter": "ur_28_a_report_is_correlated_by_its_position_in_the_streamer"
@@ -5965,8 +5965,8 @@
    "id": "P542",
    "name": "start_repeat targets its transmit stream node (EA-16, RM-29)",
    "file": "python/ezsdr/session.py",
-   "old": "Target.resource(self._radio, f\"tx/s{self._number}\"),\n            \"at\": at if at is not None",
-   "new": "Target.resource(self._radio, \"tx\"),\n            \"at\": at if at is not None",
+   "old": "Target.resource(self._radio, f\"tx/s{self._number}\"),\n            \"at\": at,",
+   "new": "Target.resource(self._radio, \"tx\"),\n            \"at\": at,",
    "python": "test_easy_api.EasyApi.test_ea_16_stream_one_actions_target_their_nodes"
   },
   {
@@ -13479,8 +13479,8 @@
    "id": "N47S4-23",
    "name": "repeat goes on to send the rest of its values after one is refused (EA-16)",
    "file": "python/ezsdr/session.py",
-   "old": "                self._session._set(self._radio, key, value)\n                sent.append(key)",
-   "new": "                try:\n                    self._session._set(self._radio, key, value)\n                except Rejected:\n                    pass\n                sent.append(key)",
+   "old": "                coerced += self._session._set(self._radio, key, value)[\"outcome\"].get(\"coercions\", [])\n                sent.append(key)",
+   "new": "                try:\n                    coerced += self._session._set(self._radio, key, value)[\"outcome\"].get(\"coercions\", [])\n                except Rejected:\n                    pass\n                sent.append(key)",
    "python": "test_easy_api.EasyApi.test_ea_16_repeat_with_a_frequency_on_a_busy_stream_raises_and_sends_no_burst"
  },
  {
@@ -14099,7 +14099,7 @@
     "id": "N47S5-39",
     "name": "5d-M: any metadata is accepted on a repeat (RM-13: empty or the switch mark only)",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "let metadata_ok = metadata.is_empty() || switch;",
+    "old": "let metadata_ok = metadata.is_empty() || switch || on_time;",
     "new": "let metadata_ok = true;",
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_radio",
@@ -14169,7 +14169,7 @@
     "id": "N47S5-45",
     "name": "5d-U: UHD accepts any metadata on a repeat (RM-13: empty or the switch mark only)",
     "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-    "old": "if !(metadata.is_empty() || switch) {",
+    "old": "if !(metadata.is_empty() || switch || on_time) {",
     "new": "if false {",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
@@ -14215,15 +14215,15 @@
     "id": "N47S5-50",
     "name": "5e: Tx.switch sends a waveform of the wrong channel count (the channel check is removed)",
     "file": "python/ezsdr/session.py",
-    "old": "self._check_channels(channels)\n        action = {",
-    "new": "action = {",
+    "old": "self._check_channels(channels)\n        _clipping(data)\n        action = {",
+    "new": "_clipping(data)\n        action = {",
     "python": "test_easy_api.StartValues.test_ea_16_switch_refuses_non_finite_and_wrong_channels_before_sending"
   },
   {
     "id": "N47S5-73",
     "name": "5e: a waveform with a non-finite sample is sent (the finite check in _cf32 is removed)",
     "file": "python/ezsdr/session.py",
-    "old": "    if not np.isfinite(array).all():",
+    "old": "    if not np.isfinite(cast).all():",
     "new": "    if False:",
     "python": "test_easy_api.StartValues.test_ea_16_switch_refuses_non_finite_and_wrong_channels_before_sending"
   },
@@ -14351,8 +14351,8 @@
     "id": "N47S5-95",
     "name": "5j (F34): Tx.switch returns a Provider refusal as an entry instead of raising Rejected",
     "file": "python/ezsdr/session.py",
-    "old": "\"params\": {\"radio.repeat_operation\": \"switch\"},\n        }\n        return _admitted(*self._session._submit(action, data))",
-    "new": "\"params\": {\"radio.repeat_operation\": \"switch\"},\n        }\n        return self._session._submit(action, data)[0]",
+    "old": "return self._session._checked(*self._session._submit(action, data))",
+    "new": "return self._session._submit(action, data)[0]",
     "python": "test_easy_api.StartValues.test_ea_16_a_switch_the_provider_refuses_raises_rejected"
   },
  {
@@ -14589,8 +14589,8 @@
     "id": "N47S5-125",
     "name": "5j-4 (rev 25): the Held literal drops the untimed flag (the owner dispatches it as timed)",
     "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-    "old": "switch, untimed, open, policy: late_policy",
-    "new": "switch, untimed: false, open, policy: late_policy",
+    "old": "switch, untimed, on_time, open, policy: late_policy",
+    "new": "switch, untimed: false, on_time, open, policy: late_policy",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_s15_host_lateness_moves_an_untimed_burst_silently"
@@ -24466,8 +24466,8 @@
   "id": "MT3D-29",
   "name": "a stale Underflow's event is suppressed (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TX_UNDERFLOW, Severity::Warning, payload, time);",
-  "new": "if dropped != Dropped::Nothing { self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TX_UNDERFLOW, Severity::Warning, payload, time); }",
+  "old": "self.underflow(cause, resumes_at, time);",
+  "new": "if dropped != Dropped::Nothing { self.underflow(cause, resumes_at, time); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_stale_report_of_the_dropped_burst_does_not_drop_the_resumed_part"
@@ -24566,7 +24566,7 @@
   "id": "MT3D-39",
   "name": "an underflow read after the expired check's resume carries no plan (UR-28)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "Dropped::Nothing => reached.last().and_then(|reached| reached.resumes_at),",
+  "old": "Dropped::Nothing => reached.iter().rev().find(|reached| !reached.ended).and_then(|reached| reached.resumes_at),",
   "new": "Dropped::Nothing => None,",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -24866,8 +24866,8 @@
   "id": "MT3D-70",
   "name": "a missed resume point that does not fit the clock does not end the repeat (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "            let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                return self.abandon(false, self.cursor(), false);\n            };",
-  "new": "            let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                return true;\n            };",
+  "old": "self.end_unfit(\"UR-22: the resume point does not fit the clock; burst not resumed\");\n                return self.abandon(false, self.cursor(), false);\n            };",
+  "new": "self.end_unfit(\"UR-22: the resume point does not fit the clock; burst not resumed\");\n                return true;\n            };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repeat_with_a_note"
@@ -24876,8 +24876,8 @@
   "id": "MT3D-71",
   "name": "a switch boundary that does not fit the clock does not end the repeat (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "\"reason\": \"UR-22: the switch's boundary does not fit the clock; burst not resumed\" })); return self.abandon(false, self.cursor(), false);",
-  "new": "\"reason\": \"UR-22: the switch's boundary does not fit the clock; burst not resumed\" })); return true;",
+  "old": "self.end_unfit(\"UR-22: the switch's boundary does not fit the clock; burst not resumed\");\n            return self.abandon(false, self.cursor(), false);",
+  "new": "self.end_unfit(\"UR-22: the switch's boundary does not fit the clock; burst not resumed\");\n            return true;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repeat_with_a_note"
@@ -25746,7 +25746,7 @@
   "id": "N106-03",
   "name": "an Underflow that retires two entries carries the older entry's plan (UR-28, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "Dropped::Nothing => reached.last().and_then(|reached| reached.resumes_at),",
+  "old": "Dropped::Nothing => reached.iter().rev().find(|reached| !reached.ended).and_then(|reached| reached.resumes_at),",
   "new": "Dropped::Nothing => reached.first().and_then(|reached| reached.resumes_at),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -30935,8 +30935,8 @@
   "id": "N125-3",
   "name": "the UHD Module judges the metadata only after the waveform bytes (the old order; #125)",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "if !(metadata.is_empty() || switch) {",
-  "new": "if !(metadata.is_empty() || switch) && ezsdr_radio::staging::waveform_bytes_refusal(waveform.bytes(carried.as_ref(), &*self.core.inputs).as_deref(), waveform.size_bytes()).is_none() {",
+  "old": "if !(metadata.is_empty() || switch || on_time) {",
+  "new": "if !(metadata.is_empty() || switch || on_time) && ezsdr_radio::staging::waveform_bytes_refusal(waveform.bytes(carried.as_ref(), &*self.core.inputs).as_deref(), waveform.size_bytes()).is_none() {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_13_the_metadata_refusal_comes_before_the_waveform_bytes"
@@ -43297,8 +43297,8 @@
   "id": "PD2-P5",
   "name": "EA-17e: Rx.result judges the capture after read, not before",
   "file": "python/ezsdr/session.py",
-  "old": "_whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        return self._read_capture(artifact, self._bare_output(handle.recorder))",
-  "new": "data = self._read_capture(artifact, self._bare_output(handle.recorder))\n        _whole_capture(artifact)\n        return data",
+  "old": "_whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        self._tell(artifact=artifact)  # before `read`: a promoted warning leaves the capture in memory\n        return self._read_capture(artifact, self._bare_output(handle.recorder))",
+  "new": "self._tell(artifact=artifact)\n        data = self._read_capture(artifact, self._bare_output(handle.recorder))\n        _whole_capture(artifact)\n        return data",
   "python": "test_capture_memory.WholeCapture.test_ea_17_the_omitted_clause_is_judged_before_any_read"
  },
  {
@@ -46176,8 +46176,8 @@
   "id": "P10F4-10",
   "name": "EA-17f: pieces of a timed-out unstarted request returns [] instead of raising",
   "file": "python/ezsdr/session.py",
-  "old": "if timed_out:\n            raise _timed_out(handle, timeout, artifact)\n        return self._pieces(artifact,",
-  "new": "if timed_out and artifact is None:\n            return []\n        return self._pieces(artifact,",
+  "old": "            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)\n        late",
+  "new": "            if artifact is None:\n                return []\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)\n        late",
   "python": "test_cancel.Pieces.test_out_pieces_an_unstarted_timeout_cancels_once_raises_and_kills_the_handle"
  },
  {
@@ -50101,7 +50101,7 @@
   "id": "RP2B-122",
   "name": "8c-2b-3a: a booking moved at its claim keeps its old start in the ledger",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "streams.replay.moved(order, floor.k);",
+  "old": "streams.replay.moved(order, next);",
   "new": "();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -52522,15 +52522,15 @@
   "id": "N55A-43",
   "name": "close does not warn (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "_warn_left_out(self.manifest, stacklevel)",
-  "new": "pass",
+  "old": "return told + early + _cleanup_warnings(manifest) + _left_out_warnings(manifest)",
+  "new": "return told + early + _cleanup_warnings(manifest)",
   "python": "test_record_bound.RecordBoundWarning.test_a_session_past_n_warns_once_naming_the_radio_the_kinds_and_the_key"
  },
  {
   "id": "N55A-44",
   "name": "ezsdr.run does not warn (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "        _warn_left_out(run_result.manifest, 2)",
+  "old": "        _tell_run(run_result)",
   "new": "        pass",
   "python": "test_record_bound.RecordBoundWarning.test_ezsdr_run_warns_once_at_its_return"
  },
@@ -52546,15 +52546,15 @@
   "id": "N55A-46",
   "name": "a second close warns again (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "if stacklevel is not None:\n                _warn_left_out(self.manifest, stacklevel)\n        return self.manifest",
-  "new": "pass\n        if stacklevel is not None:\n            _warn_left_out(self.manifest, stacklevel)\n        return self.manifest",
+  "old": "            if self.manifest is not None:\n                self._queue.extend(self._closing_warnings(self.manifest))\n        if tell:",
+  "new": "        if self.manifest is not None:\n            self._queue.extend(self._closing_warnings(self.manifest))\n        if tell:",
   "python": "test_record_bound.RecordBoundWarning.test_a_session_past_n_warns_once_naming_the_radio_the_kinds_and_the_key"
  },
  {
   "id": "N55A-47",
   "name": "a child Run's result does not warn (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "        _warn_left_out(child.manifest, 2)",
+  "old": "        _tell_run(child)",
   "new": "        pass",
   "python": "test_record_bound.RecordBoundWarning.test_a_child_run_past_n_warns_at_its_result_and_the_close_does_not_repeat_it"
  },
@@ -52578,32 +52578,32 @@
   "id": "N55A-50",
   "name": "a with block's warning points into the package (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "self._end(3 if exc[0] is None else None)",
-  "new": "self._end(2 if exc[0] is None else None)",
+  "old": "warnings.warn(warning, stacklevel=level)",
+  "new": "warnings.warn(warning, stacklevel=level - 1)",
   "python": "test_record_bound.RecordBoundWarning.test_the_warning_points_at_the_user_s_line_also_when_a_with_block_ends"
  },
  {
   "id": "N55A-51",
   "name": "an exception in flight gets the warning too (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "3 if exc[0] is None else None",
-  "new": "3",
+  "old": "self._end(exc[0] is None)",
+  "new": "self._end(True)",
   "python": "test_record_bound.RecordBoundWarning.test_an_error_filter_does_not_replace_an_exception_in_flight"
  },
  {
   "id": "N55A-52",
   "name": "an error filter at a with block's end never raises (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "self._end(3 if exc[0] is None else None)",
-  "new": "self._end(None)",
+  "old": "self._end(exc[0] is None)",
+  "new": "self._end(False)",
   "python": "test_record_bound.RecordBoundWarning.test_an_error_filter_raises_at_the_end_of_a_with_block_when_no_exception_is_in_flight"
  },
  {
   "id": "N55A-53",
   "name": "a child Run's warning reads the parent Session's Manifest, not the child's (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "        _warn_left_out(child.manifest, 2)",
-  "new": "        _warn_left_out(self.manifest, 2)",
+  "old": "        _tell_run(child)",
+  "new": "        _tell_run(RunResult(self, entry, self.manifest or {\"run\": {\"transitions\": []}}, None))",
   "python": "test_record_bound.RecordBoundWarning.test_a_parent_and_a_child_past_n_warn_twice_each_at_its_own_call"
  },
  {
@@ -55512,7 +55512,7 @@
     "id": "I153-8",
     "name": "#153 (UR-22): gap_turn reads the device front with instant instead of try_instant and abandoning",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "        let front = match front {\n            Some((_, sample)) => match clock.try_instant(sample) {\n                Some(tick) => Some(tick),\n                None => {\n                    // A device front past the clock's range leaves no resume point that fits (UR-22).\n                    self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                    return self.abandon(false, self.cursor(), false);\n                }\n            },\n            None => None,\n        };",
+    "old": "        let front = match front {\n            Some((_, sample)) => match clock.try_instant(sample) {\n                Some(tick) => Some(tick),\n                None => {\n                    // A device front past the clock's range leaves no resume point that fits (UR-22).\n                    self.end_unfit(\"UR-22: the resume point does not fit the clock; burst not resumed\");\n                    return self.abandon(false, self.cursor(), false);\n                }\n            },\n            None => None,\n        };",
     "new": "        let front = front.map(|(_, sample)| clock.instant(sample));",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
@@ -64499,6 +64499,8 @@
   "file": "python/ezsdr/session.py",
   "old": "_width(artifact)  # `pieces`, which a CaptureGap points at, needs it",
   "new": "pass",
+  "old2": "runs = _runs(artifact, _width(artifact))\n        if at is None",
+  "new2": "runs = _runs(artifact, 8)\n        if at is None",
   "python": "test_cancel.ArtifactContract.test_ea_17_a_partial_capture_of_another_contract_is_an_error_not_a_capture_gap"
  },
  {
@@ -66319,5 +66321,829 @@
   "crate": "ezsdr-kernel",
   "test_bin": "lib",
   "filter": "kc_42_a_partial_artifact_takes_its_own_clock"
+ },
+ {
+  "id": "LR01",
+  "name": "RM-14: a late refusal of an on-time repeat rounds the time down",
+  "file": "crates/ezsdr-radio/src/staging.rs",
+  "old": "late_by_ns.max(1).unsigned_abs().div_ceil(1_000)",
+  "new": "late_by_ns.max(1).unsigned_abs() / 1_000",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_14_the_on_time_refusal_rounds_the_lateness_up_to_the_microsecond"
+ },
+ {
+  "id": "LR02",
+  "name": "RM-13: MockRadio takes the on-time mark on an untimed burst",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "let on_time = !untimed && ezsdr_radio::staging::is_on_time",
+  "new": "let on_time = ezsdr_radio::staging::is_on_time",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_16_the_on_time_mark_is_for_a_timed_send_asap_repeat_only"
+ },
+ {
+  "id": "LR03",
+  "name": "RM-14: MockRadio moves a late on-time repeat",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "LateOutcome::SendAsap { late_by } if on_time =>",
+  "new": "LateOutcome::SendAsap { late_by } if false =>",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_14_an_on_time_repeat_that_cannot_start_at_its_instant_is_refused"
+ },
+ {
+  "id": "LR04",
+  "name": "RM-14: MockRadio moves an on-time repeat past the Stop region",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if on_time {\n                            self.reject_action_at",
+  "new": "if false {\n                            self.reject_action_at",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "rm_16_an_on_time_repeat_in_the_stop_region_is_refused_not_moved"
+ },
+ {
+  "id": "LR05",
+  "name": "RM-13: the UHD Module takes the on-time mark on an untimed burst",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "let on_time = !untimed && ezsdr_radio::staging::is_on_time",
+  "new": "let on_time = ezsdr_radio::staging::is_on_time",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_the_on_time_mark_refuses_a_late_or_displaced_repeat_at_receipt"
+ },
+ {
+  "id": "LR06",
+  "name": "RM-14: the UHD Module takes a late on-time repeat at receipt",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "LateOutcome::SendAsap { late_by } if on_time =>",
+  "new": "LateOutcome::SendAsap { late_by } if false =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_the_on_time_mark_refuses_a_late_or_displaced_repeat_at_receipt"
+ },
+ {
+  "id": "LR07",
+  "name": "RM-14: the UHD Module moves an on-time repeat past the Stop region",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if on_time {\n                                break 'section",
+  "new": "if false {\n                                break 'section",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_the_on_time_mark_refuses_a_late_or_displaced_repeat_at_receipt"
+ },
+ {
+  "id": "LR08",
+  "name": "RM-14: a dispatch move leaves an on-time repeat's lattice",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if held.on_time {\n                    let next",
+  "new": "if false {\n                    let next",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_repeat_late_at_dispatch_starts_a_whole_number_of_periods_after_its_instant"
+ },
+ {
+  "id": "LR09",
+  "name": "RM-14: only an on-time repeat's first dispatch move is told",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if held.on_time {\n                            self.time_error_resuming",
+  "new": "if false {\n                            self.time_error_resuming",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_repeat_late_at_dispatch_starts_a_whole_number_of_periods_after_its_instant"
+ },
+ {
+  "id": "LR10",
+  "name": "RM-14: a Replay claim move leaves an on-time repeat's lattice",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if !active.held.on_time {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_replay_repeat_late_at_the_claim_waits_for_the_new_issue_edge_on_its_lattice"
+ },
+ {
+  "id": "LR11",
+  "name": "UR-28b: a moved on-time Replay repeat is issued before its new edge",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "let waits = late_by.is_some() && active.held.on_time",
+  "new": "let waits = false && active.held.on_time",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_replay_repeat_late_at_the_claim_waits_for_the_new_issue_edge_on_its_lattice"
+ },
+ {
+  "id": "LR12",
+  "name": "RM-11: an on-time Replay move does not say the new start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": ".filter(|_| active.held.on_time)",
+  "new": ".filter(|_| false)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_replay_repeat_late_at_the_claim_waits_for_the_new_issue_edge_on_its_lattice"
+ },
+ {
+  "id": "LR13",
+  "name": "RM-11: a burst of which a short send took nothing is not refused",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if halted || !nothing {",
+  "new": "if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_short_send_refuses_the_burst_that_took_nothing_and_ends_the_one_that_ran"
+ },
+ {
+  "id": "LR14",
+  "name": "RM-11: a short send ends a running burst silently",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if !halted && (!nothing || cut) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_short_send_refuses_the_burst_that_took_nothing_and_ends_the_one_that_ran"
+ },
+ {
+  "id": "LR16",
+  "name": "EA-16: a timed repeat carries no on-time mark",
+  "file": "python/ezsdr/session.py",
+  "old": "\"params\": {} if at is None else {\"radio.repeat_operation\": \"on_time\"},",
+  "new": "\"params\": {},",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_repeat_that_cannot_start_at_its_instant_raises_and_sends_nothing"
+ },
+ {
+  "id": "LR17",
+  "name": "EA-17i: a late capture is returned",
+  "file": "python/ezsdr/session.py",
+  "old": "if late is not None:\n            raise CaptureGap",
+  "new": "if False:\n            raise CaptureGap",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_capture_behind_another_that_starts_after_its_at_raises"
+ },
+ {
+  "id": "LR18",
+  "name": "EA-17i: a segment that began on the first lattice instant after at is judged late",
+  "file": "python/ezsdr/session.py",
+  "old": "if \"stream\" in capture and 0 < origin - t < ratio.numerator:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_capture_of_a_segment_that_began_on_time_is_not_late_after_a_stop_or_a_later_start"
+ },
+ {
+  "id": "LR19",
+  "name": "EA-17i: one sample late is on time",
+  "file": "python/ezsdr/session.py",
+  "old": "if first <= k:",
+  "new": "if first <= k + 1:",
+  "python": "test_easy_api.LateCapture.test_ea_17_the_asked_sample_is_the_first_at_or_after_at"
+ },
+ {
+  "id": "LR20",
+  "name": "EA-17i: a clock not listed yet is not asked for",
+  "file": "python/ezsdr/session.py",
+  "old": "self._status()  # a clock the last listing did not have",
+  "new": "pass",
+  "python": "test_easy_api.LateCapture.test_ea_17_the_first_stored_sample_counts"
+ },
+ {
+  "id": "LR21",
+  "name": "EA-17i: any radio clock that begins after at is excused",
+  "file": "python/ezsdr/session.py",
+  "old": "if \"stream\" in capture and 0 < origin - t < ratio.numerator:",
+  "new": "if \"stream\" in capture and 0 < origin - t:",
+  "python": "test_easy_api.LateCapture.test_ea_17_a_clock_that_begins_after_at"
+ },
+ {
+  "id": "LR22",
+  "name": "EA-17i: a component output's clock is excused as a radio's",
+  "file": "python/ezsdr/session.py",
+  "old": "if \"stream\" in capture and 0 < origin - t < ratio.numerator:",
+  "new": "if 0 < origin - t < ratio.numerator:",
+  "python": "test_easy_api.LateCapture.test_ea_17_a_clock_that_begins_after_at"
+ },
+ {
+  "id": "LR23",
+  "name": "EA-17i: a clock a whole numerator after at is excused",
+  "file": "python/ezsdr/session.py",
+  "old": "if \"stream\" in capture and 0 < origin - t < ratio.numerator:",
+  "new": "if \"stream\" in capture and 0 < origin - t <= ratio.numerator:",
+  "python": "test_easy_api.LateCapture.test_ea_17_a_clock_that_begins_after_at"
+ },
+ {
+  "id": "LR24",
+  "name": "RM-11: a short send with a Stop queued is still told",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if !halted && (!nothing || cut) {",
+  "new": "if !nothing || cut {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "e2a_s6_a_short_send_with_a_stop_unread_closes_once_then_cancels_held"
+ },
+ {
+  "id": "LR25",
+  "name": "RM-11: the device's report of an end a short send told adds a second TX_UNDERFLOW",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "pending.ended = true;",
+  "new": "pending.ended = false;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_short_send_refuses_the_burst_that_took_nothing_and_ends_the_one_that_ran"
+ },
+ {
+  "id": "LR26",
+  "name": "RM-11: a switch that took nothing leaves the end of the repeat it replaces untold",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if !halted && (!nothing || cut) {",
+  "new": "if !halted && !nothing {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "c2_s8_a_short_boundary_send_is_applied_when_it_took_a_sample_and_cancelled_when_it_took_none"
+ },
+ {
+  "id": "LR27",
+  "name": "RM-11: the burst before's lost held sample is untold",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.short_send(burst_id, true, true, halted, device_first);",
+  "new": "self.short_send(burst_id, true, false, halted, device_first);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "n99_u5_a_tail_that_comes_up_short_abandons_the_piece_that_waits_for_it"
+ },
+ {
+  "id": "LR28",
+  "name": "UR-21: an overflowing move is refused with the bound's tick",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "clock_range_reason(moved_tick)",
+  "new": "clock_range_reason(end_tick)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_repeat_whose_next_period_does_not_fit_the_clock_is_refused_with_that_tick"
+ },
+ {
+  "id": "LR29",
+  "name": "RM-11: an expired burst is not told at the expiry",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.burst_ended(TxUnderflowCause::Starved, open, None);",
+  "new": "let _ = open;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_an_expired_burst_whose_close_comes_up_short_is_told_once_though_the_streamer_reopens"
+ },
+ {
+  "id": "LR30",
+  "name": "RM-11: an expiry behind a queued Stop is told",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "!book.list.halted() && (book.open",
+  "new": "(book.open",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_an_expiry_behind_a_queued_stop_tells_nothing"
+ },
+ {
+  "id": "LR31",
+  "name": "RM-11: a told end marks the last pending report whatever device burst is open",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if pending.target.ticks_in(clock.domain).is_ok_and(|k| clock.instant(k) == open) {",
+  "new": "if open >= 0 || clock.n > 0 {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_told_end_marks_the_open_device_burst_only_and_a_report_is_silent_only_for_told_ones"
+ },
+ {
+  "id": "LR32",
+  "name": "RM-11: one told burst silences a report that retires others too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "reached.iter().all(|reached| reached.ended)",
+  "new": "reached.iter().any(|reached| reached.ended)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_told_end_marks_the_open_device_burst_only_and_a_report_is_silent_only_for_told_ones"
+ },
+ {
+  "id": "LR33",
+  "name": "RM-11: a stalled switch with no device burst open marks the burst before",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "{ Some(clock.instant(next)) } else { device_first };",
+  "new": "{ Some(clock.instant(next)) } else { self.unacked.back().and_then(|pending| pending.target.ticks_in(clock.domain).ok()).map(|k| clock.instant(k)) };",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_switch_that_stalls_over_a_paused_repeat_leaves_the_repeat_s_own_end_to_be_told"
+ },
+ {
+  "id": "LR34",
+  "name": "RM-11: a short send with a Stop queued refuses the burst that took nothing",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if halted || !nothing {",
+  "new": "if !nothing {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "c2_s5_a_stop_in_flight_is_decided_by_the_result"
+ },
+ {
+  "id": "LR35",
+  "name": "RM-11: a first send cut short leaves its own device burst unmarked",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "let open = if accepted > 0 && device_sob {",
+  "new": "let open = if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_30_n55_a_first_send_cut_short_counts_the_burst_and_the_samples_the_device_took"
+ },
+ {
+  "id": "LR36",
+  "name": "EA-17i: an earlier segment with the asked samples leaves the allowance",
+  "file": "python/ezsdr/session.py",
+  "old": "if not any(map(reached, self._clocks)):",
+  "new": "if True:",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_capture_of_an_earlier_segment_s_instant_served_by_the_next_is_late"
+ },
+ {
+  "id": "LR37",
+  "name": "EA-17i: an earlier segment's end is not looked at",
+  "file": "python/ezsdr/session.py",
+  "old": "math.ceil(max(0, math.ceil((t - start) / per)) * per) < c[\"ended_at\"][\"ticks\"]",
+  "new": "math.ceil(max(0, math.ceil((t - start) / per)) * per) <= c[\"ended_at\"][\"ticks\"]",
+  "python": "test_easy_api.LateCapture.test_ea_17_an_earlier_segment_with_a_sample_at_or_after_at_leaves_no_allowance"
+ },
+ {
+  "id": "LR38",
+  "name": "RM-11: an expiry over a held sample alone is untold",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": " || book.device.tail().is_some())) {",
+  "new": ")) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_an_expiry_over_a_held_sample_alone_is_told_once_though_the_streamer_reopens"
+ },
+ {
+  "id": "LR39",
+  "name": "RM-11: a pause whose report the reopen loses is untold",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.burst_ended(TxUnderflowCause::Starved, open, Some(at));",
+  "new": "let _ = at;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_repeat_paused_at_its_expiry_tells_the_pause_when_the_streamer_reopens"
+ },
+ {
+  "id": "LR40",
+  "name": "RM-11: every paused expiry is told at once",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "!book.list.halted() && book.device.needs_reopen()",
+  "new": "!book.list.halted()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_repeat_paused_at_its_expiry_tells_the_pause_when_the_streamer_reopens"
+ },
+ {
+  "id": "LR41",
+  "name": "RM-11: a told newer burst takes an untold one's resume point",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "reached.iter().rev().find(|reached| !reached.ended)",
+  "new": "reached.last()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_told_end_marks_the_open_device_burst_only_and_a_report_is_silent_only_for_told_ones"
+  },
+  {
+  "id": "TL01",
+  "name": "EA-16: the cursor does not move over what was read",
+  "file": "python/ezsdr/session.py",
+  "old": "self._cursor += len(events)",
+  "new": "self._cursor += 0",
+  "python": "test_telling.Cursor.test_ea_16c_an_event_is_told_once_by_the_next_waiting_call_and_never_by_a_sending_one"
+ },
+ {
+  "id": "TL02",
+  "name": "EA-16: sleep tells nothing",
+  "file": "python/ezsdr/session.py",
+  "old": "{\"op\": \"advance\", \"by\": self._duration(seconds)})[0][\"now\"]\n        self._tell()",
+  "new": "{\"op\": \"advance\", \"by\": self._duration(seconds)})[0][\"now\"]",
+  "python": "test_telling.Cursor.test_ea_16c_an_event_is_told_once_by_the_next_waiting_call_and_never_by_a_sending_one"
+ },
+ {
+  "id": "TL03",
+  "name": "EA-16: wait_until tells nothing",
+  "file": "python/ezsdr/session.py",
+  "old": "{\"op\": \"advance\", \"to\": t})[0][\"now\"]\n        self._tell()",
+  "new": "{\"op\": \"advance\", \"to\": t})[0][\"now\"]",
+  "python": "test_telling.Cursor.test_ea_16c_an_event_is_told_once_by_the_next_waiting_call_and_never_by_a_sending_one"
+ },
+ {
+  "id": "TL04",
+  "name": "EA-16: one warning per call, the rest dropped from the flush",
+  "file": "python/ezsdr/session.py",
+  "old": "while self._queue:",
+  "new": "if self._queue:",
+  "python": "test_telling.Cursor.test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight"
+ },
+ {
+  "id": "TL05",
+  "name": "EA-16: a capture does not tell before it reads",
+  "file": "python/ezsdr/session.py",
+  "old": "self._tell(artifact=artifact)  # before `read`",
+  "new": "pass  # before `read`",
+  "python": "test_telling.Mock.test_ea_16c_a_capture_tells_before_it_reads_and_a_promoted_warning_keeps_its_samples"
+ },
+ {
+  "id": "TL06",
+  "name": "EA-16: wait_for tells the event it returns",
+  "file": "python/ezsdr/session.py",
+  "old": "self._tell(before=index)  #",
+  "new": "self._tell()  #",
+  "python": "test_telling.Cursor.test_ea_16c_wait_for_tells_what_came_before_its_event_and_keeps_it_after_a_promoted_warning"
+ },
+ {
+  "id": "TL07",
+  "name": "EA-16: the own wait moves the cursor past unread events",
+  "file": "python/ezsdr/session.py",
+  "old": "if start == self._cursor + 1:  #",
+  "new": "if True:  #",
+  "python": "test_telling.Mock.test_ea_16c_a_capture_tells_before_it_reads_and_a_promoted_warning_keeps_its_samples"
+ },
+ {
+  "id": "TL08",
+  "name": "EA-16: a refused request raised as Rejected is warned again",
+  "file": "python/ezsdr/session.py",
+  "old": "self._raised.update(dispatched)\n                raise Rejected",
+  "new": "raise Rejected",
+  "python": "test_telling.Cursor.test_ea_16c_a_refusal_the_wait_raised_is_not_told_after_an_earlier_event"
+ },
+ {
+  "id": "TL09",
+  "name": "EA-16: the own cancel is told",
+  "file": "python/ezsdr/session.py",
+  "old": "self._raised.update(ours)  #",
+  "new": "pass  #",
+  "python": "test_telling.Cursor.test_ea_16c_the_answer_to_the_clients_own_cancel_is_not_told"
+ },
+ {
+  "id": "TL10",
+  "name": "EA-16: a request that raised CaptureTimeout is warned again",
+  "file": "python/ezsdr/session.py",
+  "old": "self._raised.update(dispatched)  # raised below",
+  "new": "pass  # raised below",
+  "python": "test_telling.Mock.test_ea_16c_a_pending_event_survives_a_capture_timeout_and_the_own_cancel_is_not_told"
+ },
+ {
+  "id": "TL11",
+  "name": "EA-16: a refusal at the submit is warned again",
+  "file": "python/ezsdr/session.py",
+  "old": "self._raised.update(a for a in (e[\"payload\"].get(\"action\") for e in refused) if a is not None)",
+  "new": "pass",
+  "python": "test_telling.Mock.test_ea_16c_a_pending_event_survives_a_capture_timeout_and_the_own_cancel_is_not_told"
+ },
+ {
+  "id": "TL12",
+  "name": "EA-16: EVENTS_OMITTED told from the closing Manifest too",
+  "file": "python/ezsdr/session.py",
+  "old": "self._raised, self._bound, omitted=False,",
+  "new": "self._raised, self._bound, omitted=True,",
+  "python": "test_telling.Cursor.test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight"
+ },
+ {
+  "id": "TL13",
+  "name": "EA-16: a fatal event that ended the Session is told twice",
+  "file": "python/ezsdr/session.py",
+  "old": "self._bound, omitted=False, ended=failure is not None)",
+  "new": "self._bound, omitted=False)",
+  "python": "test_telling.Cursor.test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight"
+ },
+ {
+  "id": "TL14",
+  "name": "EA-16: the count of an aggregate stays 1",
+  "file": "python/ezsdr/session.py",
+  "old": "groups[key][1] += 1",
+  "new": "groups[key][1] += 0",
+  "python": "test_telling.Texts.test_ea_16c_one_warning_per_source_kind_and_cause"
+ },
+ {
+  "id": "TL15",
+  "name": "EA-16: a refused TIME_ERROR is told",
+  "file": "python/ezsdr/session.py",
+  "old": "if outcome == \"refused\":\n                continue",
+  "new": "if False:\n                continue",
+  "python": "test_telling.Texts.test_ea_16c_the_silent_events"
+ },
+ {
+  "id": "TL16",
+  "name": "EA-16: RX_OVERFLOW is told",
+  "file": "python/ezsdr/session.py",
+  "old": "\"radio.RX_OVERFLOW\", \"radio.START_LEAD_SHORT\"",
+  "new": "\"radio.START_LEAD_SHORT\"",
+  "python": "test_telling.Texts.test_ea_16c_the_silent_events"
+ },
+ {
+  "id": "TL17",
+  "name": "EA-16: a fatal end is told",
+  "file": "python/ezsdr/session.py",
+  "old": "(severity == \"fatal\" and ended)",
+  "new": "False",
+  "python": "test_telling.Texts.test_ea_16c_the_silent_events"
+ },
+ {
+  "id": "TL18",
+  "name": "EA-16: a raised refusal is told",
+  "file": "python/ezsdr/session.py",
+  "old": "if action is not None and action in raised:",
+  "new": "if False:",
+  "python": "test_telling.Texts.test_ea_16c_the_silent_events"
+ },
+ {
+  "id": "TL19",
+  "name": "EA-16: an asked policy stop raises",
+  "file": "python/ezsdr/session.py",
+  "old": ".get(cause.get(\"event\")) != \"stop\":",
+  "new": ".get(cause.get(\"event\")) != \"never\":",
+  "python": "test_telling.Runs.test_ea_16c_run_raises_for_a_failed_run_unless_its_stop_was_asked"
+ },
+ {
+  "id": "TL20",
+  "name": "EA-16: an aborted Run returns quietly",
+  "file": "python/ezsdr/session.py",
+  "old": "if cause.get(\"kind\") == \"abort\":",
+  "new": "if False:",
+  "python": "test_telling.Runs.test_ea_16c_run_raises_for_a_failed_run_unless_its_stop_was_asked"
+ },
+ {
+  "id": "TL21",
+  "name": "EA-16: the scheduled stop takes an id",
+  "file": "python/ezsdr/session.py",
+  "old": "!= \"stop\")\n    refusals",
+  "new": "!= \"\")\n    refusals",
+  "python": "test_telling.Runs.test_ea_16c_run_raises_for_refused_scheduled_work_only"
+ },
+ {
+  "id": "TL22",
+  "name": "EA-16: a promoted warning wins over the failure",
+  "file": "python/ezsdr/session.py",
+  "old": "if error is not None:\n        error.result",
+  "new": "if error is not None and promoted is None:\n        error.result",
+  "python": "test_telling.Runs.test_ea_16c_a_failure_wins_over_a_promoted_warning_and_coercions_are_warned"
+ },
+ {
+  "id": "TL23",
+  "name": "EA-16: run keeps the server of a result without artifacts",
+  "file": "python/ezsdr/session.py",
+  "old": "not any((run_result.manifest.get(\"artifacts\") or {}).values()):\n            run_result.close()",
+  "new": "False:\n            run_result.close()",
+  "python": "test_telling.Mock.test_ea_16c_run_and_session_run_raise_with_the_result"
+ },
+ {
+  "id": "TL24",
+  "name": "EA-16: an accepted coercion is told",
+  "file": "python/ezsdr/session.py",
+  "old": "!= \"accept\"]",
+  "new": "!= \"never\"]",
+  "python": "test_telling.Runs.test_ea_16c_a_failure_wins_over_a_promoted_warning_and_coercions_are_warned"
+ },
+ {
+  "id": "TL25",
+  "name": "EA-16: set coerces silently",
+  "file": "python/ezsdr/session.py",
+  "old": "for warning in _coercion_warnings(radio, entry[\"outcome\"].get(\"coercions\", []), self._policies):",
+  "new": "for warning in []:",
+  "python": "test_telling.Mock.test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect"
+ },
+ {
+  "id": "TL26",
+  "name": "EA-16: start and repeat coerce silently",
+  "file": "python/ezsdr/session.py",
+  "old": "_warn(warning)  # promoted, it sets",
+  "new": "pass  # promoted, it sets",
+  "python": "test_telling.Mock.test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect"
+ },
+ {
+  "id": "TL27",
+  "name": "EA-16: connect coerces silently",
+  "file": "python/ezsdr/session.py",
+  "old": "for warning in _initial_coercions(request.get(\"initial\") or {}, result, session._policies):",
+  "new": "for warning in []:",
+  "python": "test_telling.Mock.test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect"
+ },
+ {
+  "id": "TL28",
+  "name": "EA-16: a promoted connect leaves its server",
+  "file": "python/ezsdr/session.py",
+  "old": "    except BaseException:\n        connection.close()\n        raise\n    return session",
+  "new": "    except BaseException:\n        raise\n    return session",
+  "python": "test_telling.Mock.test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect"
+ },
+ {
+  "id": "TL29",
+  "name": "EA-16: repeat clips silently",
+  "file": "python/ezsdr/session.py",
+  "old": "_clipping(data)\n        at = at",
+  "new": "pass\n        at = at",
+  "python": "test_telling.Mock.test_ea_16c_clipping_is_warned_before_anything_is_sent"
+ },
+ {
+  "id": "TL30",
+  "name": "EA-16: switch clips silently",
+  "file": "python/ezsdr/session.py",
+  "old": "_clipping(data)\n        action = {",
+  "new": "pass\n        action = {",
+  "python": "test_telling.Mock.test_ea_16c_clipping_is_warned_before_anything_is_sent"
+ },
+ {
+  "id": "TL31",
+  "name": "EA-16: waveform clips silently",
+  "file": "python/ezsdr/session.py",
+  "old": "_clipping(data)\n    digest",
+  "new": "pass\n    digest",
+  "python": "test_telling.Mock.test_ea_16c_clipping_is_warned_before_anything_is_sent"
+ },
+ {
+  "id": "TL32",
+  "name": "EA-16: full scale counts as clipped",
+  "file": "python/ezsdr/session.py",
+  "old": "(codes > 32767) | (codes < -32768)",
+  "new": "(codes >= 32767) | (codes < -32768)",
+  "python": "test_telling.Texts.test_ea_16c_clipping_is_the_radio_s_own_rule"
+ },
+ {
+  "id": "TL33",
+  "name": "EA-16: the default filter hides a repeated warning",
+  "file": "python/ezsdr/session.py",
+  "old": "warnings.filterwarnings(\"always\", category=EzsdrWarning, append=True)",
+  "new": "pass",
+  "python": "test_telling.Cursor.test_ea_16c_the_callers_filter_wins_and_the_default_shows_every_time"
+ },
+ {
+  "id": "TL34",
+  "name": "EA-16: late pieces say nothing",
+  "file": "python/ezsdr/session.py",
+  "old": "first=[] if late is None else [",
+  "new": "first=[] if True else [",
+  "python": "test_telling.Mock.test_ea_16c_a_late_capture_keeps_the_pending_event_and_its_pieces_warn"
+ },
+ {
+  "id": "TL35",
+  "name": "EA-16: an early end is not told",
+  "file": "python/ezsdr/session.py",
+  "old": "if failure is None or self._ended_raised else",
+  "new": "if True else",
+  "python": "test_telling.Cursor.test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight"
+ },
+ {
+  "id": "TL36",
+  "name": "EA-16: an early end a call raised is told again",
+  "file": "python/ezsdr/session.py",
+  "old": "self._ended_raised = True",
+  "new": "self._ended_raised = False",
+  "python": "test_telling.Mock.test_ea_16c_close_tells_that_the_session_had_ended"
+ },
+ {
+  "id": "TL37",
+  "name": "EA-16: a cleanup failure is not told",
+  "file": "python/ezsdr/session.py",
+  "old": "return told + early + _cleanup_warnings(manifest) +",
+  "new": "return told + early +",
+  "python": "test_telling.Cursor.test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight"
+ },
+ {
+  "id": "TL39",
+  "name": "UR-22: a resume point past the clock ends the repeat silently",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "    fn end_unfit(&self, reason: &str) {\n        self.underflow(TxUnderflowCause::Starved, None, self.core.event_time(self.sample_clock, self.core.now()));\n",
+  "new": "    fn end_unfit(&self, reason: &str) {\n",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repeat_with_a_note"
+ },
+ {
+  "id": "TL40",
+  "name": "KC-17: the Run's action counter starts past 1",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "next_action: AtomicU64::new(1),",
+  "new": "next_action: AtomicU64::new(2),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_17_the_schedules_actions_are_1_to_m_before_a_components"
+ },
+ {
+  "id": "TL41",
+  "name": "EA-16: a queued warning keeps no artifact of the call that gives it",
+  "file": "python/ezsdr/session.py",
+  "old": "warning.artifact, warning.args = artifact, (str(warning) + span,)",
+  "new": "warning.args = (str(warning) + span,)",
+  "python": "test_telling.Cursor.test_ea_16c_a_warning_queued_earlier_carries_the_capture_of_the_call_that_gives_it"
+ },
+ {
+  "id": "TL42",
+  "name": "EA-16: the instants of a Manifest count from running",
+  "file": "python/ezsdr/session.py",
+  "old": "at.get(\"armed\") or at.get(\"running\")",
+  "new": "at.get(\"running\")",
+  "python": "test_telling.Texts.test_ea_16c_the_instants_of_a_manifest_count_from_the_armed_transition"
+ },
+ {
+  "id": "TL43",
+  "name": "EA-16: a telling lists the clocks for every instant",
+  "file": "python/ezsdr/session.py",
+  "old": "refresh, self.refresh = self.refresh, None  # at most once per telling",
+  "new": "refresh = self.refresh",
+  "python": "test_telling.Texts.test_ea_16c_a_telling_lists_the_clocks_at_most_once"
+ },
+ {
+  "id": "TL44",
+  "name": "EA-16: clipping without the rounding of RM-13",
+  "file": "python/ezsdr/session.py",
+  "old": "np.rint(raw.reshape",
+  "new": "(raw.reshape",
+  "python": "test_telling.Texts.test_ea_16c_clipping_is_the_radio_s_own_rule"
+ },
+ {
+  "id": "TL45",
+  "name": "EA-16: the fast path lets a loud waveform pass",
+  "file": "python/ezsdr/session.py",
+  "old": "raw.min() >= -1 and raw.max() <= 1",
+  "new": "raw.min() >= -2 and raw.max() <= 2",
+  "python": "test_telling.Mock.test_ea_16c_clipping_is_warned_before_anything_is_sent"
+ },
+ {
+  "id": "TL53",
+  "name": "EA-16: every refused component action is silent",
+  "file": "python/ezsdr/session.py",
+  "old": "and payload.get(\"check\") == \"ezsdr.dispatch\":",
+  "new": ":",
+  "python": "test_telling.Texts.test_ea_16c_the_silent_events"
+ },
+ {
+  "id": "TL55",
+  "name": "EA-16: the user's own cancel is told",
+  "file": "python/ezsdr/session.py",
+  "old": "self._raised.add((action.get(\"params\") or {}).get(\"sink.request\"))",
+  "new": "pass",
+  "python": "test_telling.Mock.test_ea_16c_the_user_s_own_cancel_is_not_told"
+ },
+ {
+  "id": "TL56",
+  "name": "EA-16: a swallowed set-back refusal is marked told",
+  "file": "python/ezsdr/session.py",
+  "old": "self._session._ended_raised, self._session._raised = told",
+  "new": "pass",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_set_back_that_is_refused_hides_neither_the_first_refusal_nor_the_other_values"
+ },
+ {
+  "id": "TL57",
+  "name": "EA-16: run closes the server of artifacts it raises with",
+  "file": "python/ezsdr/session.py",
+  "old": "if getattr(error, \"result\", None) is not run_result or not any(",
+  "new": "if True or not any(",
+  "python": "test_telling.Mock.test_ea_16c_run_keeps_its_server_for_the_artifacts_it_raises_with"
+ },
+ {
+  "id": "TL58",
+  "name": "EA-16: the default filter wins over the caller's",
+  "file": "python/ezsdr/session.py",
+  "old": "category=EzsdrWarning, append=True)",
+  "new": "category=EzsdrWarning)",
+  "python": "test_telling.Cursor.test_ea_16c_the_callers_filter_wins_and_the_default_shows_every_time"
+ },
+ {
+  "id": "TL59",
+  "name": "EA-16: wait_for marks its event before it tells",
+  "file": "python/ezsdr/session.py",
+  "old": "                self._tell(before=index)  # before the event is marked as returned: after a promoted warning the next call returns it\n                for kind in kinds:\n                    self._waited[kind] = max(self._waited.get(kind, 0), passed)\n",
+  "new": "                for kind in kinds:\n                    self._waited[kind] = max(self._waited.get(kind, 0), passed)\n                self._tell(before=index)  # before the event is marked as returned: after a promoted warning the next call returns it\n",
+  "python": "test_telling.Cursor.test_ea_16c_wait_for_tells_what_came_before_its_event_and_keeps_it_after_a_promoted_warning"
+ },
+ {
+  "id": "TL60",
+  "name": "EA-16: pieces reads before it tells",
+  "file": "python/ezsdr/session.py",
+  "old": "        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f\"{late}: ask further ahead, or after the earlier requests\", artifact)])\n        return self._pieces(artifact, self._bare_output(handle.recorder))",
+  "new": "        read = self._pieces(artifact, self._bare_output(handle.recorder))\n        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f\"{late}: ask further ahead, or after the earlier requests\", artifact)])\n        return read",
+  "python": "test_telling.Mock.test_ea_16c_a_capture_tells_before_it_reads_and_a_promoted_warning_keeps_its_samples"
+ },
+ {
+  "id": "TL61",
+  "name": "EA-16: connect compares its values exactly",
+  "file": "python/ezsdr/session.py",
+  "old": "math.isclose(value, applied, rel_tol=1e-12, abs_tol=1e-12)",
+  "new": "value == applied",
+  "python": "test_telling.Texts.test_ea_16c_connect_s_values_are_compared_by_closeness"
+ },
+ {
+  "id": "TL62",
+  "name": "EA-16: close tells from the first event again",
+  "file": "python/ezsdr/session.py",
+  "old": "rest, self._cursor = delivered[self._cursor:],",
+  "new": "rest, self._cursor = delivered,",
+  "python": "test_telling.Cursor.test_ea_16c_what_was_told_is_not_told_again_by_close"
+ },
+ {
+  "id": "TL63",
+  "name": "EA-16: two causes of one outcome are one warning",
+  "file": "python/ezsdr/session.py",
+  "old": "(payload.get(\"cause\"), outcome))",
+  "new": "outcome)",
+  "python": "test_telling.Texts.test_ea_16c_two_causes_of_one_outcome_are_two_warnings"
+ },
+ {
+   "id": "TL68",
+   "name": "EA-16: a huge sample makes numpy warn in the clipping judgement",
+   "file": "python/ezsdr/session.py",
+   "old": "with np.errstate(over=\"ignore\"):  # a huge",
+   "new": "if True:  # a huge",
+   "python": "test_telling.Texts.test_ea_16c_clipping_of_a_huge_sample_warns_only_that_it_clips"
  }
 ]

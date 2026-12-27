@@ -8,6 +8,15 @@
 
 ``connect()`` opens a Session on ``ezsdr-server``, which runs it in software unless its
 profile binds hardware; the Session's Manifest is ``sdr.manifest`` afterwards.
+
+What was asked and not done raises; what was done otherwise is warned (``EzsdrWarning``)::
+
+    try:
+        sdr.tx.repeat(x, at=sdr.after(0.001))
+    except ezsdr.Rejected as refused:
+        print(refused)                               # nothing was sent
+    sdr.tx_channels[0].gain = 7.77                   # CoercionWarning: ... asked 7.77, got 8.0
+    warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)
 """
 
 from ._client import Error, ProtocolError, RunEnded, ServerError
@@ -15,6 +24,8 @@ from .session import (
     CaptureGap,
     CaptureRequest,
     CaptureTimeout,
+    CoercionWarning,
+    EzsdrWarning,
     Output,
     Piece,
     Radio,
@@ -25,6 +36,7 @@ from .session import (
     Session,
     Stream,
     Target,
+    TransmitWarning,
     Tx,
     connect,
     run,
@@ -38,7 +50,9 @@ __all__ = [
     "CaptureGap",
     "CaptureRequest",
     "CaptureTimeout",
+    "CoercionWarning",
     "Error",
+    "EzsdrWarning",
     "Output",
     "Piece",
     "ProtocolError",
@@ -52,6 +66,7 @@ __all__ = [
     "Session",
     "Stream",
     "Target",
+    "TransmitWarning",
     "Tx",
     "connect",
     "run",

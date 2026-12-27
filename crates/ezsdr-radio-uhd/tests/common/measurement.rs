@@ -3355,12 +3355,15 @@ fn tx_throughput_evidence(input: TxThroughputInput<'_>) -> TxThroughputEvidence 
     let ack_elapsed_ticks = burst_ack_tick.zip(burst_start_tick).and_then(|(ack, start)| ack.checked_sub(start));
     let ack_elapsed_samples = ack_elapsed_ticks.and_then(|ticks| samples_for_root_ticks(ticks, rate_hz, master_clock_hz));
     let tx_samples_minus_ack_elapsed_samples = actual_samples.zip(ack_elapsed_samples).and_then(|(actual, elapsed)| i64::try_from(i128::from(actual) - i128::from(elapsed)).ok());
-    let underflow_events = events.as_array().into_iter().flatten().filter(|event| event["kind"] == "radio.TX_UNDERFLOW").count();
+    // Another stream's underflow is not this stream's evidence; one that names no source counts for every stream.
+    let this_stream = |event: &&Json| event["source"]["node"]["path"].as_str().is_none_or(|path| path.ends_with(&format!("tx/s{stream}")));
+    let underflow_events = events.as_array().into_iter().flatten().filter(|event| event["kind"] == "radio.TX_UNDERFLOW").filter(this_stream).count();
     let first_underflow_tick = events
         .as_array()
         .into_iter()
         .flatten()
         .filter(|event| event["kind"] == "radio.TX_UNDERFLOW")
+        .filter(this_stream)
         .filter_map(|event| serde_json::from_value::<TimePoint>(event["time"].clone()).ok().and_then(|time| point_root_tick(time, clocks).ok()))
         .min();
     let first_underflow_ns =

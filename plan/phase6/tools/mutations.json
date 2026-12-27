@@ -278,8 +278,8 @@
   "id": "P03",
   "name": "EA-17 a 2-D waveform sent without interleaving",
   "file": "python/ezsdr/session.py",
-  "old": "return array.shape[0], np.ascontiguousarray(array.T).astype(\"<c8\").tobytes()",
-  "new": "return array.shape[0], array.astype(\"<c8\").tobytes()",
+  "old": "cast = np.ascontiguousarray(array.T).astype(\"<c8\")",
+  "new": "cast = array.astype(\"<c8\")",
   "python": "test_easy_api.EasyApi.test_ea_17_two_channels_round_trip"
  },
  {
@@ -310,8 +310,8 @@
   "id": "P07",
   "name": "EA-16 a capture timeout is not raised",
   "file": "python/ezsdr/session.py",
-  "old": "if timed_out:\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)",
-  "new": "if timed_out and False:\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)",
+  "old": "if timed_out:\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)  # `pieces`",
+  "new": "if timed_out and False:\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)  # `pieces`",
   "python": "test_easy_api.EasyApi.test_ea_16_errors"
  },
  {
@@ -478,7 +478,7 @@
   "id": "P10",
   "name": "EA-17 a refused capture does not raise",
   "file": "python/ezsdr/session.py",
-  "old": "            if event[\"kind\"] == REQUEST_REJECTED:\n                raise Rejected(entry, event)\n",
+  "old": "            if event[\"kind\"] == REQUEST_REJECTED:\n                if self._cursor < start:  # else it is already passed\n                    self._raised.update(dispatched)\n                raise Rejected(entry, event)\n",
   "new": "",
   "python": "test_easy_api.EasyApi.test_ea_17_a_capture_the_recorder_refuses_raises"
  },

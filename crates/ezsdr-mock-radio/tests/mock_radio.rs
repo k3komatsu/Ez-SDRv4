@@ -1684,6 +1684,88 @@ fn mr_16_timed_send_asap_in_the_stop_region_moves_with_time_error() {
     assert_eq!(moved.requested_target, Some(TimePoint::new(domain, 2_010_001)));
 }
 
+fn marked(domain: ClockDomainId, target: i64, repeat: bool, late_policy: LatePolicy, extra: bool) -> Action {
+    let mut action = tx_action(domain, target, 2_000, repeat, late_policy);
+    let Action::TxBurst { metadata, .. } = &mut action else { unreachable!() };
+    metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("on_time")));
+    if extra {
+        metadata.insert(key("radio.other"), Value::Scalar(Scalar::from("x")));
+    }
+    action
+}
+
+/// The `COMMAND_REJECTED` reasons and the `TIME_ERROR` count since the last call.
+fn verdicts(harness: &mut Harness) -> (Vec<String>, usize) {
+    let events = harness.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+    let reasons = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["reason"].as_str().unwrap().to_owned()).collect();
+    (reasons, events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).count())
+}
+
+/// RM-13, RM-14: the on-time mark is the sole metadata of a timed repeat under `send_asap_and_flag`; anywhere else the burst is refused.
+#[test]
+fn mr_16_the_on_time_mark_is_for_a_timed_send_asap_repeat_only() {
+    let t0 = 2_000_000_000;
+    let mut harness = tx_harness("x3xx");
+    harness.arm_start(t0).unwrap();
+    let domain = tx_domain(&harness);
+    for (what, action) in [
+        ("another key", marked(domain, 2_010_000, true, LatePolicy::SendAsapAndFlag, true)),
+        ("a finite burst", marked(domain, 2_010_000, false, LatePolicy::SendAsapAndFlag, false)),
+        ("another policy", marked(domain, 2_010_000, true, LatePolicy::DropAndFlag, false)),
+    ] {
+        harness.actions.push(action);
+        harness.step(t0).unwrap();
+        let (reasons, _) = verdicts(&mut harness);
+        assert!(reasons.len() == 1 && reasons[0].starts_with("MR-16: target, clock"), "{what}: {reasons:?}");
+    }
+    harness.actions.push_untimed(marked(domain, 2_010_000, true, LatePolicy::SendAsapAndFlag, false));
+    harness.step(t0).unwrap();
+    let (reasons, _) = verdicts(&mut harness);
+    assert!(reasons.len() == 1 && reasons[0].starts_with("MR-16: target, clock"), "untimed: {reasons:?}");
+}
+
+/// RM-14: a timed repeat with the mark is taken when it can start at its instant; one sample late it is refused with no `TIME_ERROR`, and nothing is booked.
+#[test]
+fn rm_14_an_on_time_repeat_that_cannot_start_at_its_instant_is_refused() {
+    let t0 = 2_000_000_000;
+    let mut harness = tx_harness("x3xx");
+    harness.arm_start(t0).unwrap();
+    let domain = tx_domain(&harness);
+    let now = 2_010_000;
+    harness.step(t0 + 10_000_000).unwrap();
+    verdicts(&mut harness);
+    // The first sample on time is the decision instant plus the device lead, 2 ms at 1 MS/s.
+    harness.actions.push(marked(domain, now + 1_999, true, LatePolicy::SendAsapAndFlag, false));
+    harness.step(t0 + 10_000_000).unwrap();
+    assert_eq!(
+        verdicts(&mut harness),
+        (vec!["RM-14: the repeat cannot start at its instant: the radio is 0.001 ms too late for it; give a later at, or none to start as soon as possible".to_owned()], 0)
+    );
+    harness.actions.push(marked(domain, now + 2_000, true, LatePolicy::SendAsapAndFlag, false));
+    harness.step(t0 + 10_000_000).unwrap();
+    assert_eq!(verdicts(&mut harness), (Vec::new(), 0), "on time, and the refused one booked nothing");
+}
+
+/// RM-14, RM-16: in the Stop's region an on-time repeat that would be moved past it is refused; one after it is taken.
+#[test]
+fn rm_16_an_on_time_repeat_in_the_stop_region_is_refused_not_moved() {
+    let t0 = 2_000_000_000;
+    let mut harness = tx_harness("x3xx");
+    harness.arm_start(t0).unwrap();
+    let domain = tx_domain(&harness);
+    harness.actions.push(tx_action(domain, 2_004_000, 2_000, true, LatePolicy::DropAndFlag));
+    harness.actions.push(Action::Stop { target: Some(tgt("mock/tx/s0")) });
+    harness.step(t0).unwrap();
+    verdicts(&mut harness);
+    harness.actions.push(marked(domain, 2_010_001, true, LatePolicy::SendAsapAndFlag, false));
+    harness.step(t0).unwrap();
+    let (reasons, errors) = verdicts(&mut harness);
+    assert!(reasons.len() == 1 && reasons[0].starts_with("RM-14:") && errors == 0, "{reasons:?}, {errors}");
+    harness.actions.push(marked(domain, 2_012_000, true, LatePolicy::SendAsapAndFlag, false));
+    harness.step(t0).unwrap();
+    assert_eq!(verdicts(&mut harness), (Vec::new(), 0), "past the region, at its instant");
+}
+
 /// RM-16 (F36, timed): a DropAndFlag booking at 2_010_001 whose start falls in the Stop's region is refused, with no `TIME_ERROR`.
 #[test]
 fn mr_16_timed_drop_in_the_stop_region_is_refused() {

@@ -459,7 +459,11 @@ class CaptureInMemory(unittest.TestCase):
             self.assertEqual((memory.entry["action"]["at"], kept.entry["action"]["at"]), (at, at))
             self.assertEqual((memory.entry["action"]["verb"], kept.entry["action"]["verb"]), ("capture", "capture"))
             self.assertEqual((memory.entry["action"]["params"].get("sink.in_memory"), kept.entry["action"]["params"].get("sink.in_memory")), (True, None))
-            self.assertEqual((sdr.rx.result(memory).shape, sdr.rx.result(kept).shape), ((500,), (500,)))
+            self.assertEqual(sdr.rx.result(memory).shape, (500,))
+            with self.assertRaises(ezsdr.CaptureGap) as late:  # the second is behind the first, so it starts after the instant
+                sdr.rx.result(kept)
+            (piece,) = sdr.pieces(late.exception.artifact)
+            self.assertEqual(piece.samples.shape, (500,))
         first = [art["continuity"][0]["first"]["ticks"] for art in sdr.manifest["artifacts"]["rec"]]
         self.assertEqual(first[0], (at["ticks"] - sdr.start_instant["ticks"]) // 1000, "the first starts at the instant")
 

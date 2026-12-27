@@ -17,12 +17,15 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import warnings
 from pathlib import Path
 
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PYTHON_DIR), str(PYTHON_DIR / "examples")]
 
 import numpy as np  # noqa: E402
+
+import ezsdr  # noqa: E402
 
 
 def example(name: str, **kwargs: object) -> dict:
@@ -41,6 +44,11 @@ def leftovers() -> set:
 
 class Examples(unittest.TestCase):
     def setUp(self) -> None:
+        # An example runs with no warning of the package: one would be an example that does not do what it asks (EA-16c).
+        caught = warnings.catch_warnings()
+        caught.__enter__()
+        self.addCleanup(caught.__exit__, None, None, None)
+        warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)
         # These tests are the simulation's: the profile and the gains the caller's environment names must not reach the examples (nor outlive them).
         patch = unittest.mock.patch.dict(os.environ)
         patch.start()

@@ -6614,3 +6614,86 @@ fn q10d_16_a_halt_the_owner_read_before_the_stop_keeps_its_precedence() {
     assert_eq!(end.len(), 1, "{:?}", written.0);
     assert_eq!((end[0]["cause"].as_str(), end[0]["radiated"].as_bool()), (Some("cancelled"), Some(false)), "{:?}", end[0]);
 }
+
+/// Books a repeat of `len` samples at `at` on stream 0 with the on-time mark (RM-14).
+fn book_on_time(o: &mut Own, id: u64, len: usize, at: i64) {
+    let mut dispatched = o.dispatch(id, 0, len, at, LatePolicy::SendAsapAndFlag);
+    let Action::TxBurst { metadata, .. } = &mut dispatched.action else { unreachable!() };
+    metadata.insert(ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("on_time")));
+    o.control.lock().unwrap().book(dispatched);
+}
+
+/// The `(resumes_at, late_by_ns)` of the `TIME_ERROR`s so far, each a `send_asap`.
+fn told(o: &Own) -> Vec<(i64, i64)> {
+    o.events(kinds::TIME_ERROR)
+        .iter()
+        .map(|e| {
+            assert_eq!(e.payload["outcome"], json!("send_asap"), "{e:?}");
+            (e.payload["resumes_at"]["ticks"].as_i64().expect("the new start is told"), e.payload["late_by_ns"].as_i64().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn rm_40_an_on_time_replay_repeat_before_its_floor_is_refused_at_receipt() {
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    let f = o.floor(0, LEN);
+    book_on_time(&mut o, 1, LEN, f.floor.k - 1);
+    let refused = o.events(kinds::COMMAND_REJECTED);
+    assert!(refused.len() == 1 && refused[0].payload["reason"].as_str().unwrap().starts_with("RM-14:"), "{refused:?}");
+    assert!(o.events(kinds::TIME_ERROR).is_empty() && !lock(&o.core.streams).replay.holds(0));
+    let f = o.floor(0, LEN);
+    book_on_time(&mut o, 2, LEN, f.floor.k);
+    o.pass_all();
+    assert!(o.phase(0) != Phase::Idle && o.rejected_rows().len() == 1, "on time at the floor: {:?}", o.rejected_rows());
+}
+
+#[test]
+fn rm_14_an_on_time_replay_repeat_late_at_the_claim_waits_for_the_new_issue_edge_on_its_lattice() {
+    // The upload is still on the link at the issue edge (as S13): the start moves a whole number of periods (100 000 samples, 100 ms) past its instant, stays held and unclaimed until the new edge, and
+    // moves again, on the same lattice, when the owner is late for that one too. A Stop between the two edges cancels it.
+    let len = 100_000i64;
+    for (stop, moves) in [(true, 1), (false, 1), (false, 2)] {
+        let mut o = own(small(8_000_000), &[1], &[len as usize]);
+        let t = o.floor(0, len as usize).floor.k;
+        book_on_time(&mut o, 1, len as usize, t);
+        o.pass_all();
+        run_while(&mut o, 0, Phase::Uploading, 100_000, 400);
+        o.pass_all();
+        let k = lock(&o.core.streams).replay.start_of(0).unwrap();
+        assert!(k > t && (k - t) % len == 0, "{k} from {t}");
+        assert_eq!((o.phase(0), told(&o)), (Phase::Held, vec![(k, (k - t) * 1_000)]));
+        assert_eq!(o.lines("replay_play").len(), 1, "no play yet (the arm's zero play only)");
+        if stop {
+            o.stop(5, 0);
+            run_while(&mut o, 0, Phase::Held, 1_000_000, 500);
+            assert_eq!((o.phase(0), o.lines("replay_play").len()), (Phase::Idle, 1), "nothing played");
+            assert!(lock(&o.core.streams).stream(stream_key(Dir::Tx, 0)).replay_stop.is_none());
+            assert!(burst_rows(&o).is_empty() && replay_rows(&o, "issue").is_empty());
+            continue;
+        }
+        let mut last = k;
+        if moves == 2 {
+            // The owner is away past the new start: it moves once more.
+            o.advance_to(o.clocks[0].instant(k));
+            o.pass_all();
+            last = lock(&o.core.streams).replay.start_of(0).unwrap();
+            assert!(last > k && (last - t) % len == 0, "{last} from {t}");
+            assert_eq!((o.phase(0), told(&o).last().copied()), (Phase::Held, Some((last, (last - t) * 1_000))));
+        }
+        run_while(&mut o, 0, Phase::Held, 1_000_000, 500);
+        assert_eq!(o.phase(0), Phase::Issued);
+        assert!(o.lines("replay_play")[1].contains(&format!("at=Some({})", o.clocks[0].instant(last))), "{:?}", o.lines("replay_play"));
+        o.advance_to(o.clocks[0].instant(last) + 1_000_000);
+        o.pass_all();
+        stop_and_settle(&mut o, 0);
+        // The `issue` row and the burst record say the start and the lateness the last TIME_ERROR said (RM-14).
+        assert_eq!(replay_rows(&o, "issue")[0]["at"], json!(o.clocks[0].instant(last)), "{moves} moves");
+        let record = burst_rows(&o)[0].clone();
+        assert_eq!(
+            (record["late_by"]["ticks"].as_i64(), record["requested_target"]["ticks"].as_i64(), record["target"]["ticks"].as_i64()),
+            (Some((last - t) * 1_000), Some(t), Some(last)),
+            "{moves} moves: {record}"
+        );
+    }
+}
