@@ -1396,11 +1396,14 @@ fn rs_42_determinism_only_in_simulation() {
 #[test]
 fn rs_44_partial_artifact_on_abort() {
     let mut sink = TestSink::new(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id"));
-    let refs = sink.stop(StopMode::Abort).expect("stop returns refs even on an abort");
+    let ezsdr_kernel::module_api::StopOutcome { artifacts: refs, failure } = sink.stop(StopMode::Abort);
+    assert_eq!(failure, None);
     assert_eq!(refs.len(), 1);
     assert!(refs[0].partial, "the ArtifactRef is marked partial");
     let mut orderly = TestSink::new(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("id"));
-    assert!(!orderly.stop(StopMode::Orderly).expect("stops")[0].partial);
+    let ezsdr_kernel::module_api::StopOutcome { artifacts: refs, failure } = orderly.stop(StopMode::Orderly);
+    assert_eq!(failure, None);
+    assert!(!refs[0].partial);
 }
 
 #[test]

@@ -23,7 +23,8 @@ use ezsdr_kernel::hash::{ContentHash, ContentHasher};
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, RunId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
-    ActionReceiver, Dispatched, Endpoint, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, Role, Sink, SinkDescriptor, StepOutcome, StopMode, Version, VersionReq, VocabularyRequirement,
+    ActionReceiver, Dispatched, Endpoint, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, Role, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome, Version, VersionReq,
+    VocabularyRequirement,
 };
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
@@ -416,19 +417,22 @@ impl CaptureSink {
             } else {
                 DropCarry::default()
             };
-            {
-                let capture = self.queue.front_mut().expect("a capture is queued");
-                push_continuity(capture, &overlap, push_carry)?;
-            }
-
             let bytes = interleave(block, bps, sample, sample + take);
             let expected_bytes = take.checked_mul(header.channels as usize).and_then(|n| n.checked_mul(bps)).ok_or_else(|| self.reject("HD-10: capture byte count overflows"))?;
             if bytes.len() != expected_bytes {
                 return Err(self.reject("HD-10: block has no readable host bytes for its declared contract"));
             }
             let capture = self.queue.front_mut().expect("a capture is queued");
+            push_continuity(capture, &overlap, push_carry)?;
             match capture.dest.as_mut().ok_or_else(|| ModuleError::rejected("HD-10: capture file was not opened"))? {
-                Dest::File(path, file) => file.write_all(&bytes).map_err(|error| ModuleError::rejected(format!("HD-10: cannot write {}: {error}", path.display())))?,
+                Dest::File(path, file) => {
+                    if let Err(error) = file.write_all(&bytes) {
+                        let error = ModuleError::rejected(format!("HD-10: cannot write {}: {error}", path.display()));
+                        // HD-13: its file holds part of a block that its continuity counts whole, so `stop` must not list it.
+                        self.queue.pop_front();
+                        return Err(error);
+                    }
+                }
                 Dest::Memory { key, hasher, size, held } => {
                     hasher.update(&bytes);
                     *size += bytes.len() as u64;
@@ -445,6 +449,13 @@ impl CaptureSink {
             }
         }
         Ok(())
+    }
+
+    /// Makes every later write to the open capture's file fail, as a full disk does.
+    #[cfg(feature = "test-support")]
+    pub fn fail_writes(&mut self) {
+        let Some(Dest::File(path, file)) = self.queue.front_mut().and_then(|capture| capture.dest.as_mut()) else { panic!("no capture has an open file") };
+        file.file = File::open(path).expect("the capture's file opens read-only");
     }
 
     fn start_front(&mut self, bps: usize, contract: DataContractId, channels: u16) -> Result<(), ModuleError> {
@@ -534,8 +545,8 @@ impl CaptureSink {
             let done = self.done.last().expect("the capture was just recorded");
             if let ([map], Some(contract)) = (done.continuity.as_slice(), capture.contract.as_ref()) {
                 let clocks = self.clocks.as_ref().expect("prepare installs the ClockRegistry");
-                let rate = clocks.nominal_rate(map.domain).map_err(|error| ModuleError::rejected(format!("HD-15: {error}")))?;
-                let meta = sigmf_meta(map, rate, contract, partial).map_err(ModuleError::rejected)?;
+                let rate = clocks.nominal_rate(map.domain).map_err(|error| ModuleError::rejected(format!("HD-15: {error} ({})", path.display())))?;
+                let meta = sigmf_meta(map, rate, contract, partial).map_err(|reason| ModuleError::rejected(format!("{reason} ({})", path.display())))?;
                 let meta_path = path.with_extension("sigmf-meta");
                 let staged = path.with_extension("sigmf-meta.partial");
                 let text = serde_json::to_string_pretty(&meta).expect("SigMF metadata is JSON");
@@ -652,14 +663,15 @@ impl Sink for CaptureSink {
         Ok(StepOutcome { progressed })
     }
 
-    fn stop(&mut self, _mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+    fn stop(&mut self, _mode: StopMode) -> StopOutcome {
+        let mut failure = None;
         if self.queue.front().is_some_and(|capture| capture.started) {
             let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
-            self.finish_front(true, carry, false)?;
+            failure = self.finish_front(true, carry, false).err();
         }
         self.queue.clear();
         self.seam = None;
-        Ok(std::mem::take(&mut self.done))
+        StopOutcome { artifacts: std::mem::take(&mut self.done), failure }
     }
 
     fn cleanup(&mut self) {

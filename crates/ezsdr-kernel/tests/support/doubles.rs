@@ -17,7 +17,7 @@ use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, CoerceReport, CompileRule, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentRequires, ComponentTiming, Dispatched, Driving, Executor,
     ExecutorDescriptor, Fidelity, IslandDecl, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleErrorKind, ModuleRef, ParamDecl, PrepareContext, Provider, ProviderInstance, RejectedRequest,
-    Requested, Resource, Role, Sink, SinkDescriptor, StepOutcome, StopMode, UpdateClass, VerbDecl, Version, VocabularyDescriptor,
+    Requested, Resource, Role, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome, UpdateClass, VerbDecl, Version, VocabularyDescriptor,
 };
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::policy::{EventKindDecl, Reaction};
@@ -1001,7 +1001,7 @@ impl Sink for TestSink {
         Ok(StepOutcome { progressed: false })
     }
 
-    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+    fn stop(&mut self, mode: StopMode) -> StopOutcome {
         // MA-26: the refs come back even on an abort, with `partial` set.
         let mut a = self.artifact.clone();
         if mode == StopMode::Abort {
@@ -1009,7 +1009,7 @@ impl Sink for TestSink {
             a.partial = true;
         }
         self.artifact = a.clone();
-        Ok(vec![a])
+        StopOutcome { artifacts: vec![a], failure: None }
     }
 
     fn cleanup(&mut self) {}

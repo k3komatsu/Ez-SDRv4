@@ -17,7 +17,7 @@ use ezsdr_kernel::coordinator::{connect_session_spec, start_spec_run};
 use ezsdr_kernel::event::{EventKind, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
-use ezsdr_kernel::module_api::{Endpoint, Factories, ModuleError, PrepareContext, Sink, SinkDescriptor, StepOutcome, StopMode};
+use ezsdr_kernel::module_api::{Endpoint, Factories, ModuleError, PrepareContext, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::run::{CleanupMode, Lease, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
@@ -136,7 +136,7 @@ impl Sink for GatedSink {
         self.inner.step(until)
     }
 
-    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+    fn stop(&mut self, mode: StopMode) -> StopOutcome {
         self.counts.at_stop.store(self.counts.cleaned.load(Ordering::SeqCst), Ordering::SeqCst);
         self.inner.stop(mode)
     }

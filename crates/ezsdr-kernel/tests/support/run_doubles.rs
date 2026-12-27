@@ -12,7 +12,7 @@ use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId, ModuleId, Resour
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, Authority, AuthorityDescriptor, CoerceReport, Dispatched, Endpoint, Executor, ExecutorDescriptor, Factories, IslandDecl, Link, LinkDescriptor, ModuleError,
-    ModuleErrorKind, ModuleRef, ModuleRegistry, Pacing, PrepareContext, Provider, ProviderInstance, Sink, SinkDescriptor, StepOutcome, StopMode, UpdateClass, VocabularyDescriptor,
+    ModuleErrorKind, ModuleRef, ModuleRegistry, Pacing, PrepareContext, Provider, ProviderInstance, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome, UpdateClass, VocabularyDescriptor,
 };
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -1210,7 +1210,7 @@ impl RecordingSink {
         self
     }
 
-    /// Makes `stop` fail.
+    /// Makes `stop` report a failure beside the artifacts it returns (MA-26).
     pub fn failing_stop(mut self) -> RecordingSink {
         self.fail_stop = true;
         self
@@ -1301,12 +1301,15 @@ impl Sink for RecordingSink {
         Ok(StepOutcome { progressed })
     }
 
-    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+    fn stop(&mut self, mode: StopMode) -> StopOutcome {
         self.record(format!("stop:{mode:?}"));
+        let mut failure = None;
         if self.fail_stop {
-            return Err(ModuleError::rejected("test: sink stop failed"));
+            failure = Some(ModuleError::rejected("test: sink stop failed"));
         }
-        let primary = self.primary.ok_or_else(|| ModuleError::rejected("test: no primary root"))?;
+        let Some(primary) = self.primary else {
+            return StopOutcome { artifacts: Vec::new(), failure: Some(ModuleError::rejected("test: no primary root")) };
+        };
         // KC-42: one artifact per group, each with one `ContinuityMap` per span in
         // its own domain; a group with no span is an artifact with no map.
         let declared = self.clocks.as_ref().map(|clocks| clocks.declared_sample_clocks()).unwrap_or_default();
@@ -1317,7 +1320,7 @@ impl Sink for RecordingSink {
             (None, None) if self.spans.is_empty() => vec![Vec::new()],
             (None, None) => self.spans.iter().map(|(first, end)| vec![(primary, *first, *end)]).collect(),
         };
-        Ok(groups
+        let artifacts = groups
             .into_iter()
             .enumerate()
             .map(|(index, maps)| {
@@ -1344,7 +1347,8 @@ impl Sink for RecordingSink {
                         .collect(),
                 }
             })
-            .collect())
+            .collect();
+        StopOutcome { artifacts, failure }
     }
 
     fn cleanup(&mut self) {

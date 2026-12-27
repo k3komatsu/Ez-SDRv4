@@ -296,6 +296,7 @@ module_api::InputStore = NEW: KB-1's read handle on the Run's inputs by hash, so
 module_api::Endpoint = NEW: SC-19's attached link end, handed over at prepare.
 module_api::AttachedPort = NEW: which of a component's ports an Endpoint belongs to.
 module_api::StepOutcome = step(until) requirement
+module_api::StopOutcome = cleanup policy
 module_api::STEP_ROUND_CAP = NEW: MA-30's cap, so a zero-latency cycle raises STEP_LIVELOCK instead of hanging.
 module_api::StopMode = cleanup policy
 module_api::ModuleError = NEW: MA-9's only way a fault crosses a Module boundary.

@@ -13,7 +13,7 @@ use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ExecutionClass, KERNEL_API, ModuleError, ModuleErrorKind, ModuleRef, Pacing, ProfileRef, Sink, SteppedInstance, SteppedRef, StopMode,
-    UpdateClass, Version, VersionReq, VocabularyRequirement, step_until_quiescent,
+    StopOutcome, UpdateClass, Version, VersionReq, VocabularyRequirement, step_until_quiescent,
 };
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::Policy;
@@ -381,7 +381,9 @@ impl Rig {
     }
 
     fn stop(&mut self, mode: StopMode) -> Vec<ArtifactRef> {
-        self.sink.stop(mode).expect("Sink stop")
+        let StopOutcome { artifacts, failure } = self.sink.stop(mode);
+        assert_eq!(failure, None, "Sink stop");
+        artifacts
     }
 }
 
@@ -1789,6 +1791,43 @@ fn hd_16_a_capture_whose_metadata_write_fails_is_not_announced() {
 }
 
 #[test]
+fn hd_13_a_stop_that_fails_still_returns_the_finished_captures() {
+    // MA-26: one capture is complete when the last one cannot be finished at `stop`.
+    let mut rig = Rig::new("stop_fails", sample_count(2));
+    rig.env.actions.push(request(Value::from(4), None));
+    rig.push_ramp(0, 3);
+    rig.step().expect("the first capture is complete and the second has begun");
+    let data = |rig: &Rig| -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = fs::read_dir(rig._temp.path()).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|e| e == "sigmf-data")).collect();
+        paths.sort();
+        paths
+    };
+    let open = data(&rig).into_iter().find(|path| !path.with_extension("sigmf-meta").exists()).expect("the second capture's data file");
+    fs::create_dir(open.with_extension("sigmf-meta.partial")).expect("a directory where its metadata is staged");
+    let StopOutcome { artifacts, failure } = rig.sink.stop(StopMode::Orderly);
+    let error = failure.expect("the metadata write fails");
+    assert!(error.message.starts_with("HD-15: cannot write"), "{}", error.message);
+    // The second capture's data is whole and closed, so it is listed too (HD-15).
+    let sizes: Vec<_> = artifacts.iter().map(|artifact| (artifact.partial, artifact.size_bytes)).collect();
+    assert_eq!(sizes, [(false, 2 * 8), (true, 8)]);
+}
+
+#[test]
+fn hd_13_a_capture_whose_data_cannot_be_written_is_left_out() {
+    // A block was half written when the disk filled: the file no longer matches the capture's continuity.
+    let mut rig = Rig::new("disk_full", sample_count(2));
+    rig.env.actions.push(request(Value::from(4), None));
+    rig.push_ramp(0, 3);
+    rig.step().expect("the first capture is complete and the second has begun");
+    rig.sink.fail_writes();
+    rig.push_ramp(3, 1);
+    let error = rig.step().expect_err("the write fails the step");
+    assert!(error.message.starts_with("HD-10: cannot write"), "{}", error.message);
+    let sizes: Vec<_> = rig.stop(StopMode::Orderly).iter().map(|artifact| (artifact.partial, artifact.size_bytes)).collect();
+    assert_eq!(sizes, [(false, 2 * 8)]);
+}
+
+#[test]
 fn hd_16_every_answer_names_its_action() {
     // Refused or served, each answer carries the ActionId of the Action it answers, and the
     // output's own capture has none; a client waits for its own (spec 27 §3).
@@ -1875,7 +1914,9 @@ fn hd_10_a_colliding_request_preserves_the_completed_recording() {
     other.prepare(&own, rig.env.context(vec![attached("rec_capture_1", "in", Endpoint::StreamIn(other_link.clone()))])).unwrap();
     other_link.publish(ramp_block(&mut rig.pool, rig.env.sample_clock, 0, 0.0, 2, BlockFlags::NONE, None));
     other.step(TimePoint::new(rig.env.root, 0)).unwrap();
-    let original = other.stop(StopMode::Orderly).unwrap().remove(0);
+    let StopOutcome { artifacts: mut original, failure } = other.stop(StopMode::Orderly);
+    assert_eq!(failure, None);
+    let original = original.remove(0);
     let path = Path::new(original.uri.strip_prefix("file://").unwrap());
     let data = fs::read(path).unwrap();
     let meta_path = path.with_extension("sigmf-meta");

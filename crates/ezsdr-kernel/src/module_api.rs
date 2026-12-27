@@ -877,6 +877,19 @@ pub struct StepOutcome {
     pub progressed: bool,
 }
 
+/// What a Sink's `stop` leaves: every artifact it finished and, beside them, why the stop
+/// itself failed, if it did. A failure takes no finished artifact from the Manifest (MA-26).
+#[must_use]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopOutcome {
+    /// The finished artifacts, `partial` ones included (RS-44).
+    pub artifacts: Vec<ArtifactRef>,
+    /// Why the stop failed (KC-41); absent when it did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ModuleError>,
+}
+
 /// One attached end of a declared link, handed over at `prepare` (SC-19, MA-27).
 /// Non-exhaustive, so an event queue's end, with its handle, can join it without
 /// breaking a Module's match (MA-28).
@@ -1326,9 +1339,9 @@ pub trait Sink: Send {
     /// the other three, so the decision is the class's and no descriptor flag
     /// carries it (MA-25, MA-30).
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError>;
-    /// Returns its artifact references even on an abort, with `partial` set. A Sink
-    /// whose `stop` fails leaves its artifacts recorded as unknown (MA-26, RS-44).
-    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError>;
+    /// Returns every artifact it finished, even on an abort, with `partial` set, and
+    /// beside them the stop's own failure, if any (MA-26, RS-44).
+    fn stop(&mut self, mode: StopMode) -> StopOutcome;
     /// Releases. Infallible and idempotent (MA-25).
     fn cleanup(&mut self);
 }

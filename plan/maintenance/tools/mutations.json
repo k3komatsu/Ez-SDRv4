@@ -64631,5 +64631,65 @@
   "crate": "ezsdr-kernel",
   "test_bin": "child_profile",
   "filter": "ea_14_a_malformed_arm_order_is_left_for_the_childs_plan_to_refuse"
+ },
+ {
+  "id": "SST-1",
+  "name": "KC-41: a failed stop drops the artifacts the Sink returned",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "keep_artifacts(shared, instance, artifacts);",
+  "new": "if failure.is_none() { keep_artifacts(shared, instance, artifacts); }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_41_a_failing_sink_stop_is_a_cleanup_failure"
+ },
+ {
+  "id": "SST-2",
+  "name": "HD-13: a stop that fails returns no finished capture",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "StopOutcome { artifacts: std::mem::take(&mut self.done), failure }",
+  "new": "StopOutcome { artifacts: if failure.is_none() { std::mem::take(&mut self.done) } else { Vec::new() }, failure }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_13_a_stop_that_fails"
+ },
+ {
+  "id": "SST-3",
+  "name": "HD-13: a stop that fails is reported as one that succeeded",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "StopOutcome { artifacts: std::mem::take(&mut self.done), failure }",
+  "new": "StopOutcome { artifacts: std::mem::take(&mut self.done), failure: failure.filter(|_| false) }",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_13_a_stop_that_fails"
+ },
+ {
+  "id": "SST-4",
+  "name": "KC-41: a failed stop is not a cleanup failure",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "failure.map_or(Ok(()), Err)",
+  "new": "failure.map_or(Ok(()), |_| Ok(()))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_41_a_failing_sink_stop_is_a_cleanup_failure"
+ },
+ {
+  "id": "SST-5",
+  "name": "HD-13: a capture whose data could not be written is listed by stop",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "self.queue.pop_front();\n                        return Err(error);",
+  "new": "return Err(error);",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_13_a_capture_whose_data_cannot"
+ },
+ {
+  "id": "SST-6",
+  "name": "KC-41: a stop that fails in step 4 leaves no failure",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "cleanup.and(stopped)",
+  "new": "cleanup.and(stopped.or(Ok(())))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "ka_12_an_abandoned_wakeup_drain_stops_the_sink"
  }
 ]

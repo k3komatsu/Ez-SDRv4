@@ -525,7 +525,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 129 of 313: #166 added `manifest::ScheduledCoercions` (Manifest envelope).
     // 115 of 272: before the freeze, the compile pipeline, the cleanup and stepping loops, admission's check set and the document checks became crate-private, visible to tests through `testing` (OV-23).
     // 115 of 271: `schema::file_name` (ExperimentSpec envelope) left: it knew one version for every document (OV-12b).
-    assert_eq!((new.len(), total), (115, 271), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 115 of 272: `module_api::StopOutcome` (cleanup policy) carries a Sink's finished artifacts beside its failure (MA-26).
+    assert_eq!((new.len(), total), (115, 272), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]
@@ -1015,7 +1016,7 @@ macro_rules! ma6_documents {
 }
 ma6_documents! {
     module_api::ProviderInstance, module_api::Requested, module_api::CoerceReport,
-    module_api::ModuleError, module_api::StopMode, module_api::StepOutcome,
+    module_api::ModuleError, module_api::StopMode, module_api::StepOutcome, module_api::StopOutcome,
     module_api::ExecutorDescriptor, module_api::IslandDecl, module_api::SinkDescriptor,
     module_api::LinkDescriptor, module_api::AuthorityDescriptor, plan::Fragment,
     plan::PrepareReport, time::TimePoint, manifest::ArtifactRef, stream::DataLinkDecl,
@@ -1042,6 +1043,7 @@ fn ma6_violations(sig: &syn::Signature, allowed: &BTreeSet<&str>) -> Vec<String>
                 syn::Type::Slice(_) => self.out.push("a slice".to_owned()),
                 syn::Type::FnPtr(_) => self.out.push("a bare fn".to_owned()),
                 syn::Type::ImplTrait(_) => self.out.push("impl Trait".to_owned()),
+                syn::Type::Tuple(t) if !t.elems.is_empty() => self.out.push("a tuple".to_owned()),
                 _ => {}
             }
             syn::visit::visit_type(self, t);
@@ -1121,12 +1123,13 @@ fn ma_06_role_signatures_name_only_documents_and_handles() {
         ("a closure", "fn f(&self, f: Box<dyn Fn(u32)>)"),
         ("an iterator", "fn f(&self) -> impl Iterator<Item = TimePoint>"),
         ("a bare fn", "fn f(&self, f: fn(u32))"),
+        ("a tuple", "fn f(&self) -> (StopMode, StopMode)"),
         ("a generic parameter", "fn f<T>(&self, x: T)"),
         ("a type outside the list", "fn f(&self, x: &String)"),
     ] {
         let sig: syn::Signature = syn::parse_str(sig).expect("parses");
         assert!(!ma6_violations(&sig, &allowed).is_empty(), "{what}");
     }
-    let fine: syn::Signature = syn::parse_str("fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError>").expect("parses");
+    let fine: syn::Signature = syn::parse_str("fn stop(&mut self, mode: StopMode) -> StopOutcome").expect("parses");
     assert!(ma6_violations(&fine, &allowed).is_empty());
 }

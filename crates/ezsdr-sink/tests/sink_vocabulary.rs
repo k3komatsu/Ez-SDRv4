@@ -108,9 +108,9 @@ impl ezsdr_kernel::module_api::Sink for DrainSink {
         Ok(ezsdr_kernel::module_api::StepOutcome { progressed: false })
     }
 
-    fn stop(&mut self, _mode: ezsdr_kernel::module_api::StopMode) -> Result<Vec<ezsdr_kernel::manifest::ArtifactRef>, ezsdr_kernel::module_api::ModuleError> {
+    fn stop(&mut self, _mode: ezsdr_kernel::module_api::StopMode) -> ezsdr_kernel::module_api::StopOutcome {
         self.drain();
-        Ok(Vec::new())
+        ezsdr_kernel::module_api::StopOutcome { artifacts: Vec::new(), failure: None }
     }
 
     fn cleanup(&mut self) {

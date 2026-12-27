@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ezsdr_acceptance::{experiments, responder, rig};
 use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
-use ezsdr_kernel::module_api::{ModuleError, StepOutcome, StopMode};
+use ezsdr_kernel::module_api::{ModuleError, StepOutcome, StopMode, StopOutcome};
 use ezsdr_kernel::run::{StopCause, Termination};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::stream::{BurstEnd, BurstRecord};
@@ -347,7 +347,7 @@ impl ezsdr_kernel::module_api::Sink for StopSpy {
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
         self.0.step(until)
     }
-    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+    fn stop(&mut self, mode: StopMode) -> StopOutcome {
         SINK_STOPS.lock().unwrap_or_else(|e| e.into_inner()).push(mode);
         self.0.stop(mode)
     }

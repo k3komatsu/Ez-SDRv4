@@ -14,7 +14,7 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A1 | KF F1, KA preliminary, RF-1, DF DP-1, X-01 | OV-12 lets no document grow; M11, K7 and R6 call added fields additive | **decided** (owner, 12-26; [reviews](additive-documents-dispositions.md)): an added optional member or alternative makes the next version, and a reader keeps the older ones (OV-12b). X-01's way, ignoring unknown members, is not taken (invariant 39). The rule is about documents; a Rust type with public fields or a closed enum still breaks its users when it grows, which is A20 |
 | A2 | KA K09, KF F5, RA R08, DA DP-07 | `Action::Command` and its template drop the verb's namespace, so two Vocabularies' `cancel` cannot be told apart | **decided** (owner, 12-26): `Command` and its template carry the required `ns`, and each receiver matches it |
 | A3 | KA K06, SF SIM-2 | A misspelt section (`radio.rf_envelop`, `sim.chanel`) is kept as information and its check never runs | **decided** (owner, 12-26): `validate` and `plan` refuse a section under a registered Vocabulary's prefix, or under `ezsdr`, that no rule reads (SB-31); any other stays information. With it: `ezsdr.rf_path` and an entry of `ezsdr.arm_order` refuse a member they do not know (found in the review of OV-12b) |
-| A4 | DA DP-04 | One failed `stop` of a Sink drops the artifacts it had already finished from the Manifest | **owner**, recommended: `stop` returns the finished artifacts and the failure together. Read: MA-26 states the loss as a rule |
+| A4 | DA DP-04 | One failed `stop` of a Sink drops the artifacts it had already finished from the Manifest | **decided** (owner, 12-27): `stop` returns the finished artifacts and its failure together, and the Manifest keeps both (MA-26) |
 | A5 | KF F4, X-12 | Inputs use the output type `ArtifactRef` and must carry three members KC-9 refuses (KL-27) | **owner**, recommended: a small `InputRef` |
 | A6 | DF DP-2 | A capture's `ArtifactRef` does not say whether its bytes are cf32 or sc16 | **owner**, recommended with A5: `contract`, optional |
 | A7 | KF F3 | A profile pins an exact Module version and a Spec a component's hash, so the first patch release refuses saved files | **owner**, recommended: both optional; written means exact |
@@ -44,6 +44,7 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A31 | RA R10, KF F9, KL-65 | The common start waits for unrelated streams, silently | **pass** on the rule (owner, 12-24). A warning can follow |
 | A32 | X-11 (1) | Past 1000 events of a row, captures carry no mark and look clean (KL-48) | **owner**. Not checked yet |
 | A33 | KF F10 | Small names: `UnknownKeyPrefix`, M11's text, `EpochRef` | **fix** the text; **owner** with A20 for the name; `EpochRef` **later** under A1 |
+| A34 | review of A4 (Neon) | A Sink's `stop` that a deadline abandoned can hand in its artifacts between `record_marks` and the Manifest's copy: such an artifact carries no mark (RS-30, KC-42) | **fix**, small: take the copy under the lock that marks it. Older than A4 |
 
 ## B. Before v4.0 has users: Radio, simulation, Python
 

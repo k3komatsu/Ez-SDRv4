@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use crate::hash::ContentHash;
 use crate::manifest::{ClocksSection, EventsSection, LinkRecord, Manifest, ModuleEntry, PrepareSection, RunSection, TerminationSection};
-use crate::module_api::{Fidelity, ModuleRef, ProfileRef, Provider, StopMode};
+use crate::module_api::{Fidelity, ModuleRef, ProfileRef, Provider, StopMode, StopOutcome};
 use crate::run::{CleanupFailure, CleanupMode, CleanupOps, CleanupStep, RunState, StopCause, Termination, run_cleanup};
 use crate::spec::{Ident, Namespace};
 use crate::time::ScheduleHandle;
@@ -384,28 +384,12 @@ impl CleanupOps for Ops {
                     done.insert(stop_consumer);
                 }
                 drop(done);
-                let stop_error = if needs_stop {
-                    match contain(|| guard.stop_consumer(current_stop_mode(&self.shared))) {
-                        Ok(artifacts) => {
-                            keep_artifacts(&self.shared, instance, artifacts);
-                            None
-                        }
-                        Err(error) => {
-                            super::pipeline::emit_device_lost(&self.shared, instance, &error);
-                            Some(error)
-                        }
-                    }
-                } else {
-                    None
-                };
+                let stopped = if needs_stop { finish_consumer(&self.shared, instance, &mut guard, current_stop_mode(&self.shared)) } else { Ok(()) };
                 let cleanup = contain(|| {
                     guard.cleanup();
                     Ok(())
                 });
-                match (cleanup, stop_error) {
-                    (Err(error), _) | (Ok(()), Some(error)) => Err(error),
-                    (Ok(()), None) => Ok(()),
-                }
+                cleanup.and(stopped)
             }
             CleanupStep::StopProviders => {
                 let Some(instance) = self.routed(fragment) else {
@@ -460,11 +444,7 @@ impl CleanupOps for Ops {
                 };
                 done.insert((step as u8, instance));
                 drop(done);
-                let result = contain(|| guard.stop_consumer(mode)).map(|artifacts| keep_artifacts(&self.shared, instance, artifacts));
-                if let Err(error) = &result {
-                    super::pipeline::emit_device_lost(&self.shared, instance, error);
-                }
-                result
+                finish_consumer(&self.shared, instance, &mut guard, mode)
             }
             CleanupStep::FlushEvents => {
                 // The cut drains first, so that an event a thread RS-8a gave up on emits during
@@ -509,6 +489,16 @@ fn record_marks(shared: &Shared) {
     }
 }
 
+/// Stops one consumer and keeps the artifacts it finished, whether or not the stop itself succeeded (MA-26, KC-41). One that panics returns none.
+fn finish_consumer(shared: &Shared, instance: Inst, guard: &mut CleanupGuard<'_>, mode: StopMode) -> Result<(), crate::module_api::ModuleError> {
+    let StopOutcome { artifacts, failure } = contain(|| Ok(guard.stop_consumer(mode))).unwrap_or_else(|panicked| StopOutcome { artifacts: Vec::new(), failure: Some(panicked) });
+    keep_artifacts(shared, instance, artifacts);
+    if let Some(error) = &failure {
+        super::pipeline::emit_device_lost(shared, instance, error);
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 /// RS-38: a Sink's artifacts are filed under its output; only a Sink returns any.
 fn keep_artifacts(shared: &Shared, instance: Inst, artifacts: Vec<crate::manifest::ArtifactRef>) {
     if let Inst::Sink(i) = instance {
@@ -532,11 +522,11 @@ enum CleanupGuard<'a> {
 }
 
 impl CleanupGuard<'_> {
-    fn stop_consumer(&mut self, mode: StopMode) -> Result<Vec<crate::manifest::ArtifactRef>, crate::module_api::ModuleError> {
+    fn stop_consumer(&mut self, mode: StopMode) -> StopOutcome {
         match self {
             Self::Sink(g) => g.stop(mode),
-            Self::Executor(g) => g.stop(mode).map(|()| Vec::new()),
-            Self::Provider(_) => Ok(Vec::new()),
+            Self::Executor(g) => StopOutcome { artifacts: Vec::new(), failure: g.stop(mode).err() },
+            Self::Provider(_) => StopOutcome { artifacts: Vec::new(), failure: None },
         }
     }
 

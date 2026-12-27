@@ -14,7 +14,7 @@ use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
     ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Executor, ExecutorDescriptor, Factories,
     GeneratedWaveform, IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink,
-    SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, UpdateClass, Version, VersionReq, step_until_quiescent,
+    SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, StopOutcome, UpdateClass, Version, VersionReq, step_until_quiescent,
 };
 use ezsdr_kernel::plan::{IslandContext, PrepareReport, admit_islands, check_cycles, check_effective_narrows};
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -720,7 +720,8 @@ fn ma_14a_reactor_emits_through_admit() {
 #[test]
 fn ma_26_sink_returns_partial_on_abort() {
     let mut sink = TestSink::new(cf32());
-    let refs = sink.stop(StopMode::Abort).expect("stop returns refs even on an abort");
+    let StopOutcome { artifacts: refs, failure } = sink.stop(StopMode::Abort);
+    assert_eq!(failure, None);
     assert!(refs[0].partial);
     assert!(*sink.aborted.lock().expect("lock"));
 }
@@ -1156,8 +1157,8 @@ impl Sink for StepLogger {
     fn step(&mut self, _until: TimePoint) -> Result<StepOutcome, ModuleError> {
         Ok(self.tick("sink"))
     }
-    fn stop(&mut self, _m: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
-        Ok(Vec::new())
+    fn stop(&mut self, _m: StopMode) -> StopOutcome {
+        StopOutcome { artifacts: Vec::new(), failure: None }
     }
     fn cleanup(&mut self) {}
 }

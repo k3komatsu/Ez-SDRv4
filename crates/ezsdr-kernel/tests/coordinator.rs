@@ -2847,7 +2847,9 @@ fn kc_41_a_failing_sink_stop_is_a_cleanup_failure() {
             .iter()
             .any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::DrainAndStopConsumers && failure.fragment.as_ref() == Some(&Ident::parse("rec").unwrap()))
     );
-    assert!(manifest.artifacts.is_empty());
+    // MA-26: the artifacts the Sink had finished stay in the Manifest beside the failure.
+    let kept: Vec<&str> = manifest.artifacts[&Ident::parse("rec").unwrap()].iter().map(|artifact| artifact.id.as_str()).collect();
+    assert_eq!(kept, ["rec_0"]);
 }
 
 #[test]
@@ -3497,11 +3499,14 @@ fn ka_12_an_abandoned_wakeup_drain_stops_the_sink_before_cleanup() {
     rig.manual = authority.manual();
     rig.assembly.authority = Box::new(authority.blocking_next_wakeup(gate.clone(), TimePoint::new(root, 1), &probe));
     rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).with_wakeups(&[1])));
-    rig.assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe)));
+    rig.assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).failing_stop()));
     rig.assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
 
     let manifest = start_spec_run(&spec, &profile, rig.assembly).unwrap().finish_checked();
     assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::DrainAndStopConsumers && failure.timed_out));
+    // KC-41: the stop of step 4 fails, and the Manifest has both its failure and what the Sink had finished.
+    assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::RestoreBaseline && failure.reason.contains("test: sink stop failed")));
+    assert_eq!(manifest.artifacts[&Ident::parse("rec").unwrap()].len(), 1);
     let lines = probe.lines();
     let stop = lines.iter().position(|line| line == "rec:stop:Orderly").unwrap_or_else(|| panic!("fallback drain_and_stop_consumers was skipped: {lines:?}"));
     let cleanup = lines.iter().position(|line| line == "rec:cleanup").unwrap_or_else(|| panic!("Sink cleanup was skipped: {lines:?}"));
@@ -3676,9 +3681,9 @@ impl ezsdr_kernel::module_api::Sink for ForeverSink {
         self.steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(ezsdr_kernel::module_api::StepOutcome { progressed: true })
     }
-    fn stop(&mut self, _m: ezsdr_kernel::module_api::StopMode) -> Result<Vec<ezsdr_kernel::manifest::ArtifactRef>, ezsdr_kernel::module_api::ModuleError> {
+    fn stop(&mut self, _m: ezsdr_kernel::module_api::StopMode) -> ezsdr_kernel::module_api::StopOutcome {
         self.probe.record("forever:stop");
-        Ok(Vec::new())
+        ezsdr_kernel::module_api::StopOutcome { artifacts: Vec::new(), failure: None }
     }
     fn cleanup(&mut self) {}
 }
@@ -4351,7 +4356,7 @@ impl ezsdr_kernel::module_api::Sink for CountingPrepareSink {
     fn step(&mut self, t: TimePoint) -> Result<ezsdr_kernel::module_api::StepOutcome, ezsdr_kernel::module_api::ModuleError> {
         self.0.step(t)
     }
-    fn stop(&mut self, m: ezsdr_kernel::module_api::StopMode) -> Result<Vec<ezsdr_kernel::manifest::ArtifactRef>, ezsdr_kernel::module_api::ModuleError> {
+    fn stop(&mut self, m: ezsdr_kernel::module_api::StopMode) -> ezsdr_kernel::module_api::StopOutcome {
         self.0.stop(m)
     }
     fn cleanup(&mut self) {

@@ -264,8 +264,8 @@
   "id": "D28",
   "name": "HD-15 the Sink reports every capture as complete",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "            let meta = sigmf_meta(map, rate, contract, partial).map_err(ModuleError::rejected)?;",
-  "new": "            let meta = sigmf_meta(map, rate, contract, false).map_err(ModuleError::rejected)?;",
+  "old": "let meta = sigmf_meta(map, rate, contract, partial)",
+  "new": "let meta = sigmf_meta(map, rate, contract, false)",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_15_a_partial_capture_has_metadata"

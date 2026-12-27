@@ -1,9 +1,9 @@
 use std::sync::MutexGuard;
 
 use crate::event::{Action, DeliveryBound, Event, EventCollector, EventKind, EventSink, Tagged, Taken, Verdict};
-use crate::manifest::ArtifactRef;
 use crate::module_api::{
     CoerceReport, Executor, ExecutorDescriptor, ModuleError, ModuleErrorKind, PrepareContext, Provider, ProviderInstance, Requested, Sink, StepOutcome, SteppedInstance, SteppedRef, StopMode,
+    StopOutcome,
 };
 use crate::plan::{Fragment, PrepareReport};
 use crate::policy::{Policy, Reaction};
@@ -102,7 +102,7 @@ impl Sink for Watch<'_, dyn Sink> {
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
         guard_step(self.inst, self.fault, || self.inner.step(until))
     }
-    fn stop(&mut self, mode: StopMode) -> Result<Vec<ArtifactRef>, ModuleError> {
+    fn stop(&mut self, mode: StopMode) -> StopOutcome {
         self.inner.stop(mode)
     }
     fn cleanup(&mut self) {
