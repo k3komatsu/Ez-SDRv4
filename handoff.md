@@ -56,7 +56,7 @@
 | Provider の id 名乗り重複 | 拒否時の id 付与が MockRadio・UHD に約 15 か所ずつ | 3 つ目の radio Provider 実装時（52 §2d #8） |
 | 規則ごとの確認への記録 | TM-21 budget/block period 比較未実装；TM-16c paced Authority 未固定；SC-29 SOB なし/あり time jump 未固定；Authority panic 扱い；RM-8 `number()` の 2^53 超整数（#124 Terra）；`RunStateMachine` の HostClock 呼び出し箇所（KC-24a）；KC-24 手順 10/12 文言差 | 凍結前の全規則確認（§4） |
 | server の小さな文言 | `Ran.path` doc/schema に「書けなかったときは無い」を追記可（第 6 監査） | 任意 |
-| 後の phase へ | Session replay・artifact store（frontend）；Phase 2 test ceilings（[implementation-notes.md](plan/phase2/implementation-notes.md)）；#130 装置ごとの RM-32 | Phase 11+ |
+| 後の phase へ | artifact store（frontend）；Phase 2 test ceilings（[implementation-notes.md](plan/phase2/implementation-notes.md)）；#130 装置ごとの RM-32 | Phase 11+ |
 | GitHub Pages | https://k3komatsu.github.io/Ez-SDRv4/ の更新は owner 依頼時のみ（[AGENTS.md](AGENTS.md) §1） | owner |
 | v3 → v4 の残り | (1) ghcr の `ezsdr:latest` 名の衝突解決；(2) v3 README の `k3kaimu`/`k3komatsu` 確認；(3) v3 README に `Ez-SDRv4` への 1 行追加 | v4 リリース前（owner） |
 
@@ -68,12 +68,12 @@
 - [x] Kernel の約束を厳密さ 3 分類へ整理（owner 2026-12-08）． → 済み：証拠生成なのに必須だったのは capture の hash だけで，省略可にした（owner 12-25．[35](plan/maintenance/35-freeze-checks.md) Item 4）．
 - [x] OV・PO 規則を `design/` へ移すか決定． → 済み（12-25）：公開後も効くものを番号を変えずに [design/00](design/00-documents-and-crates.md) へ移した．phase の進め方だけの規則（OV-5〜7，PO-1・9・10・12）は計画書に残す．
 - [x] MA-16a の公開 API 許可リスト（`kernel_surface_allow.txt`）と `Admitter::admit` 表面の見直し． → 済み（12-25）：Kernel 内部の 40 個を公開から外し，試験には `testing` で見せる（許可リストは 272 個）．
-- [x] RS-20（Session の再実行）． → 済み（12-25）：約束は残し，再実行を作る側（Kernel の外）の義務にした．使われていない処理と `RunError` の 2 つを消した．操作の記録に波形の hash（`waveform`）を足した．
+- [x] RS-20（Session の再実行）． → 済み（12-25）：約束は残し，再実行を作る側（Kernel の外）の義務にした（12-27 に約束ごと取り下げ）．使われていない処理と `RunError` の 2 つを消した．操作の記録に波形の hash（`waveform`）を足した．
 - [x] 文書種別ごとの対応版設定． → 済み（12-25）：Spec，BindingProfile，session_spec，Manifest がそれぞれ自分の版の組で確かめる（SB-47）．
 - [ ] Kernel API を `4.0.0` に，`schema::FROZEN`（`schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．
 - [x] 凍結後 OV-12 の機械ガード． → 済み（12-25）：`EZSDR_UPDATE_SCHEMAS=1` は，凍結後は形の変わる書き換えを断る．
 - [x] 生成器見渡し：純粋規則 crate（`ezsdr-radio` 等）を crate ごとに `sweep_mutants.py`（`simq` 下）で流し生き残りを仕分け（workspace 全体は 14.7 h のため流さない，52 D1）． → 済み（12-25）：`ezsdr-sim`・`ezsdr-radio`．製品の不具合 2 件を直した（[記録](plan/maintenance/reviews/sweep-2026-12.md)）．
-- [x] 凍結定義に「Kernel major なしで凍結後に外してよい拒否」一覧を明記（少なくとも 9 件：`cross_process: true` Link [MA-28]，Island `affinity`/`rt_policy` [KC-2a]，`RealtimeEmulation` [KC-2]，装置律速の子 Run [KC-37a]，MA-22 resource 単位循環，Simulation Authority の主 root 外 `next_wakeup` [MA-29/KC-30]，Island ごと data thread [NX-14]，NX-13 `prepare` 拒否，data thread 外 Executor）． → 済み：OV-12a（owner 12-16，[35-freeze-checks](plan/maintenance/35-freeze-checks.md)）．
+- [x] 凍結定義に「Kernel major なしで凍結後に外してよい拒否」一覧を明記（少なくとも 9 件：`cross_process: true` Link [MA-28]，Island `affinity`/`rt_policy` [KC-2a]，`RealtimeEmulation` [KC-2]，装置律速の子 Run [KC-37a]，MA-22 resource 単位循環，Simulation Authority の主 root 外 `next_wakeup` [MA-29/KC-30]，Island ごと data thread [NX-14]，NX-13 `prepare` 拒否，data thread 外 Executor）． → 済み：OV-12a（12-16 の一覧を，12-27 に条件へ置き換え．[35-freeze-checks](plan/maintenance/35-freeze-checks.md)）．
 - [x] 独自伝搬路モデル（`ezsdr-sim` trait）の出所（id＋実装 hash）を Kernel 無変更で Manifest に残せることを確認． → 済み：変更不要（Provider 節 RS-39 に model＋impl hash，[35](plan/maintenance/35-freeze-checks.md)）．
 - [x] MockRadio と FakeDevice の送信経路二重実装． → まとめない（12-25，[理由](plan/maintenance/reviews/tx-path-merge.md)）：両者に同じ規則の二重実装はなく，残る重なり（MockRadio と UHD Module の送信受付，片側約 300 行）は Kernel の外なので凍結後でもまとめられる．
 - [x] 将来の設定エディタ（[34-future-config-editor.md](plan/maintenance/34-future-config-editor.md)）のために Kernel 型変更が不要であることを確認． → 済み：凍結前の Kernel 型変更は不要（[35](plan/maintenance/35-freeze-checks.md)）．

@@ -543,7 +543,7 @@
       "description": "What happened (RS-15)."
     },
     "seq": {
-      "description": "Dense: a rejected Action occupies one too, because a log with holes cannot\nbe replayed or audited (RS-15).",
+      "description": "Dense: a rejected Action occupies one too, because a log with holes cannot\nbe audited (RS-15).",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"

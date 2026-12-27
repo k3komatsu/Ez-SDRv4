@@ -58,7 +58,8 @@ pub trait TimeAuthority: Send + Sync {
     /// KG-9 amends it).
     fn schedule(&self, t: TimePoint, f: Box<dyn FnOnce(TimePoint) + Send>) -> Result<ScheduleHandle, TimeError>;
 
-    /// Removes a pending callback, reporting whether it was still pending (TM-16c).
+    /// Removes a pending callback, reporting whether it was still pending (TM-16c). A handle
+    /// means something only to the Authority that returned it: another may cancel a callback of its own.
     fn cancel(&self, h: ScheduleHandle) -> bool;
 }
 

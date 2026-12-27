@@ -14,7 +14,7 @@ use crate::id::DataLinkId;
 pub enum BackPressure {
     /// Publishing is refused as full and nothing is ever dropped.
     /// The name is the Vision's; the policy produces back-pressure through a
-    /// refusal the producer must honour, not through a parked thread (SC-20a).
+    /// refusal the producer must honour, not by waiting for room (SC-20a).
     Block,
     /// The oldest queued block is evicted (SC-20).
     DropOldest,
@@ -111,13 +111,13 @@ impl DropCarry {
     }
 }
 
-/// One end-to-end block queue. `publish` never parks: a step-driven Island cannot
-/// afford a parking publish, and a [`PublishOutcome::Full`] that could never be
+/// One end-to-end block queue. `publish` never waits for room: a step-driven Island
+/// cannot afford to, and a [`PublishOutcome::Full`] that could never be
 /// observed would be dead (SC-20a, decision S9).
 ///
 /// Rule: SC-19, SC-20, SC-20a, SC-20b.
 pub trait DataLink: Send + Sync {
-    /// Queues a block, reporting what happened. Never parks (SC-20, SC-20a).
+    /// Queues a block, reporting what happened. Never waits for room (SC-20, SC-20a).
     fn publish(&self, b: BlockRef) -> PublishOutcome;
     /// The next queued block, if any, with what was dropped immediately before it in
     /// stream order (SC-20, SC-20b).

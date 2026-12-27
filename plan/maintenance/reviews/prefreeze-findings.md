@@ -18,33 +18,34 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A5 | KF F4, X-12 | Inputs use the output type `ArtifactRef` and must carry three members KC-9 refuses (KL-27) | **decided** (owner, 12-27): a small `InputRef` |
 | A6 | DF DP-2 | A capture's `ArtifactRef` does not say whether its bytes are cf32 or sc16 | **decided** (owner, 12-27): `contract`, optional, written by the capture Sink |
 | A7 | KF F3 | A profile pins an exact Module version and a Spec a component's hash, so the first patch release refuses saved files | **owner**, recommended: both optional; written means exact |
-| A8 | KA K10, DA DP-05, X-02 | A Link's memory-domain pairs count in both directions, and equal domains pass without asking the Link | **owner**, recommended: ordered pairs, equality declared too. Read. The host Link already declares its pair |
-| A9 | KA K01, KF F8 | `ResourceReq.needs` reserves a resource and tells nobody which | **owner**, recommended: remove (additive again under A1) |
-| A10 | KF F8, DF DP-6 | Detached Leases, `Adopt` and `Renew` have no way in: the only server refuses them | **owner**, recommended: remove from v4.0, the `lease` of `connect` too |
+| A8 | KA K10, DA DP-05, X-02 | A Link's memory-domain pairs count in both directions, and equal domains pass without asking the Link | **decided** (owner, 2026-12-27): only the ordered pairs a Link declares. Not built yet |
+| A9 | KA K01, KF F8 | `ResourceReq.needs` reserves a resource and tells nobody which | **decided** (owner, 2026-12-27): `needs` is removed. Not built yet |
+| A10 | KF F8, DF DP-6 | Detached Leases, `Adopt` and `Renew` have no way in: the only server refuses them | **decided** (owner, 2026-12-27): the detached Lease leaves v4.0. Not built yet |
 | A11 | KA K07, RA (users), SA SIM-11, DF DP-9, X-03 | After a refused change the getter and later checks read the refused value (KL-23) | **owner**. A rename (`last_admitted`) is the least; whether a refusal at receipt restores the old value needs a design note |
 | A12 | KA K08 | A schedule entry cannot name the stream clock it counts in (KL-26) | **later** under A1 (an optional member); **owner** if A1 is declined |
-| A13 | KA K11, SA SIM-08, KF F7, X-07 | A Session's record cannot reproduce a Run exactly: advances, child horizons and action references are missing | **owner**, recommended: RS-20 promises that the admitted actions can be submitted again, not the same Run |
-| A14 | KA K12, DA DP-06 | SC-9 and SC-20a promise a path with no allocation and no parking; the shipped path allocates and locks | **owner**, recommended: promise that a publish never waits for a consumer; allocation is each Module's performance contract |
+| A13 | KA K11, SA SIM-08, KF F7, X-07 | A Session's record cannot reproduce a Run exactly: advances, child horizons and action references are missing | **decided** (owner, 2026-12-27): RS-20 is withdrawn; the log is for checking what was done |
+| A14 | KA K12, DA DP-06 | SC-9 and SC-20a promise a path with no allocation and no parking; the shipped path allocates and locks | **decided** (owner, 2026-12-27): the texts say what holds |
 | A15 | KA K13 | `host_bytes()` returns the whole slot, stale bytes of an earlier block behind a short one | **fix**. Read: the slot's length is returned. Check whether SC-10a allows it as written |
-| A16 | RA R01 | `BurstRecord.wraps` saturates at `u32::MAX`: 43 s for a two-sample repeat at 200 MS/s. The tracker belongs to the Radio Vocabulary | **owner** for the counter's width (recommended: `u64`, `blocks` too). Read. **pass** on the move: S11's sharing works where it is |
-| A17 | KA K04 | `Max(3)` picks 3, `Range { max: 3 }` picks 1 | **owner**, recommended: one selection rule. KF read the two as different requests; to be settled in the owner's question |
-| A18 | KA K03 | The scan for placement words refuses innocent names (`environment`, `island`) and can be bypassed | **owner**, recommended: remove it, once the closed types are shown to refuse the same documents |
-| A19 | SA SIM-01 | `arm_after` and `ezsdr.arm_order` say one thing twice, and a dangling `arm_after` is dropped silently | **owner**, recommended: remove `arm_after`; check multi-radio profiles first |
-| A20 | KF F2, SF SIM-5 | Module authors build descriptors by literal, so an added field breaks them | **owner** by its size, recommended: `#[non_exhaustive]` and constructors |
+| A16 | RA R01 | `BurstRecord.wraps` saturates at `u32::MAX`: 43 s for a two-sample repeat at 200 MS/s. The tracker belongs to the Radio Vocabulary | **decided** (owner, 2026-12-27): both counts become 64 bit. Not built yet |
+| A17 | KA K04 | `Max(3)` picks 3, `Range { max: 3 }` picks 1 | **decided** (owner, 2026-12-27): `nearest` with bounds, `range` only filters, `min` and `max` go. Not built yet |
+| A18 | KA K03 | The scan for placement words refuses innocent names (`environment`, `island`) and can be bypassed | **decided** (owner, 2026-12-27): the scan for six words goes. Not built yet |
+| A19 | SA SIM-01 | `arm_after` and `ezsdr.arm_order` say one thing twice, and a dangling `arm_after` is dropped silently | **decided** (owner, 2026-12-27): `ezsdr.arm_order` only. Not built yet |
+| A20 | KF F2, SF SIM-5 | Module authors build descriptors by literal, so an added field breaks them | **decided** (owner, 2026-12-27): `#[non_exhaustive]` and `new` on the types that can grow. Not built yet |
 | A21 | RA R09 | `validate` admits a scheduled retune that every radio refuses, and the Run goes on | **later** under A1: an optional member of `KeyDecl`. KL-35 names the symptom |
-| A22 | KF F6, X-06 | The instant of an untimed action is recorded as a coercion of a key that does not exist, without its clock | **owner**, recommended: an `at` in the outcome |
-| A23 | DA DP-08 | An Executor's components can take no command, and OV-12a does not list that refusal | **owner**, one line in OV-12a |
-| A24 | SA SIM-09 | A `ScheduleHandle` of one Authority can cancel another's callback | **owner** by its size; small. Not checked yet |
+| A22 | KF F6, X-06 | The instant of an untimed action is recorded as a coercion of a key that does not exist, without its clock | **decided** (owner, 2026-12-27): `at` in the outcome. Not built yet |
+| A23 | DA DP-08 | An Executor's components can take no command, and OV-12a does not list that refusal | **decided** (owner, 2026-12-27): OV-12a's list becomes conditions, his idea (four; the reviews added the fifth, which he confirmed); this is one of its examples |
+| A24 | SA SIM-09 | A `ScheduleHandle` of one Authority can cancel another's callback | **decided** (orchestrator, 2026-12-27): TM-16c says a handle is its Authority's; the type joins A20, so that a check can follow |
 | A25 | X-04 | A hot event's payload stands in the Manifest as an array of bytes | **owner**. Not checked yet; a decoder per kind would remove three schemas |
 | A26 | X-05 | `Binding.selector` cannot hold a table of channels | **pass**: `environment` can (KA, SA and KF agree that #169 needs no Kernel change) |
 | A27 | X-02 | A GPU buffer has no owner that hears the last reference drop, and memory domains have no kind | **later**: `SampleBlock`'s fields are private, so an owner can be added (KA, SA) |
-| A28 | X-10 | `Executor::step` names no Island; OV-12a ties another thread to `affinity`/`rt_policy` | **owner** together with A23, as text of OV-12a |
+| A28 | X-10 | `Executor::step` names no Island; OV-12a ties another thread to `affinity`/`rt_policy` | **decided** with A23 |
 | A29 | X-09 | `HardwareTimed` has no user; `deterministic` is claimed unconditionally; a scheduled Stop and a later start | **pass** on the class (the timed retune needs it, [38](../38-timed-retune.md)); the Stop order is KL-35; `deterministic` with A13 |
 | A30 | KA K02 | A plan is validated twice | **later**: internal since the stages left the public API; SB-39's text needs a look |
 | A31 | RA R10, KF F9, KL-65 | The common start waits for unrelated streams, silently | **pass** on the rule (owner, 12-24). A warning can follow |
 | A32 | X-11 (1) | Past 1000 events of a row, captures carry no mark and look clean (KL-48) | **owner**. Not checked yet |
 | A33 | KF F10 | Small names: `UnknownKeyPrefix`, M11's text, `EpochRef` | **fix** the text; **owner** with A20 for the name; `EpochRef` **later** under A1 |
 | A34 | review of A4 (Neon) | A Sink's `stop` that a deadline abandoned can hand in its artifacts between `record_marks` and the Manifest's copy: such an artifact carries no mark (RS-30, KC-42) | **fix**, small: take the copy under the lock that marks it. Older than A4 |
+| A35 | re-check of A23 (Neon) | OV-12b counts only a new optional member or alternative as additive, so a wider range of a value a document holds (`delivered_per_source_kind` past 100 000, a `NodeId` other than 0 for several nodes) would be a Kernel major | **owner**, before the freeze: whether a wider range is additive too |
 
 ## B. Before v4.0 has users: Radio, simulation, Python
 

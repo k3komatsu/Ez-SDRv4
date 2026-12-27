@@ -131,7 +131,7 @@ pub enum Outcome {
 #[serde(deny_unknown_fields)]
 pub struct LogEntry {
     /// Dense: a rejected Action occupies one too, because a log with holes cannot
-    /// be replayed or audited (RS-15).
+    /// be audited (RS-15).
     pub seq: u32,
     /// The Run-time instant at which it arrived (RS-15).
     pub time: TimePoint,
@@ -252,9 +252,7 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                     // is what made §61's `capture(n, at:)` lose its time.
                     // The value comes from the action, and the Kernel supplies none.
                     // A default was a Vocabulary meaning living in Core (OV-21), and
-                    // it was also invisible to RS-20's reproduction of a Run, which
-                    // reads the logged `SessionAction` and would have taken the value
-                    // from the Kernel's version rather than from the log (D46).
+                    // the log would not have held it (D46).
                     // RS-52 (item 3): the class is admission's to read, from the
                     // target's own declaration.
                     let value = params.get(key).cloned().ok_or_else(|| reject("ezsdr.vocabulary", format!("RS-14: verb {verb} sets {key} and the action carries no value for it")))?;
@@ -481,9 +479,8 @@ mod tests {
     fn rs_14_the_kernel_supplies_no_vocabulary_value_or_late_policy() {
         // RS-14 with OV-21: the Kernel learns no Vocabulary word, and `compile` was
         // supplying two — the value a `capture` verb sets and the late policy of every
-        // Session-compiled burst. The value is worse than a tier violation: RS-20
-        // reproduces a Run from the logged `SessionAction`, so a value the Kernel
-        // invented is a value the log does not carry (finding D46).
+        // Session-compiled burst. The value is worse than a tier violation: one
+        // the Kernel invented is a value the log does not carry (finding D46).
         let reg = registry();
         let without = SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: Some(t(100)), params: BTreeMap::new() };
         let violations = compile(&without, &reg, t(0), None).expect_err("no value, and the Kernel invents none");

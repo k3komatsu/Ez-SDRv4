@@ -278,10 +278,10 @@ The numbered rules below are cited by number; each is now stated by the rules it
 | RX 2 | Validity is per channel and constant within a block | SC-14, SC-31d |
 | RX 3 | Block length is not guaranteed | SC-15 |
 | RX 4 | The full-scale convention is a contract attribute | SC-4 |
-| RX 5 | Immutable, reference-counted, pool-allocated; fan-out shares the reference; no allocation on the real-time path | SC-9, SC-11, SC-22 |
+| RX 5 | Immutable, reference-counted, pool-allocated; fan-out shares the reference | SC-9, SC-11, SC-22 |
 | RX 6 | Buffers are handles tagged with a memory domain; no raw host slices | SC-6…SC-8 |
 | RX 7 | Transmit blocks carry their first sample's target time, in continuous mode too | SC-23 |
-| RX 8 | Every link declares a policy and a capacity; `block` is back-pressure by refusal, not a parked thread; Sink links are drop-class | SC-19…SC-21 |
+| RX 8 | Every link declares a policy and a capacity; `block` is back-pressure by refusal, not a wait for room; Sink links are drop-class | SC-19…SC-21 |
 
 A Mock may deliver any block length and should offer a length-jitter option, so that a Processor assuming a fixed block size fails in simulation, and MockRadio saturates as the device's `sc16` quantizer does (MR-36).
 

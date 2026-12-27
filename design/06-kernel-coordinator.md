@@ -4,7 +4,7 @@
 |---|---|
 | Status | Accepted 2026-09-24 (Gate P) and ratified 2026-09-25 (Gate X; [`plan/phase2/00-overview.md`](../plan/phase2/00-overview.md) §11). Normative for `ezsdr-kernel`. Its amendments are listed in the closing Changes table. |
 | Scope | (a) KA-1…KA-22, the Kernel amendments to specs 01–05 and OV-23, each kept as a stub that names the rules it amended (§2); (b) the coordinator, `ezsdr-kernel::coordinator`, which drives one Run end to end — a Spec Run, a Session or a child Run (KC-37a) — in the Simulation class and in the device-paced classes HardwareInLoop and Hardware (KC-2). |
-| Not in scope | RealtimeEmulation (refused, KC-2); a child Run of a device-paced Session (refused, KC-37a); session replay; the update classes, whose one home is spec 05 §5 (§10); the Radio Model's content (spec 07). |
+| Not in scope | RealtimeEmulation (refused, KC-2); a child Run of a device-paced Session (refused, KC-37a); the update classes, whose one home is spec 05 §5 (§10); the Radio Model's content (spec 07). |
 | Depends on | Specs 01–05; [`plan/phase2/00-overview.md`](../plan/phase2/00-overview.md) §4 Y1–Y14. |
 | Modal verbs | "must" and "must not" are normative (OV-4a). |
 
