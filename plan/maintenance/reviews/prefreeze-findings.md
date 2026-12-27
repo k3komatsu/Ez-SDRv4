@@ -15,8 +15,8 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A2 | KA K09, KF F5, RA R08, DA DP-07 | `Action::Command` and its template drop the verb's namespace, so two Vocabularies' `cancel` cannot be told apart | **decided** (owner, 12-26): `Command` and its template carry the required `ns`, and each receiver matches it |
 | A3 | KA K06, SF SIM-2 | A misspelt section (`radio.rf_envelop`, `sim.chanel`) is kept as information and its check never runs | **decided** (owner, 12-26): `validate` and `plan` refuse a section under a registered Vocabulary's prefix, or under `ezsdr`, that no rule reads (SB-31); any other stays information. With it: `ezsdr.rf_path` and an entry of `ezsdr.arm_order` refuse a member they do not know (found in the review of OV-12b) |
 | A4 | DA DP-04 | One failed `stop` of a Sink drops the artifacts it had already finished from the Manifest | **decided** (owner, 12-27): `stop` returns the finished artifacts and its failure together, and the Manifest keeps both (MA-26) |
-| A5 | KF F4, X-12 | Inputs use the output type `ArtifactRef` and must carry three members KC-9 refuses (KL-27) | **owner**, recommended: a small `InputRef` |
-| A6 | DF DP-2 | A capture's `ArtifactRef` does not say whether its bytes are cf32 or sc16 | **owner**, recommended with A5: `contract`, optional |
+| A5 | KF F4, X-12 | Inputs use the output type `ArtifactRef` and must carry three members KC-9 refuses (KL-27) | **decided** (owner, 12-27): a small `InputRef` |
+| A6 | DF DP-2 | A capture's `ArtifactRef` does not say whether its bytes are cf32 or sc16 | **decided** (owner, 12-27): `contract`, optional, written by the capture Sink |
 | A7 | KF F3 | A profile pins an exact Module version and a Spec a component's hash, so the first patch release refuses saved files | **owner**, recommended: both optional; written means exact |
 | A8 | KA K10, DA DP-05, X-02 | A Link's memory-domain pairs count in both directions, and equal domains pass without asking the Link | **owner**, recommended: ordered pairs, equality declared too. Read. The host Link already declares its pair |
 | A9 | KA K01, KF F8 | `ResourceReq.needs` reserves a resource and tells nobody which | **owner**, recommended: remove (additive again under A1) |
@@ -70,6 +70,31 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | B18 | SF SIM-9 | A 64-bit seed does not survive a browser | **owner** with B13 |
 | B19 | DA DP-11 | An artifact of another Session can take a capture of this one from memory | **owner** by its URI's spelling, recommended |
 | B20 | DF DP-4, DP-11, DP-13 | `pieces` hides a timeout; Ctrl-C ends the Session; keywords that only raise | **owner**, one question |
+
+## D. Silent results and guesses (search of 2026-12-27)
+
+The owner doubted that the silent cases above (A11, A32, B3, B4, B5) are all of them. Six read-only searches by code reading, nothing run: [Python](silent-python.md) (P), [documents](silent-documents.md) (F), [USRP](silent-usrp.md) (U), [data](silent-data.md) (C), [record and simulation](silent-record-sim.md) (R), and [the known limitations sorted by cause](silent-limitations.md) (L).
+Order (owner, 12-27): table A first, then this table with B, the most harmful first. "Read" means as above. A refusal that is new to a running script belongs before v4.0; a warning can follow.
+
+| # | Findings | The claim | View |
+|---|---|---|---|
+| D1 | F1, P5 | `waveform()` drops the channel count, so a Spec's one-channel waveform on a two-channel stream is split between the channels | **owner**, with A5: an optional `channels` on the input, checked by the radio. Read |
+| D2 | P2, U1, C1, R3 | A transmit component beyond full scale is clipped; the Mock counts it, the USRP Module does not, Python says nothing | **owner**. Read: no count in the UHD Module |
+| D3 | P3, C2 | `capture()` returns a plain array for a capture the Run marked (underflow, late burst); the SigMF file has no marks | **owner**, with D4 to D6 as one question: what Python must say. Read: no reader looks at `marks` |
+| D4 | R1 | A Run whose cleanup failed ends `completed`; Python never reads `cleanup_failures` | **owner**, with D3. Read |
+| D5 | P6, F2, U5 | `coercion: warn`, the default, warns only in the Manifest | **owner**, with D3. Read |
+| D6 | P9 | A late transmit instant is moved and `repeat` returns as if it were met | **owner**, with D3 and B4. Not checked yet |
+| D7 | P1 | `sdr.rx.frequency = x` or a misspelt attribute is accepted, sends nothing and reads back | **owner**, recommended: refuse. The assignment and the read-back were run |
+| D8 | P4, P7, P8, P10 | A fractional sample count is truncated; `wait_for` accepts a kind that does not exist and has one cursor for all kinds; `aligned()` skips `stop` and `set` | **owner**, one question. Read: the truncation and the cursor |
+| D9 | U2 | `allowed_bands` judges the carrier only; the signal can reach half its rate outside | **owner**. Read. A stricter check refuses profiles that run today |
+| D10 | U3 | The LO's lock is never read; an unlocked tune gives a clean Run | **owner** by its refusal, recommended. Read, also in UHD; never seen on the bench |
+| D11 | U4 | A send that comes up short ends a repeat for good; only a Manifest row tells | **owner** for the event, recommended. Not checked yet |
+| D12 | F3, R2, L KL-20 | `sim.*` in a USRP profile, or aimed at a name that takes no fault, is accepted and applied by nobody | **owner**, recommended: refuse |
+| D13 | F4, F6, F7, F8 | `ezsdr.capture`, an Executor binding's `selector` and `profile`, extra `params` of a capture and `resources.<name>.extensions` do nothing | **owner** with A9, A10 and B9: remove or refuse. Not checked yet |
+| D14 | F5 | A radio without `ezsdr.rf_path` is recorded as `hardware_in_loop` | **owner**. Not checked yet |
+| D15 | C3, C4 | A channel invalid at a capture's start has no SigMF annotation; a request not started when the Run ends vanishes | Not checked yet |
+| D16 | R4, R5, L KL-18(a) | A random transmit stage becomes periodic on a repeat; `noise_dbfs` is not at the receiver's output; a fault shifts all later noise | **owner** with B12 and B14. Not checked yet |
+| D17 | L | 22 of the 59 known limitations have a cause in our own design. Beyond the rows of A, B and D: KL-35 (a scheduled restart passes `validate`), KL-61 (DC removal cannot be turned off), KL-16, KL-66 (#168), KL-14, KL-58, KL-64, KL-53, KL-24, KL-8, KL-28, KL-30 | To be checked one by one; the report names those it wants before v4.0 |
 
 ## C. Can follow v4.0
 
