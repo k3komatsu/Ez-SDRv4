@@ -87,11 +87,24 @@ pub(super) fn admit_with(
             return Err(vec![violation("ezsdr.target", crate::event::component_command_refusal(component))]);
         }
     }
+    // 3b. a Command's verb is one its Vocabulary declares as a Command, so a Module's mistyped one is refused like a scheduled one (SB-16).
+    if let PendingAction::Action(Action::Command { ns, verb, .. }) = &input {
+        if let Some(refusal) = shared.ctx.registry.undeclared_command(ns, verb) {
+            return Err(vec![violation("ezsdr.vocabulary", format!("KC-24: {refusal}"))]);
+        }
+    }
     // 4. (withdrawn: SB-9a; the number stays so that SB-6's citations of steps 5-13 hold)
     // 5. the declaration's update class, and for a Module's finished Action the
     // class it states (RS-52, SB-2, MA-35). A class-pending request is completed
     // here, from the Spec's declaration, and a fixed or missing one is refused with
     // the same violation a finished Action's mismatching class gets.
+    let kind = match origin {
+        Origin::Session => "vocabulary",
+        _ => "command",
+    };
+    let no_class = |target: &Target, key: &Key, value: &Value| {
+        vec![violation_with("ezsdr.update_class", key, value, format!("RS-52: {key} declares no update class{}", shared.ctx.registry.operation_hint(target, key, kind)))]
+    };
     let mut action = match input {
         PendingAction::Action(action) => {
             if let Action::UpdateParameter { target, key, value, class, .. } = &action {
@@ -103,14 +116,14 @@ pub(super) fn admit_with(
                 match shared.ctx.spec.declared_class(target, key, &shared.ctx.registry) {
                     Some(declared) if declared == *class => {}
                     Some(declared) => return Err(vec![violation_with("ezsdr.update_class", key, value, format!("RS-52: update states {class:?} for {key}, which declares {declared:?}"))]),
-                    None => return Err(vec![violation_with("ezsdr.update_class", key, value, format!("RS-52: {key} declares no update class"))]),
+                    None => return Err(no_class(target, key, value)),
                 }
             }
             action
         }
         PendingAction::Update(pending) => {
             let Some(class) = shared.ctx.spec.declared_class(&pending.target, &pending.key, &shared.ctx.registry) else {
-                return Err(vec![violation_with("ezsdr.update_class", &pending.key, &pending.value, format!("RS-52: {} declares no update class", pending.key))]);
+                return Err(no_class(&pending.target, &pending.key, &pending.value));
             };
             Action::UpdateParameter { target: pending.target, key: pending.key, value: pending.value, class, at: pending.at }
         }

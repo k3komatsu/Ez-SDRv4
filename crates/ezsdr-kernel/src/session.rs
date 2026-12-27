@@ -177,8 +177,8 @@ pub(crate) enum ControlOp {
 /// action compiles as its registering Vocabulary declares. A verb whose namespace
 /// no loaded Vocabulary claims is rejected and logged.
 ///
-/// The compiler keeps its own refusals — a verb no Vocabulary claims, a missing
-/// parameter value and a missing waveform — and leaves the update class to
+/// The compiler keeps its own refusals — a verb no Vocabulary claims and a missing
+/// waveform — and leaves the update class to
 /// admission: an update class that is fixed or missing is refused there, never here
 /// (KC-24 step 5; pre-freeze item 3).
 /// It therefore needs no `ExperimentSpec`: the class it used to read from one is
@@ -202,7 +202,11 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
             out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate { target: target.clone(), key: key.clone(), value: value.clone(), at: at.map(AbsoluteDeadline::new) }));
         }
         SessionAction::Vocabulary { ns, verb, target, at, params } => {
-            let decl = registry.verb(ns, verb).ok_or_else(|| reject("ezsdr.vocabulary", format!("RS-13a: no loaded Vocabulary claims {ns}.{verb}")))?;
+            let decl = registry.verb(ns, verb).ok_or_else(|| {
+                let declared = registry.verb_list(ns, |_| true);
+                let hint = if declared.is_empty() { String::new() } else { format!("; {ns} declares {declared}") };
+                reject("ezsdr.vocabulary", format!("RS-13a: no loaded Vocabulary claims {ns}.{verb}{hint}"))
+            })?;
             let at = match at {
                 Some(t) => *t,
                 None => {
@@ -211,22 +215,6 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                 }
             };
             match &decl.compiles_to {
-                CompileRule::UpdateParameter { key } => {
-                    // RS-14: the update goes to the target the verb names, like every
-                    // other target; `sink.capture` names its recorder's output, and
-                    // KC-23 refuses an output the Spec does not declare.
-                    // RS-14, RS-19: `sink.capture` compiles to a **timed**
-                    // UpdateParameter. `at` is either the instant the caller named
-                    // or `earliest`; dropping it here
-                    // is what made §61's `capture(n, at:)` lose its time.
-                    // The value comes from the action, and the Kernel supplies none.
-                    // A default was a Vocabulary meaning living in Core (OV-21), and
-                    // the log would not have held it (D46).
-                    // RS-52 (item 3): the class is admission's to read, from the
-                    // target's own declaration.
-                    let value = params.get(key).cloned().ok_or_else(|| reject("ezsdr.vocabulary", format!("RS-14: verb {verb} sets {key} and the action carries no value for it")))?;
-                    out.items.push(crate::event::PendingAction::Update(crate::event::PendingUpdate { target: target.clone(), key: key.clone(), value, at: Some(AbsoluteDeadline::new(at)) }));
-                }
                 CompileRule::TxBurst { repeat, late_policy } => {
                     let waveform = waveform.ok_or_else(|| reject("ezsdr.artifact", "RS-44a: the burst's waveform resolves to nothing".to_owned()))?;
                     out.items.push(crate::event::PendingAction::Action(Action::TxBurst {
@@ -248,7 +236,6 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                         at: Some(AbsoluteDeadline::new(at)),
                     }));
                 }
-                CompileRule::None {} => {}
             }
         }
         SessionAction::Stop { target: Some(t) } => {
@@ -401,7 +388,7 @@ mod tests {
                 severity: crate::event::Severity::Info,
             }],
             verbs: vec![
-                crate::module_api::VerbDecl { verb: id("capture"), compiles_to: CompileRule::UpdateParameter { key: key("test.capture") } },
+                crate::module_api::VerbDecl { verb: id("capture"), compiles_to: CompileRule::Command {} },
                 crate::module_api::VerbDecl { verb: id("start_repeat"), compiles_to: CompileRule::TxBurst { repeat: true, late_policy: crate::stream::LatePolicy::SendAsapAndFlag } },
                 crate::module_api::VerbDecl { verb: id("sweep"), compiles_to: CompileRule::Command {} },
             ],
@@ -442,15 +429,9 @@ mod tests {
 
     #[test]
     fn rs_14_the_kernel_supplies_no_vocabulary_value_or_late_policy() {
-        // RS-14 with OV-21: the Kernel learns no Vocabulary word, and `compile` was
-        // supplying two — the value a `capture` verb sets and the late policy of every
-        // Session-compiled burst. The value is worse than a tier violation: one
-        // the Kernel invented is a value the log does not carry (finding D46).
+        // RS-14 with OV-21: the Kernel learns no Vocabulary word, so the late policy of a
+        // Session-compiled burst is what the verb declares (finding D46).
         let reg = registry();
-        let without = SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: Some(t(100)), params: BTreeMap::new() };
-        let violations = compile(&without, &reg, t(0), None).expect_err("no value, and the Kernel invents none");
-        assert!(violations.iter().any(|v| v.reason.contains("RS-14") && v.reason.contains("carries no value")), "{violations:?}");
-
         // The late policy is the Vocabulary's declaration, not a constant in `compile`.
         let burst = SessionAction::Vocabulary { ns: ns("test"), verb: id("start_repeat"), target: target("radio"), at: Some(t(100)), params: BTreeMap::new() };
         let compiled = compile(&burst, &reg, t(0), Some(crate::manifest::ingest_input(id("wave"), ns("test.waveform"), "memory://wave", &[0u8; 8]))).expect("compiles");
@@ -465,8 +446,8 @@ mod tests {
     #[test]
     fn rs_12_capture_reaches_the_recorder_it_names() {
         // RS-12, RS-14: the recorder is a bound Sink, carried as an output, and a
-        // capture compiles to a pending update whose target is that output. The class
-        // is not read here (RS-52): admission fills it from the key's own declaration.
+        // capture compiles to one Command whose target is that output, with the
+        // verb's parameters as they were written.
         let reg = registry();
         let mut spec = minimal_spec();
         spec.outputs.push(crate::spec::OutputReq {
@@ -485,42 +466,29 @@ mod tests {
         let compiled = compile(&action, &reg, t(0), None).expect("compiles");
         assert_eq!(compiled.items.len(), 1);
         match &compiled.items[0] {
-            crate::event::PendingAction::Update(pending) => {
-                assert_eq!(pending.target, Target::Output { output: id("recorder") });
-                assert_eq!(pending.key, key("test.capture"));
-                assert_eq!(pending.value, Value::from(true));
-                assert_eq!(pending.at, Some(AbsoluteDeadline::new(t(100))));
+            crate::event::PendingAction::Action(Action::Command { target, ns: got, verb, params, at }) => {
+                assert_eq!(*target, Target::Output { output: id("recorder") });
+                assert_eq!((got.clone(), verb.clone()), (ns("test"), id("capture")));
+                assert_eq!(*params, [(key("test.capture"), Value::from(true))].into_iter().collect::<BTreeMap<_, _>>());
+                assert_eq!(*at, Some(AbsoluteDeadline::new(t(100))));
             }
-            other => panic!("expected a class-pending update, got {other:?}"),
+            other => panic!("expected a Command: {other:?}"),
         }
     }
 
     #[test]
-    fn rs_14_capture_compiles_to_a_timed_pending_update() {
-        // RS-14, RS-19: `sink.capture` compiles to a **timed** pending update. The
-        // instant is what Vision §61's `capture(n, at:)` rests on; an untimed capture
-        // takes `earliest`.
+    fn rs_14_capture_compiles_to_a_timed_command() {
+        // RS-14, RS-19: a verb's Command is **timed**. The instant is what Vision §61's
+        // `capture(n, at:)` rests on; an untimed capture takes `earliest`.
         let reg = registry();
         let action =
             SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: Some(t(100)), params: [(key("test.capture"), Value::from(true))].into_iter().collect() };
         let compiled = compile(&action, &reg, t(0), None).expect("compiles");
         match &compiled.items[0] {
-            crate::event::PendingAction::Update(pending) => {
-                assert_eq!(pending.at, Some(AbsoluteDeadline::new(t(100))));
-            }
-            other => panic!("expected a class-pending update, got {other:?}"),
+            crate::event::PendingAction::Action(Action::Command { at, .. }) => assert_eq!(*at, Some(AbsoluteDeadline::new(t(100)))),
+            other => panic!("expected a Command: {other:?}"),
         }
         assert!(!compiled.untimed, "an explicit time is the caller's");
-    }
-
-    #[test]
-    fn rs_14_a_verb_without_its_value_is_refused() {
-        // RS-14: the value comes from the action and the Kernel supplies no default
-        // (D46): a verb whose key the action does not carry is refused at compile.
-        let reg = registry();
-        let action = SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: Some(t(100)), params: BTreeMap::new() };
-        let violations = compile(&action, &reg, t(0), None).expect_err("no value for the key");
-        assert!(violations[0].reason.contains("carries no value for it"), "{violations:?}");
     }
 
     #[test]
@@ -529,6 +497,10 @@ mod tests {
         let action = SessionAction::Vocabulary { ns: ns("radio"), verb: id("start_repeat"), target: target("radio"), at: None, params: BTreeMap::new() };
         let violations = compile(&action, &reg, t(0), None).expect_err("no Vocabulary claims it");
         assert!(violations[0].reason.contains("radio.start_repeat"));
+        // A loaded namespace's refusal lists what it declares, a burst verb as well as the Commands.
+        let typo = SessionAction::Vocabulary { ns: ns("test"), verb: id("captur"), target: target("radio"), at: None, params: BTreeMap::new() };
+        let violations = compile(&typo, &reg, t(0), None).expect_err("no such verb");
+        assert!(violations[0].reason.starts_with("RS-13a: no loaded Vocabulary claims test.captur; test declares ") && violations[0].reason.contains("start_repeat"), "{}", violations[0].reason);
     }
 
     #[test]
@@ -579,10 +551,7 @@ mod tests {
         let action = SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: None, params: [(key("test.capture"), Value::from(true))].into_iter().collect() };
         let compiled = compile(&action, &reg, t(4_242), None).expect("compiles");
         assert!(compiled.untimed);
-        assert!(matches!(
-            &compiled.items[0],
-            crate::event::PendingAction::Update(pending) if pending.at == Some(AbsoluteDeadline::new(t(4_242)))
-        ));
+        assert!(matches!(&compiled.items[0], crate::event::PendingAction::Action(Action::Command { at, .. }) if *at == Some(AbsoluteDeadline::new(t(4_242)))));
     }
 
     #[test]

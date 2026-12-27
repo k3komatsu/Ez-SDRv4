@@ -1743,14 +1743,14 @@
  },
  {
   "id": "J173",
-  "name": "RS-19 (#54): an UpdateParameter verb is admitted at now whatever it names, ignoring a Provider's lead",
+  "name": "RS-19 (#54): a verb is admitted at now whatever it names, ignoring a Provider's lead",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
   "old": "let target",
-  "new": "if let SessionAction::Vocabulary { ns, verb, .. } = action {\n        if shared.ctx.registry.verb(ns, verb).is_some_and(|decl| matches!(decl.compiles_to, crate::module_api::CompileRule::UpdateParameter { .. })) {\n            return Ok(now);\n        }\n    }\n    let target",
+  "new": "if let SessionAction::Vocabulary { ns, verb, .. } = action {\n        if shared.ctx.registry.verb(ns, verb).is_some_and(|decl| matches!(decl.compiles_to, crate::module_api::CompileRule::Command {})) {\n            return Ok(now);\n        }\n    }\n    let target",
   "scope": "fn session_earliest",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
-  "filter": "kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead"
+  "filter": "kc_28_an_untimed_verb_to_a_resource_waits_for_the_provider_lead"
  },
  {
   "id": "J174",
@@ -1826,8 +1826,8 @@
   "id": "J182",
   "name": "HD-16 (spec 27 §3): a capture request records a fixed id, not its own",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": ".push_back(Capture::new(None, n as u64, at, Some(id), memory, untimed));",
-  "new": ".push_back(Capture::new(None, n as u64, at, Some(ActionId(1)), memory, untimed));",
+  "old": ".push_back(Capture::new(None, n, at, Some(id), memory, untimed));",
+  "new": ".push_back(Capture::new(None, n, at, Some(ActionId(1)), memory, untimed));",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_16_each_requester_gets_its_own_answer"
@@ -1836,8 +1836,8 @@
   "id": "J183",
   "name": "HD-14 (spec 27 §3): a refused capture value is answered under no Action's id",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "                    _ => self.event_for_rejection(\n                        id,",
-  "new": "                    _ => self.event_for_rejection(\n                        ActionId(0),",
+  "old": "Err(reason) => self.event_for_rejection(id,",
+  "new": "Err(reason) => self.event_for_rejection(ActionId(0),",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_16_every_answer_names_its_action"
@@ -2122,7 +2122,7 @@
   "id": "J217",
   "name": "admission admits a component update whose class is undeclared or fixed (review P1-4)",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "return Err(vec![violation_with(\"ezsdr.update_class\", key, value, format!(\"RS-52: {key} declares no update class\"))]),",
+  "old": "return Err(no_class(target, key, value)),",
   "new": "{}",
   "scope": "fn admit_with",
   "crate": "ezsdr-kernel",
@@ -2176,8 +2176,8 @@
   "id": "J224",
   "name": "admission assumes a class-pending request always has a declaration (item 3)",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "return Err(vec![violation_with(\"ezsdr.update_class\", &pending.key, &pending.value, format!(\"RS-52: {} declares no update class\", pending.key))]",
-  "new": "unreachable!(\"item 3: a class-pending request with no declaration\"",
+  "old": "return Err(no_class(&pending.target, &pending.key, &pending.value))",
+  "new": "unreachable!(\"item 3: a class-pending request with no declaration\")",
   "scope": "fn admit_with",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
@@ -37317,20 +37317,20 @@
  },
  {
   "id": "N73S2-40",
-  "name": "HD-6a: capture_in_memory compiles to the file key",
+  "name": "RS-52: the capture count declares an update class, so it can be set",
   "file": "crates/ezsdr-sink/src/lib.rs",
-  "old": "(\"capture_in_memory\", CAPTURE_IN_MEMORY_SAMPLES)",
-  "new": "(\"capture_in_memory\", CAPTURE_SAMPLES)",
+  "old": "update_class: None,",
+  "new": "update_class: Some(ezsdr_kernel::module_api::UpdateClass::BlockBoundary),",
   "crate": "ezsdr-sink",
   "test_bin": "sink_vocabulary",
   "filter": "hd_06_vocabulary"
  },
  {
   "id": "N73S2-41",
-  "name": "HD-10: a request on the in-memory key is written to a file",
+  "name": "HD-10: a request for memory is written to a file",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "let memory = key.as_str() == CAPTURE_IN_MEMORY_SAMPLES;",
-  "new": "let memory = false;",
+  "old": "Some(Value::Scalar(Scalar::Bool(memory))) => *memory,",
+  "new": "Some(Value::Scalar(Scalar::Bool(_))) => false,",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_10_requests_in_memory_and_to_files_share_one_queue"
@@ -37389,8 +37389,8 @@
   "id": "N73S2-47",
   "name": "HD-14a: a request in memory with no store is queued",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "_ if memory && self.store.is_none() =>",
-  "new": "_ if false =>",
+  "old": "if memory && self.store.is_none() {",
+  "new": "if false {",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_14_a_run_without_a_store_refuses_an_in_memory_request"
@@ -37399,8 +37399,8 @@
   "id": "N73S2-48",
   "name": "HD-14a: a capture of zero samples is accepted",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "Value::Scalar(Scalar::Int(n)) if n >= 1 => {",
-  "new": "Value::Scalar(Scalar::Int(n)) if n >= 0 => {",
+  "old": "Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => *n as u64,",
+  "new": "Some(Value::Scalar(Scalar::Int(n))) if *n >= 0 => *n as u64,",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_14_a_bad_in_memory_value_is_an_event_not_a_failure"
@@ -37654,7 +37654,7 @@
   "id": "N73S3-07",
   "name": "EA-5a: an allocation failure reads as read once",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "Take::NotHeld(NotHeld::Allocation { bytes }) => format!(\"EA-13: {uri} was not held: the server could not allocate {bytes} bytes; request with keep=True (sink.capture)\"),",
+  "old": "Take::NotHeld(NotHeld::Allocation { bytes }) => format!(\"EA-13: {uri} was not held: the server could not allocate {bytes} bytes; request with keep=True (sink.capture without sink.in_memory)\"),",
   "new": "Take::NotHeld(NotHeld::Allocation { bytes: _ }) => format!(\"EA-13: {uri} was read once and is no longer held; keep=True writes a file that can be read again\"),",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
@@ -38269,8 +38269,8 @@
   "id": "N73S4-21",
   "name": "S4 a request in memory sends the verb of a file",
   "file": "python/ezsdr/session.py",
-  "old": "\"capture\" if keep else \"capture_in_memory\"",
-  "new": "\"capture\"",
+  "old": "**({} if keep else {\"sink.in_memory\": True})",
+  "new": "**{}",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_a_capture_is_held_in_memory_by_default"
  },
  {
@@ -40520,7 +40520,7 @@
   "file": "python/ezsdr/session.py",
   "old": "(listed if isinstance(listed, list) else [])",
   "new": "[]",
-  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_the_session_asked_for_by_set_parameter_or_read_from_the_event_list"
+  "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_read_from_the_event_list_and_a_set_asks_for_none"
  },
  {
   "id": "N74S4-CHILD-OWNED",
@@ -45777,8 +45777,8 @@
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "f1_1_cancel_of_an_unstarted_front_answers_its_own_id_and_the_next_request_takes_the_first_sample",
-  "old": "self.event_for_rejection(request, \"update_parameter\", format!(\"HD-11: cancelled by action {}\", id.0));",
-  "new": "self.event_for_rejection(id, \"update_parameter\", format!(\"HD-11: cancelled by action {}\", id.0));"
+  "old": "self.event_for_rejection(request, \"command\", format!(\"HD-11: cancelled by action {}\", id.0));",
+  "new": "self.event_for_rejection(id, \"command\", format!(\"HD-11: cancelled by action {}\", id.0));"
  },
  {
   "id": "P10F1-09",
@@ -45822,13 +45822,13 @@
  },
  {
   "id": "P10F1-13",
-  "name": "HD-6: the Sink declares the cancel verb as a Command",
+  "name": "HD-6: the Sink declares the cancel verb",
   "file": "crates/ezsdr-sink/src/lib.rs",
   "crate": "ezsdr-sink",
   "test_bin": "sink_vocabulary",
   "filter": "hd_06_vocabulary",
-  "old": "compiles_to: CompileRule::Command {}",
-  "new": "compiles_to: CompileRule::UpdateParameter { key: Key::parse(CAPTURE_SAMPLES).expect(\"a valid Sink key\") }"
+  "old": "[CAPTURE_VERB, CANCEL_VERB]",
+  "new": "[CAPTURE_VERB]"
  },
  {
   "id": "P10F1-14",
@@ -64855,7 +64855,7 @@
   "new": "Action::UpdateParameter { .. } | Action::Command { .. } => None,",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
-  "filter": "kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead"
+  "filter": "kc_28_an_untimed_verb_to_a_resource_waits_for_the_provider_lead"
  },
  {
   "id": "HOT-1",
@@ -65709,5 +65709,115 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_02_from_binding_refusals"
+ },
+ {
+  "id": "CAP-1",
+  "name": "SB-16: a scheduled command's verb is not checked",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "inputs.registry.undeclared_command(ns, verb)",
+  "new": "None::<String>",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_16_a_scheduled_command_names_a_declared_verb"
+ },
+ {
+  "id": "CAP-2",
+  "name": "KC-24: a Module's command verb is not checked",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "shared.ctx.registry.undeclared_command(ns, verb)",
+  "new": "None::<String>",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_command_of_an_undeclared_verb_is_refused"
+ },
+ {
+  "id": "CAP-3",
+  "name": "SB-16: a verb declared under another rule counts as a Command",
+  "file": "crates/ezsdr-kernel/src/module_api/registry.rs",
+  "old": ".is_some_and(|decl| decl.compiles_to == CompileRule::Command {})",
+  "new": ".is_some()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_16_a_scheduled_command_names_a_declared_verb"
+ },
+ {
+  "id": "CAP-4",
+  "name": "SB-16: a refused update of a recorder's request key does not show the command",
+  "file": "crates/ezsdr-kernel/src/module_api/registry.rs",
+  "old": "(crate::event::Target::Output { .. }, Some(vocabulary))",
+  "new": "(crate::event::Target::Component { .. }, Some(vocabulary))",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "capture_memory",
+  "filter": "rs_52_a_scheduled_update_of_the_capture_count_is_refused_and_shows_the_command"
+ },
+ {
+  "id": "CAP-5",
+  "name": "HD-14a: a parameter the capture verb does not have is dropped",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "key.as_str() != CAPTURE_SAMPLES && key.as_str() != CAPTURE_IN_MEMORY",
+  "new": "false",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_14_a_parameter_the_capture_verb_does_not_have_is_refused"
+ },
+ {
+  "id": "CAP-6",
+  "name": "HD-14a: an in_memory that is no Bool is read as false",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "Some(_) => return Err(format!(\"{CAPTURE_IN_MEMORY} must be a Bool\")),",
+  "new": "Some(_) => false,",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_14_a_parameter_the_capture_verb_does_not_have_is_refused"
+ },
+ {
+  "id": "CAP-7",
+  "name": "RS-14, RS-19: a compiled Command loses its instant",
+  "file": "crates/ezsdr-kernel/src/session.rs",
+  "old": "                        params: params.clone(),\n                        at: Some(AbsoluteDeadline::new(at)),",
+  "new": "                        params: params.clone(),\n                        at: None,",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "rs_14_capture_compiles_to_a_timed_command"
+ },
+ {
+  "id": "CAP-8",
+  "name": "SB-16, SB-11: a scheduled command of a Vocabulary the Spec does not require is admitted",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "if !spec.requirements.vocabularies.iter().any(|r| r.id == *ns) {",
+  "new": "if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_16_a_scheduled_command_names_a_declared_verb"
+ },
+ {
+  "id": "CAP-9",
+  "name": "KC-24: an admission refusal of a recorder's request key does not show the command",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "shared.ctx.registry.operation_hint(target, key, kind)",
+  "new": "\"\"",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_update_of_an_operation_s_key_is_shown_the_command"
+ },
+ {
+  "id": "CAP-10",
+  "name": "RS-13a: an unknown verb's refusal lists only the Commands",
+  "file": "crates/ezsdr-kernel/src/session.rs",
+  "old": "registry.verb_list(ns, |_| true)",
+  "new": "registry.command_verbs(ns)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "rs_13a_unknown_vocabulary_verb_rejected"
+ },
+ {
+  "id": "CAP-11",
+  "name": "HD-10: another namespace's capture is a capture",
+  "file": "crates/ezsdr-sink/src/lib.rs",
+  "old": "ns.as_str() == VOCABULARY && verb.as_str() == CAPTURE_VERB",
+  "new": "verb.as_str() == CAPTURE_VERB",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_11_an_unexpected_action_is_rejected"
  }
 ]

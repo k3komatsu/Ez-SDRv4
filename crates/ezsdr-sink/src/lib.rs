@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use ezsdr_kernel::binding::AdmissionCheckRegistry;
 use ezsdr_kernel::event::{EventKind, Severity};
-use ezsdr_kernel::module_api::{CompileRule, ModuleError, ModuleRegistry, UpdateClass, VerbDecl, Version, VocabularyDescriptor};
+use ezsdr_kernel::module_api::{CompileRule, ModuleError, ModuleRegistry, VerbDecl, Version, VocabularyDescriptor};
 use ezsdr_kernel::policy::{EventKindDecl, EventKindRegistry, Reaction};
 use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, KeyDecl, Namespace, ValueKind};
 use schemars::JsonSchema;
@@ -14,12 +14,18 @@ use serde::{Deserialize, Serialize};
 
 /// The Sink Vocabulary id and key prefix (HD-6).
 pub const VOCABULARY: &str = "sink";
-/// The sample-count key requested by the `capture` verb (HD-6).
+/// The verb that asks for one capture (HD-6).
+pub const CAPTURE_VERB: &str = "capture";
+/// The sample count: the `capture` verb's required parameter and an output's own capture's (HD-6, HD-9).
 pub const CAPTURE_SAMPLES: &str = "sink.capture_samples";
-/// The sample-count key requested by the `capture_in_memory` verb (HD-6a).
-pub const CAPTURE_IN_MEMORY_SAMPLES: &str = "sink.capture_in_memory_samples";
+/// The `capture` verb's optional Bool parameter: hold the capture in memory instead of writing a file (HD-6, HD-17).
+pub const CAPTURE_IN_MEMORY: &str = "sink.in_memory";
 /// The verb that cancels one queued or recording capture request (HD-6, HD-11).
 pub const CANCEL_VERB: &str = "cancel";
+/// Whether a `Command` is `sink.capture` (HD-10): the namespace counts, not the verb alone.
+pub fn is_capture(ns: &Namespace, verb: &Ident) -> bool {
+    ns.as_str() == VOCABULARY && verb.as_str() == CAPTURE_VERB
+}
 /// Whether a `Command` is `sink.cancel` (HD-11): the namespace counts, not the verb alone.
 pub fn is_cancel(ns: &Namespace, verb: &Ident) -> bool {
     ns.as_str() == VOCABULARY && verb.as_str() == CANCEL_VERB
@@ -52,28 +58,17 @@ pub fn vocabulary() -> VocabularyDescriptor {
         id: namespace.clone(),
         version: Version::new(1, 1, 0),
         prefix: namespace,
-        keys: [CAPTURE_SAMPLES, CAPTURE_IN_MEMORY_SAMPLES]
-            .into_iter()
-            .map(|key| KeyDecl {
-                key: Key::parse(key).expect("a valid Sink key"),
-                indexed: None,
-                kind: ValueKind::Int,
-                coercible: false,
-                coercion_default: CoercionPolicy::Reject,
-                update_class: Some(UpdateClass::BlockBoundary),
-            })
-            .collect(),
+        // The count of an output's own capture. No update class: a capture is asked for, never set (RS-52).
+        keys: vec![KeyDecl {
+            key: Key::parse(CAPTURE_SAMPLES).expect("a valid Sink key"),
+            indexed: None,
+            kind: ValueKind::Int,
+            coercible: false,
+            coercion_default: CoercionPolicy::Reject,
+            update_class: None,
+        }],
         event_kinds: event_kinds(),
-        verbs: [("capture", CAPTURE_SAMPLES), ("capture_in_memory", CAPTURE_IN_MEMORY_SAMPLES)]
-            .into_iter()
-            .map(|(verb, key)| VerbDecl {
-                verb: Ident::parse(verb).expect("a valid Session verb"),
-                // RS-14, RS-52 (pre-freeze item 3): the rule names the key only; the
-                // update class comes from that key's own declaration at admission.
-                compiles_to: CompileRule::UpdateParameter { key: Key::parse(key).expect("a valid Sink key") },
-            })
-            .chain(std::iter::once(VerbDecl { verb: Ident::parse(CANCEL_VERB).expect("a valid Session verb"), compiles_to: CompileRule::Command {} }))
-            .collect(),
+        verbs: [CAPTURE_VERB, CANCEL_VERB].into_iter().map(|verb| VerbDecl { verb: Ident::parse(verb).expect("a valid Session verb"), compiles_to: CompileRule::Command {} }).collect(),
         checks: Vec::new(),
     }
 }

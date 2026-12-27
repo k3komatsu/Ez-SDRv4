@@ -113,7 +113,7 @@ pub fn level_cell(device: Arc<dyn Device>) -> LevelRow {
     let mut spec = with_burst(with_tx(receive_spec(1, LEVEL_RATE, bench_hz(&*device), None), LEVEL_RATE), &waveform, false, "drop_and_flag", LEVEL_AT);
     spec["schedule"].as_array_mut().unwrap().push(json!({
         "at": { "clock": "radio", "offset_ticks": LEVEL_AT },
-        "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(), "key": "sink.capture_samples", "value": 5_000 }
+        "action": { "kind": "command", "target": serde_json::to_value(output("rec")).unwrap(), "ns": "sink", "verb": "capture", "params": { "sink.capture_samples": 5_000 } }
     }));
     let dir = TempDir::new();
     let manifest = captured(spec_run(&spec, &bench_profile(&*device, &dir, json!({}), bench_envelope(&*device), false), device, BTreeMap::from([(waveform.hash.clone(), bytes)])));

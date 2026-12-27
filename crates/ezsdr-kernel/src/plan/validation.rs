@@ -412,7 +412,20 @@ pub(super) fn check_structure(spec: &ExperimentSpec, profile: &BindingProfile, i
         // the same gap there.
         if let crate::event::ActionTemplate::UpdateParameter { target, key, .. } = &entry.action {
             if spec.declared_class(target, key, inputs.registry).is_none() {
-                return Err(SpecError::Structural { reason: format!("RS-52: schedule entry updates {key}, which declares no update class") });
+                let hint = inputs.registry.operation_hint(target, key, "command");
+                let reason = format!("RS-52: schedule entry updates {key}, which declares no update class{hint}");
+                return Err(SpecError::Structural { reason });
+            }
+        }
+        if let crate::event::ActionTemplate::Command { ns, verb, .. } = &entry.action {
+            if let Some(refusal) = inputs.registry.undeclared_command(ns, verb) {
+                return Err(SpecError::Structural { reason: format!("SB-16: schedule entry's command: {refusal}") });
+            }
+            // SB-11: a Spec's command means what its declared Vocabulary major says, so an undeclared one is not reinterpreted by a later major.
+            if !spec.requirements.vocabularies.iter().any(|r| r.id == *ns) {
+                return Err(SpecError::Structural {
+                    reason: format!("SB-16: schedule entry's command {ns}.{verb}: the Spec does not require the Vocabulary {ns}; list it in requirements.vocabularies"),
+                });
             }
         }
     }

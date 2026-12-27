@@ -3607,10 +3607,10 @@ fn cf32_chunks(k: i64) -> i64 {
 fn capture_in_memory_on(output: &str, n: i64) -> SessionAction {
     SessionAction::Vocabulary {
         ns: Namespace::parse("sink").unwrap(),
-        verb: Ident::parse("capture_in_memory").unwrap(),
+        verb: Ident::parse("capture").unwrap(),
         target: Target::Output { output: Ident::parse(output).unwrap() },
         at: None,
-        params: BTreeMap::from([(Key::parse("sink.capture_in_memory_samples").unwrap(), Value::from(n))]),
+        params: BTreeMap::from([(Key::parse("sink.capture_samples").unwrap(), Value::from(n)), (Key::parse("sink.in_memory").unwrap(), Value::Scalar(Scalar::Bool(true)))]),
     }
 }
 
@@ -3715,14 +3715,14 @@ fn chunks_text(n: u64) -> String {
 
 fn evicted_text(uri: &str, cap: u64) -> String {
     format!(
-        "EA-13: {uri} is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of {cap} bytes ({} of 64 KiB); read results sooner, request with keep=True (sink.capture), or connect(capture_memory=...)",
+        "EA-13: {uri} is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of {cap} bytes ({} of 64 KiB); read results sooner, request with keep=True (sink.capture without sink.in_memory), or connect(capture_memory=...)",
         chunks_text(cap / 65_536)
     )
 }
 
 fn needed_text(uri: &str, bytes: u64, cap: u64) -> String {
     format!(
-        "EA-13: {uri} was not held: it needed {bytes} bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of {cap} bytes ({} of 64 KiB) had free for it; request with keep=True (sink.capture), or connect(capture_memory=...)",
+        "EA-13: {uri} was not held: it needed {bytes} bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of {cap} bytes ({} of 64 KiB) had free for it; request with keep=True (sink.capture without sink.in_memory), or connect(capture_memory=...)",
         chunks_text(cap / 65_536)
     )
 }
@@ -3863,7 +3863,11 @@ fn ea_13_an_allocation_failure_reads_as_not_held() {
     let artifact = memory_capture(&mut server, 100);
     let error = read_error(&mut server, &artifact.uri);
     assert_eq!(error.kind, ErrorKind::NotHeld);
-    assert_eq!(error.message, format!("EA-13: {} was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture)", artifact.uri), "not the read-once text");
+    assert_eq!(
+        error.message,
+        format!("EA-13: {} was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture without sink.in_memory)", artifact.uri),
+        "not the read-once text"
+    );
     finish(&mut server);
 }
 
@@ -4392,7 +4396,7 @@ fn ea_14_a_child_in_memory_capture_is_refused_and_parent_bytes_survive() {
     let mut spec = receive_spec(1_000);
     spec["schedule"] = json!([{
         "at": { "clock": "radio", "offset_ticks": 1_000 },
-        "action": { "kind": "update_parameter", "target": { "kind": "output", "output": "rec" }, "key": "sink.capture_in_memory_samples", "value": 100 }
+        "action": { "kind": "command", "target": { "kind": "output", "output": "rec" }, "ns": "sink", "verb": "capture", "params": { "sink.capture_samples": 100, "sink.in_memory": true } }
     }]);
     let Response::Ran { manifest: Some(child), .. } = ok(run_child(&mut server, spec, None, Some(10_000_000))) else { panic!("the child ran") };
     let rejected: Vec<_> = child.events.delivered.iter().filter(|event| event.kind.as_str() == "sink.REQUEST_REJECTED").collect();
@@ -4527,22 +4531,6 @@ fn ea_13_the_control_path_never_allocates_and_the_sink_arms_the_refill() {
     gate.go.send(()).unwrap();
     store.quiesce();
     assert!(store.stats().refill_allocs > 0, "after the Run went on, the refill thread filled its reserve");
-    finish(&mut server);
-
-    // A generic SetParameter on the memory key arms too.
-    let temp = TempDir::new("mem-arm-set");
-    let (mut server, _) = connect_cap(&temp.0, None);
-    let store = store_of(&server);
-    let set_memory = SessionAction::SetParameter {
-        target: Target::Output { output: Ident::parse("rec").unwrap() },
-        key: Key::parse("sink.capture_in_memory_samples").unwrap(),
-        value: Value::from(100_i64),
-        at: None,
-    };
-    submit(&mut server, set_memory, Vec::new());
-    advance_ms(&mut server, 20);
-    store.quiesce();
-    assert!(store.stats().refill_allocs > 0);
     finish(&mut server);
 
     // An over-cap request arms on acceptance and is not held; the reserve is bounded by the capacity.

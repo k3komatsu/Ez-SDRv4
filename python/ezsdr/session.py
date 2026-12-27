@@ -1271,7 +1271,7 @@ class Session(_Strict, _Readers):
         if handle._timed_out is not None:
             raise Error(
                 f"EA-17: this request timed out after {handle._timed_out} s and was cancelled, so its handle is no longer usable; make a new request, "
-                f"or wait for a capture you do not cancel with sdr.wait_for([{CAPTURE_WRITTEN!r}], timeout)"
+                f"or wait for a capture you do not cancel with sdr.wait_for([{CAPTURE_WRITTEN!r}, {REQUEST_REJECTED!r}], timeout)"
             )
 
     def _receive_replay(self, rx: "Rx") -> Optional[Tuple[dict, int, Fraction]]:
@@ -1312,10 +1312,10 @@ class Session(_Strict, _Readers):
         action = {
             "kind": "vocabulary",
             "ns": "sink",
-            "verb": "capture" if keep else "capture_in_memory",
+            "verb": "capture",
             "target": Target.output(recorder),
             "at": at if at is not None else self._aligned,
-            "params": {("sink.capture_samples" if keep else "sink.capture_in_memory_samples"): int(n)},
+            "params": {"sink.capture_samples": int(n), **({} if keep else {"sink.in_memory": True})},
         }
         entry = _admitted(*self._submit(action))
         return CaptureRequest(recorder, int(n), start, entry, self)
@@ -1559,8 +1559,8 @@ class Session(_Strict, _Readers):
     def set(self, target: Any, key: str, value: Any, at: Optional[dict] = None) -> dict:
         """``SetParameter`` of ``target``, a ``Target`` or a resource string; raises
         ``Rejected`` if the Kernel rejects it or a radio refuses it. ``at`` is the time a
-        component's parameter takes effect at, and the earliest first sample of a recorder's
-        request (requests are served in the order sent); a radio refuses a value with a time.
+        component's parameter takes effect at; a radio refuses a value with a time. A capture is
+        no parameter: ask for one with ``capture`` or ``request``.
         ``aligned()`` does not fill it in, and ``set`` is refused inside its block: it acts at the call."""
         self._refuse_timeless("set")
         return self._set(target, key, value, at)

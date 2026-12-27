@@ -109,8 +109,8 @@ class CaptureInMemory(unittest.TestCase):
             y = sdr.rx.capture(1000)
             self.assertEqual((y.shape, y.dtype), ((1000,), np.complex64))
             self.assertEqual([p.name for p in Path(sdr.dir).rglob("*") if p.is_file()], [], "no file in the Session directory")
-        self.assertEqual([e["action"].get("verb") for e in sdr.manifest["action_log"]], ["capture_in_memory"])
-        self.assertEqual(sdr.manifest["action_log"][0]["action"]["params"], {"sink.capture_in_memory_samples": 1000})
+        self.assertEqual([e["action"].get("verb") for e in sdr.manifest["action_log"]], ["capture"])
+        self.assertEqual(sdr.manifest["action_log"][0]["action"]["params"], {"sink.capture_samples": 1000, "sink.in_memory": True})
         (artifact,) = sdr.manifest["artifacts"]["rec"]
         self.assertRegex(artifact["uri"], "^mem:[^/]+/rec/")
 
@@ -306,7 +306,7 @@ class CaptureInMemory(unittest.TestCase):
             refused = [e["payload"] for e in sdr.events() if e["kind"] == ezsdr.session.REQUEST_REJECTED]
         self.assertEqual([r["reason"] for r in refused], ["HD-11: cancelled by action 2"])
         log = [(e["action"].get("verb"), e["action"].get("params")) for e in sdr.manifest["action_log"]]
-        self.assertEqual(log[:2], [("capture_in_memory", {"sink.capture_in_memory_samples": 20_000}), ("cancel", {"sink.request": 1})])
+        self.assertEqual(log[:2], [("capture", {"sink.capture_samples": 20_000, "sink.in_memory": True}), ("cancel", {"sink.request": 1})])
 
     def test_ea_17_a_timed_out_request_that_had_started_returns_the_partial_in_the_exception(self) -> None:
         with self.connect() as sdr:
@@ -341,8 +341,8 @@ class CaptureInMemory(unittest.TestCase):
         first, second = run(0), run(0.02)
         self.assertEqual(first, second)
         request, cancel = first[0][1:3]
-        self.assertEqual((request[1]["verb"], cancel[1]["verb"]), ("capture_in_memory", "cancel"))
-        self.assertEqual(request[1]["params"], {"sink.capture_in_memory_samples": 20_000}, "the request that timed out, not the foreign one")
+        self.assertEqual((request[1]["verb"], cancel[1]["verb"]), ("capture", "cancel"))
+        self.assertEqual(request[1]["params"], {"sink.capture_samples": 20_000, "sink.in_memory": True}, "the request that timed out, not the foreign one")
         self.assertEqual(cancel[0]["ticks"] - request[0]["ticks"], 5_000_000, "5 ms of the 1 GHz root")
 
     def test_ea_17_repeated_timeouts_leave_one_rejection_each(self) -> None:
@@ -457,7 +457,8 @@ class CaptureInMemory(unittest.TestCase):
             with sdr.aligned(at):
                 memory, kept = sdr.rx.request(500), sdr.rx.request(500, keep=True)
             self.assertEqual((memory.entry["action"]["at"], kept.entry["action"]["at"]), (at, at))
-            self.assertEqual((memory.entry["action"]["verb"], kept.entry["action"]["verb"]), ("capture_in_memory", "capture"))
+            self.assertEqual((memory.entry["action"]["verb"], kept.entry["action"]["verb"]), ("capture", "capture"))
+            self.assertEqual((memory.entry["action"]["params"].get("sink.in_memory"), kept.entry["action"]["params"].get("sink.in_memory")), (True, None))
             self.assertEqual((sdr.rx.result(memory).shape, sdr.rx.result(kept).shape), ((500,), (500,)))
         first = [art["continuity"][0]["first"]["ticks"] for art in sdr.manifest["artifacts"]["rec"]]
         self.assertEqual(first[0], (at["ticks"] - sdr.start_instant["ticks"]) // 1000, "the first starts at the instant")
@@ -532,14 +533,15 @@ class CaptureInMemory(unittest.TestCase):
             self.assertEqual(piece.samples.shape, (2, 1000))
             self.assertNotIn("read", at_failure)
 
-    def test_ea_17_pieces_of_a_capture_the_session_asked_for_by_set_parameter_or_read_from_the_event_list(self) -> None:
-        # A `SetParameter` of `sink.capture_samples` on the output is a request too (HD-10), and the event list `events()` returns tells the Session whose capture it is
-        # as `wait_for` does.
+    def test_ea_17_pieces_of_a_capture_read_from_the_event_list_and_a_set_asks_for_none(self) -> None:
+        # A capture is no setting: `set` of its count is refused and records nothing. The event list `events()` returns tells the Session whose capture it is as `wait_for` does.
         with self.connect() as sdr:
-            sdr.set(ezsdr.Target.output("rec"), "sink.capture_samples", 100)
-            artifact = sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0)["payload"]["artifact"]
-            (piece,) = sdr.pieces(artifact)
-            self.assertEqual(piece.samples.shape, (100,))
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                sdr.set(ezsdr.Target.output("rec"), "sink.capture_samples", 100)
+            self.assertIn('RS-52: sink.capture_samples declares no update class; an operation asks for it: {"kind": "vocabulary", "target": ..., "ns": "sink", "verb": ..., "params": {"sink.capture_samples": ...}}, its verb one of capture, cancel', str(raised.exception))
+            sdr.sleep(0.1)
+            self.assertEqual([e for e in sdr.events() if e["kind"] == ezsdr.session.CAPTURE_WRITTEN], [])
+            self.assertNotIn("sink.capture_samples", str(sdr.effective))
         with self.connect() as sdr:
             sdr.rx.request(100, keep=True)
             sdr.sleep(0.1)

@@ -167,7 +167,7 @@ class EasyApi(unittest.TestCase):
         log = manifest["action_log"]
         self.assertEqual([entry["seq"] for entry in log], [0, 1])
         self.assertEqual([entry["action"]["kind"] for entry in log], ["vocabulary", "vocabulary"])
-        self.assertEqual([entry["action"].get("verb") for entry in log], ["start_repeat", "capture_in_memory"])
+        self.assertEqual([entry["action"].get("verb") for entry in log], ["start_repeat", "capture"])
         # The waveform hash.
         digest = "sha256:" + hashlib.sha256(x.astype("<c8").tobytes()).hexdigest()
         self.assertEqual([item["hash"] for item in manifest["inputs"]], [digest])
@@ -559,7 +559,7 @@ class EasyApi(unittest.TestCase):
             self.assertEqual(sent, [], "refused before anything is sent")
 
     def test_ea_17_a_capture_a_schedule_asked_for_is_read_by_the_session_and_by_its_result(self) -> None:
-        # The request is a scheduled SetParameter of the output: no call of the client made it, and the artifact's contract says how to read it.
+        # The request is a scheduled command of the output: no call of the client made it, and the artifact's contract says how to read it.
         with self.connect() as sdr:
             for view, width in (("rx0", 8), ("rx0_sc16", 4)):
                 with self.subTest(view=view):
@@ -568,7 +568,7 @@ class EasyApi(unittest.TestCase):
                     spec["outputs"][0]["feed"]["port"]["port"] = view
                     profile["placements"]["links"][0]["from"]["port"] = view
                     spec["schedule"] = [{"at": {"clock": "radio", "offset_ticks": 0}, "action": {
-                        "kind": "update_parameter", "target": ezsdr.Target.output("rec"), "key": "sink.capture_samples", "value": 500}}]
+                        "kind": "command", "target": ezsdr.Target.output("rec"), "ns": "sink", "verb": "capture", "params": {"sink.capture_samples": 500}}}]
                     result = sdr.run(spec, profile=profile, duration=0.05)
                     (artifact,) = result.manifest["artifacts"]["rec"]
                     self.assertEqual(artifact["size_bytes"], 500 * width, result.termination)
@@ -904,17 +904,18 @@ class EasyApi(unittest.TestCase):
             })
             self.assertEqual(raw["outcome"]["kind"], "admitted")
             self.assertEqual(sdr.rx.capture(100).shape, (100,), "not the raw request's 777")
-            # A SetParameter of sink.capture_samples on the output is a request too; a capture
-            # naming a resource goes to that resource, which refuses the key (#54; RS-14,
-            # RS-17).
-            for action, outcome in (
-                ({"kind": "set_parameter", "target": {"kind": "output", "output": "rec"}, "key": "sink.capture_samples", "value": 555}, "admitted"),
-                ({"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": {"kind": "resource", "resource": "radio", "path": "rx/s0"}, "at": None, "params": {"sink.capture_samples": 333}}, "rejected"),
-            ):
-                self.assertEqual(sdr.submit(action)["outcome"]["kind"], outcome)
-                self.assertEqual(sdr.rx.capture(100).shape, (100,), f"not {action['kind']}'s request")
+            # A SetParameter of sink.capture_samples on the output asks for nothing. A capture
+            # naming a resource goes to that resource (#54), whose radio refuses the command.
+            set_count = {"kind": "set_parameter", "target": {"kind": "output", "output": "rec"}, "key": "sink.capture_samples", "value": 555}
+            self.assertEqual(sdr.submit(set_count)["outcome"]["kind"], "rejected")
+            self.assertEqual(sdr.rx.capture(100).shape, (100,), "not set_parameter's request")
+            elsewhere = sdr.submit({"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": {"kind": "resource", "resource": "radio", "path": "rx/s0"}, "at": None, "params": {"sink.capture_samples": 333}})
+            answer = sdr.wait_for(["radio.COMMAND_REJECTED"], 1.0)["payload"]
+            self.assertEqual((answer["action"], answer["kind"]), (elsewhere["outcome"]["dispatched"][0], "command"))
+            self.assertEqual(sdr.rx.capture(100).shape, (100,), "not the radio's")
             rejected = sdr.submit({"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": {"kind": "output", "output": "rec"}, "at": None, "params": {}})
-            self.assertEqual(rejected["outcome"]["kind"], "rejected")
+            (refused,) = [e["payload"] for e in sdr.events() if e["kind"] == ezsdr.session.REQUEST_REJECTED and e["payload"]["action"] in rejected["outcome"]["dispatched"]]
+            self.assertEqual((refused["action"], refused["reason"]), (rejected["outcome"]["dispatched"][0], "HD-14: sink.capture needs sink.capture_samples, a positive Int"))
             self.assertEqual(sdr.rx.capture(100).shape, (100,), "after a rejected capture")
 
     def test_ea_17_a_capture_keeps_its_first_deadline(self) -> None:
@@ -1485,7 +1486,7 @@ class EasyApi(unittest.TestCase):
             self.assertEqual((channel.frequency, channel.gain, channel.antenna, channel.stream), (2.45e9, 10.0, "TX/RX", 0))
             self.assertEqual(sdr.rx.sample_rate, 20e6, "19.5 Msps is coerced to the x3xx grid, as a SetParameter's would be")
             self.assertEqual(len(sdr.rx.capture(100)), 100)
-        self.assertEqual([entry["action"].get("verb") for entry in sdr.manifest["action_log"]], ["capture_in_memory"])
+        self.assertEqual([entry["action"].get("verb") for entry in sdr.manifest["action_log"]], ["capture"])
         preview = sdr.manifest["admission"]["coercions_preview"]
         self.assertTrue(any(p["coercion"]["key"] == "radio.rx.s0.sample_rate_hz" and p["coercion"]["requested"] == 19.5e6 and p["coercion"]["applied"] == 20e6 for p in preview), preview)
 
@@ -1571,7 +1572,7 @@ class EasyApi(unittest.TestCase):
         # MR-35: a receive start begins with the head of its rate (1 MS/s: 24 exact zeros); the repeat is heard after it, on its own samples.
         np.testing.assert_array_equal(y[:24], 0)
         rotation(y[24:], x)
-        kinds = [(entry["action"]["kind"], entry["action"].get("key") or entry["action"].get("verb")) for entry in sdr.manifest["action_log"] if str(entry["action"].get("verb")) not in ("capture", "capture_in_memory", "cancel")]
+        kinds = [(entry["action"]["kind"], entry["action"].get("key") or entry["action"].get("verb")) for entry in sdr.manifest["action_log"] if str(entry["action"].get("verb")) not in ("capture", "cancel")]
         self.assertEqual(kinds[-3:], [("stop", None), ("set_parameter", "radio.rx.c0.frequency_hz"), ("vocabulary", "start_rx")])
 
     def test_ea_16_a_value_for_a_streaming_stream_is_rejected_and_the_old_value_reads_back(self) -> None:
@@ -1644,7 +1645,7 @@ class EasyApi(unittest.TestCase):
         y0 = y[0] if y.ndim == 2 else y
         np.testing.assert_array_equal(y0[:24], 0)
         rotation(y0[24:], x)
-        log = [(entry["action"]["kind"], entry["outcome"]["kind"]) for entry in sdr.manifest["action_log"] if str(entry["action"].get("verb")) not in ("capture", "capture_in_memory", "cancel")]
+        log = [(entry["action"]["kind"], entry["outcome"]["kind"]) for entry in sdr.manifest["action_log"] if str(entry["action"].get("verb")) not in ("capture", "cancel")]
         self.assertEqual(
             log[-6:],
             [("stop", "admitted"), ("set_parameter", "admitted"), ("set_parameter", "rejected"), ("set_parameter", "admitted"), ("set_parameter", "admitted"), ("vocabulary", "admitted")],
@@ -2639,7 +2640,8 @@ class RecorderChoice(unittest.TestCase):
                 if error is None:
                     self.assertEqual(rx.request(100).recorder, "rec_a")
                     action = connection.call.call_args.args[0]["action"]
-                    self.assertEqual((action["ns"], action["verb"], action["target"]), ("sink", "capture_in_memory", {"kind": "output", "output": "rec_a"}))
+                    self.assertEqual((action["ns"], action["verb"], action["target"]), ("sink", "capture", {"kind": "output", "output": "rec_a"}))
+                    self.assertEqual(action["params"], {"sink.capture_samples": 100, "sink.in_memory": True})
                 else:
                     with self.assertRaises(ezsdr.Error) as raised:
                         rx.request(100)

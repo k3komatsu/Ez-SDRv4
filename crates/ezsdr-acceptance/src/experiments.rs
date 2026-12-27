@@ -95,10 +95,10 @@ pub fn with_timed_capture(spec: Value, samples: i64, offset_ticks: i64) -> Value
     spec["schedule"].as_array_mut().expect("experiment schedule is an array").push(json!({
         "at": { "clock": "radio", "offset_ticks": offset_ticks },
         "action": {
-            "kind": "update_parameter",
+            "kind": "command",
             "target": { "kind": "output", "output": "rec" },
-            "key": "sink.capture_samples",
-            "value": samples
+            "ns": "sink", "verb": "capture",
+            "params": { "sink.capture_samples": samples }
         }
     }));
     spec

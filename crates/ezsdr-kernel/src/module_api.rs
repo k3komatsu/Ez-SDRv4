@@ -791,13 +791,6 @@ pub struct VerbDecl {
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CompileRule {
-    /// To an `UpdateParameter` on the named key, as `sink.capture` does (RS-14).
-    /// It states no class: the parameter's declared update class comes from its
-    /// own declaration at admission (KC-24 step 5, RS-52; pre-freeze item 3).
-    UpdateParameter {
-        /// Which parameter to set.
-        key: Key,
-    },
     /// To a `TxBurst`, as `radio.start_repeat` does (RS-14, SC-26).
     TxBurst {
         /// Whether the waveform repeats (SC-26).
@@ -810,8 +803,6 @@ pub enum CompileRule {
     },
     /// To a `Command` carrying the namespace and the verb (RS-14).
     Command {},
-    /// To nothing: the verb is recorded in the log and dispatches no Action (RS-13).
-    None {},
 }
 
 /// What the Kernel is obliged to enforce on a Vocabulary's behalf but never

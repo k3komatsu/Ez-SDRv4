@@ -229,7 +229,7 @@ fn ea_14_one_spec_on_the_fake_device_is_hardware_with_the_mock_s_spec_hash() {
     spec["outputs"][0]["params"] = json!({});
     spec["schedule"] = json!([{
         "at": { "clock": "radio", "offset_ticks": 50_000 },
-        "action": { "kind": "update_parameter", "target": { "kind": "output", "output": "rec" }, "key": "sink.capture_samples", "value": 10_000 }
+        "action": { "kind": "command", "target": { "kind": "output", "output": "rec" }, "ns": "sink", "verb": "capture", "params": { "sink.capture_samples": 10_000 } }
     }]);
     let mut mock = greeted(&temp.0.join("mock"));
     let (mock, _) = spec_ran(run(&mut mock, spec.clone(), None, Some(100_000_000)));

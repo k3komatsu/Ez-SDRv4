@@ -2,12 +2,13 @@
 //! They are application logic on the native Executor's component ABI and not shipped (the crate is `publish = false`); the rules they obey are producer obligations, so a product component
 //! that wants them reads these for the clock and gap rules only: they allocate a buffer per block, which is not the model for product code (SC-9's pool rule).
 //!
-//! * The **scripted source** publishes the exact blocks, flags and clock changes its script names, one script step per receive block it is triggered by, and can submit a timed `sink.capture_samples`.
+//! * The **scripted source** publishes the exact blocks, flags and clock changes its script names, one script step per receive block it is triggered by, and can submit a timed `sink.capture`.
 //! * The **gate** and the **decimator** are one [`Producer`]: input samples at multiples of `D` (1 for a gate) reach the output, unless they fall in the closed span `[closed_from, closed_to)`
 //!   of the input clock. The output sample `j` is the input sample `j·D`. The producer registers its output clock before its first block, ends it at an input domain change and at `stop`
 //!   (TM-13f), and reports what it removed through [`GapAccumulator`] (SC-13: an omission only when nothing was lost; loss dominates).
 //! * The **tap** records every block it receives on a link beside the producer's output.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use ezsdr_exec_native::{Component, ComponentContext, Implementation, Out, Params};
@@ -16,8 +17,8 @@ use ezsdr_kernel::contract::{DataContractId, PortRef};
 use ezsdr_kernel::event::{Action, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome, UpdateClass};
-use ezsdr_kernel::spec::{Ident, Key, Scalar, Value};
+use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
+use ezsdr_kernel::spec::{Ident, Key, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomainKind, ClockEstimate, ClockRegistry, Converted, Rational, TimePoint};
 use serde_json::Value as Json;
@@ -437,7 +438,7 @@ pub static SUBMITTED: Mutex<Vec<Submitted>> = Mutex::new(Vec::new());
 /// `{"op":"clock","origin":O,"ratio":[n,d],"estimate":E}` declares and registers a port clock at root tick `O`, with optional `estimate` (`null` or absent for none, an object for an estimated clock); `{"op":"end","at":E}` ends it at root tick `E`;
 /// `{"op":"block","first":s,"len":n,"flags":["gap","restarted","seq","align","omitted"],"lost":N}` publishes `n` samples from sample `s`, sample `i` being the value `i`;
 /// `{"op":"timer","after":N}` sets a timer `N` root ticks ahead; `{"op":"stop","target":"radio/rx/s0"}` and `{"op":"start_rx","target":...}` submit those Actions at once;
-/// `{"op":"capture","output":"name","samples":N,"at":O}` submits `sink.capture_samples` to that output, effective at root tick `O`.
+/// `{"op":"capture","output":"name","samples":N,"at":O}` submits `sink.capture` to that output, effective at root tick `O`.
 #[derive(Default)]
 struct Source {
     rx: Option<Arc<dyn DataLink>>,
@@ -551,11 +552,11 @@ impl Source {
             Some("capture") => {
                 let (output, samples, at) = (op["output"].as_str().unwrap_or_default().to_owned(), num(op, "samples")?, num(op, "at")?);
                 SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()).push(Submitted { output: output.clone(), samples, at });
-                actions.push(Action::UpdateParameter {
+                actions.push(Action::Command {
                     target: Target::Output { output: Ident::parse(&output).map_err(|e| rejected("clock source", e))? },
-                    key: Key::parse("sink.capture_samples").expect("a valid key"),
-                    value: Value::Scalar(Scalar::Int(samples)),
-                    class: UpdateClass::BlockBoundary,
+                    ns: Namespace::parse("sink").expect("a valid namespace"),
+                    verb: Ident::parse("capture").expect("a valid verb"),
+                    params: BTreeMap::from([(Key::parse("sink.capture_samples").expect("a valid key"), Value::Scalar(Scalar::Int(samples)))]),
                     at: Some(AbsoluteDeadline::new(TimePoint::new(root, at))),
                 });
             }

@@ -30,7 +30,7 @@ use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ContinuityBuilder, ContinuityMap, DataLink, DropCarry, StreamError};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, Converted, Duration, TimeAuthority, TimeError, TimePoint};
-use ezsdr_sink::{CANCEL_REQUEST, CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
+use ezsdr_sink::{CANCEL_REQUEST, CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
 
 const CF32_CONTRACT: &str = "ezsdr.stream.cf32";
 const SC16_CONTRACT: &str = "ezsdr.stream.sc16";
@@ -70,7 +70,7 @@ struct Capture {
     n: u64,
     at: Option<AbsoluteDeadline>,
     written: u64,
-    /// Requested on `sink.capture_in_memory_samples` (HD-17): its bytes go to the store, not a file.
+    /// Requested with `sink.in_memory` (HD-17): its bytes go to the store, not a file.
     memory: bool,
     dest: Option<Dest>,
     bps: Option<usize>,
@@ -214,7 +214,7 @@ impl CaptureSink {
         })
     }
 
-    /// Gives the Sink the Session's `CaptureStore`, so it serves `sink.capture_in_memory_samples` (HD-8, HD-17).
+    /// Gives the Sink the Session's `CaptureStore`, so it serves `sink.in_memory` (HD-8, HD-17).
     pub fn with_store(mut self, store: CaptureStore) -> CaptureSink {
         self.store = Some(store);
         self
@@ -246,18 +246,9 @@ impl CaptureSink {
         let id = dispatched.id;
         let untimed = dispatched.untimed;
         match dispatched.action {
-            Action::UpdateParameter { key, value, at, .. } if key.as_str() == CAPTURE_SAMPLES || key.as_str() == CAPTURE_IN_MEMORY_SAMPLES => {
-                let memory = key.as_str() == CAPTURE_IN_MEMORY_SAMPLES;
-                match value {
-                    _ if memory && self.store.is_none() => self.event_for_rejection(id, "update_parameter", "HD-14: this Run holds no capture in memory; use sink.capture".to_owned()),
-                    Value::Scalar(Scalar::Int(n)) if n >= 1 => {
-                        if let (true, Some(store)) = (memory, &self.store) {
-                            store.arm();
-                        }
-                        self.queue.push_back(Capture::new(None, n as u64, at, Some(id), memory, untimed));
-                    }
-                    _ => self.event_for_rejection(id, "update_parameter", format!("HD-14: {} must be a positive Int", key.as_str())),
-                }
+            // The Kernel routes by target (KC-23), so a capture that arrives here is this output's.
+            Action::Command { ns, verb, params, at, .. } if ezsdr_sink::is_capture(&ns, &verb) => {
+                self.request(id, untimed, at, &params);
             }
             Action::Stop { target: Some(Target::Output { output }) } if self.output.as_ref() == Some(&output) => {
                 // HD-11: whatever the front's state, the Stop takes the link's carry and discards the blocks queued before it (at most `capacity` are queued at the take),
@@ -277,7 +268,7 @@ impl CaptureSink {
                 // timeout (HD-11; Review I, P2-1).
                 for discarded in std::mem::take(&mut self.queue) {
                     if let Some(request) = discarded.request {
-                        self.event_for_rejection(request, "update_parameter", "HD-11: discarded by a Stop for the Sink".to_owned());
+                        self.event_for_rejection(request, "command", "HD-11: discarded by a Stop for the Sink".to_owned());
                     }
                 }
                 self.seam = None;
@@ -291,6 +282,39 @@ impl CaptureSink {
             }
         }
         Ok(())
+    }
+
+    /// HD-10, HD-14: queues the request a `sink.capture` makes, or answers why it cannot be served; a parameter the verb does not have is refused, never dropped.
+    fn request(&mut self, id: ActionId, untimed: bool, at: Option<AbsoluteDeadline>, params: &BTreeMap<Key, Value>) {
+        match self.parse_request(params) {
+            Ok((n, memory)) => {
+                if let (true, Some(store)) = (memory, &self.store) {
+                    store.arm();
+                }
+                self.queue.push_back(Capture::new(None, n, at, Some(id), memory, untimed));
+            }
+            Err(reason) => self.event_for_rejection(id, "command", format!("HD-14: {reason}")),
+        }
+    }
+
+    fn parse_request(&self, params: &BTreeMap<Key, Value>) -> Result<(u64, bool), String> {
+        if let Some(key) = params.keys().find(|key| key.as_str() != CAPTURE_SAMPLES && key.as_str() != CAPTURE_IN_MEMORY) {
+            return Err(format!("sink.capture takes no parameter {key}"));
+        }
+        let get = |key: &str| params.get(&Key::parse(key).expect("a valid Sink key"));
+        let n = match get(CAPTURE_SAMPLES) {
+            Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => *n as u64,
+            _ => return Err(format!("sink.capture needs {CAPTURE_SAMPLES}, a positive Int")),
+        };
+        let memory = match get(CAPTURE_IN_MEMORY) {
+            None => false,
+            Some(Value::Scalar(Scalar::Bool(memory))) => *memory,
+            Some(_) => return Err(format!("{CAPTURE_IN_MEMORY} must be a Bool")),
+        };
+        if memory && self.store.is_none() {
+            return Err(format!("this Run holds no capture in memory; ask sink.capture without {CAPTURE_IN_MEMORY}"));
+        }
+        Ok((n, memory))
     }
 
     /// HD-11: `sink.cancel` removes one request from the queue. A request that has not started is answered under its own id; the recording front is closed `partial`
@@ -316,7 +340,7 @@ impl CaptureSink {
             self.finish_front(true, DropCarry::default(), false)?;
         } else {
             self.queue.remove(position);
-            self.event_for_rejection(request, "update_parameter", format!("HD-11: cancelled by action {}", id.0));
+            self.event_for_rejection(request, "command", format!("HD-11: cancelled by action {}", id.0));
         }
         if self.queue.is_empty() {
             self.seam = None;
@@ -356,7 +380,7 @@ impl CaptureSink {
                     Ok(lower) => lower,
                     Err(error) => {
                         if let Some(request) = self.queue.pop_front().and_then(|capture| capture.request) {
-                            self.event_for_rejection(request, "update_parameter", format!("HD-14: capture start time cannot be converted: {error}"));
+                            self.event_for_rejection(request, "command", format!("HD-14: capture start time cannot be converted: {error}"));
                         }
                         if self.queue.is_empty() {
                             self.seam = None;

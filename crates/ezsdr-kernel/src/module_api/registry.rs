@@ -236,6 +236,38 @@ impl ModuleRegistry {
         self.vocabulary_of(key)?.keys.iter().find(|d| d.declares(key))
     }
 
+    /// Why a `Command` naming `ns.verb` is refused; `None` when that Vocabulary declares the verb as one (SB-16, KC-24).
+    pub(crate) fn undeclared_command(&self, ns: &Namespace, verb: &Ident) -> Option<String> {
+        if self.verb(ns, verb).is_some_and(|decl| decl.compiles_to == CompileRule::Command {}) {
+            return None;
+        }
+        let declared = self.command_verbs(ns);
+        let hint = if declared.is_empty() { String::new() } else { format!("; {ns} declares {declared}") };
+        Some(format!("no loaded Vocabulary declares {ns}.{verb} as a Command{hint}"))
+    }
+
+    /// The verbs `ns` declares as Commands, comma-separated.
+    pub(crate) fn command_verbs(&self, ns: &Namespace) -> String {
+        self.verb_list(ns, |v| v.compiles_to == CompileRule::Command {})
+    }
+
+    /// The verbs `ns` declares that `keep` takes, comma-separated.
+    pub(crate) fn verb_list(&self, ns: &Namespace, keep: impl Fn(&VerbDecl) -> bool) -> String {
+        let verbs = self.vocabularies.get(ns).into_iter().flat_map(|v| &v.verbs);
+        verbs.filter(|v| keep(v)).map(|v| v.verb.to_string()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// What a refused update of `key` ends with when `target` is an output and the key's Vocabulary has Commands: a recorder's key that is no setting belongs to an operation
+    /// (`sink.capture_samples`). `kind` is how the asker writes one; empty for every other update.
+    pub(crate) fn operation_hint(&self, target: &crate::event::Target, key: &Key, kind: &str) -> String {
+        let (crate::event::Target::Output { .. }, Some(vocabulary)) = (target, self.vocabulary_of(key)) else { return String::new() };
+        let (ns, verbs) = (&vocabulary.id, self.command_verbs(&vocabulary.id));
+        if verbs.is_empty() {
+            return String::new();
+        }
+        format!(r#"; an operation asks for it: {{"kind": "{kind}", "target": ..., "ns": "{ns}", "verb": ..., "params": {{"{key}": ...}}}}, its verb one of {verbs}"#)
+    }
+
     /// The compilation a Vocabulary declares for one of its verbs (RS-13a, RS-14).
     pub fn verb(&self, ns: &Namespace, verb: &Ident) -> Option<&VerbDecl> {
         self.vocabularies.get(ns)?.verbs.iter().find(|v| v.verb == *verb)

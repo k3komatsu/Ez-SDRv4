@@ -70,10 +70,13 @@ fn n73_record_growth_per_capture() {
     for _ in 0..captures {
         let action = SessionAction::Vocabulary {
             ns: Namespace::parse("sink").unwrap(),
-            verb: Ident::parse("capture_in_memory").unwrap(),
+            verb: Ident::parse("capture").unwrap(),
             target: Target::Output { output: Ident::parse("rec").unwrap() },
             at: None,
-            params: BTreeMap::from([(Key::parse("sink.capture_in_memory_samples").unwrap(), Value::from(100_i64))]),
+            params: BTreeMap::from([
+                (Key::parse("sink.capture_samples").unwrap(), Value::from(100_i64)),
+                (Key::parse("sink.in_memory").unwrap(), Value::Scalar(ezsdr_kernel::spec::Scalar::Bool(true))),
+            ]),
         };
         let Response::Submitted { entry, .. } = ok(&mut server, Request::Submit { action }) else { panic!() };
         assert!(matches!(entry.outcome, Outcome::Admitted { .. }));

@@ -25,25 +25,6 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "To an `UpdateParameter` on the named key, as `sink.capture` does (RS-14).\nIt states no class: the parameter's declared update class comes from its\nown declaration at admission (KC-24 step 5, RS-52; pre-freeze item 3).",
-          "properties": {
-            "key": {
-              "$ref": "#/$defs/Key",
-              "description": "Which parameter to set."
-            },
-            "kind": {
-              "const": "update_parameter",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "key"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
           "description": "To a `TxBurst`, as `radio.start_repeat` does (RS-14, SC-26).",
           "properties": {
             "kind": {
@@ -72,20 +53,6 @@
           "properties": {
             "kind": {
               "const": "command",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "To nothing: the verb is recorded in the log and dispatches no Action (RS-13).",
-          "properties": {
-            "kind": {
-              "const": "none",
               "type": "string"
             }
           },

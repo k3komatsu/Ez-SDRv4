@@ -13,7 +13,7 @@ use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
     ActionReceiver, ActionSubmitter, AttachedPort, Endpoint, ExecutionClass, KERNEL_API, ModuleError, ModuleErrorKind, ModuleRef, Pacing, ProfileRef, Sink, SteppedInstance, SteppedRef, StopMode,
-    StopOutcome, UpdateClass, Version, VersionReq, VocabularyRequirement, step_until_quiescent,
+    StopOutcome, Version, VersionReq, VocabularyRequirement, step_until_quiescent,
 };
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::Policy;
@@ -21,7 +21,7 @@ use ezsdr_kernel::run::RunError;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, SinkFeed, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockFlags, BlockHeader, BlockRef, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomain, ClockRegistry, EpochRef, ManualTimeAuthority, Rational, TimePoint};
-use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY_SAMPLES, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED};
+use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED};
 use ezsdr_sink_capture::{CHUNK_BYTES, CaptureSink, CaptureStore, MemKey, NotHeld, Peek, Take, descriptor, sigmf_meta, sink_descriptor};
 use serde_json::json;
 
@@ -459,8 +459,13 @@ fn sample_count(count: i64) -> BTreeMap<Key, Value> {
     BTreeMap::from([(key(CAPTURE_SAMPLES), Value::from(count))])
 }
 
+fn capture_command(output: &str, params: impl IntoIterator<Item = (&'static str, Value)>, at: Option<AbsoluteDeadline>) -> Action {
+    let params = params.into_iter().map(|(name, value)| (key(name), value)).collect();
+    Action::Command { target: Target::Output { output: ident(output) }, ns: Namespace::parse("sink").unwrap(), verb: ident("capture"), params, at }
+}
+
 fn request(n: Value, at: Option<AbsoluteDeadline>) -> Action {
-    Action::UpdateParameter { target: Target::Output { output: ident("rec") }, key: key(CAPTURE_SAMPLES), value: n, class: UpdateClass::BlockBoundary, at }
+    capture_command("rec", [(CAPTURE_SAMPLES, n)], at)
 }
 
 fn ramp_block(pool: &mut HostPool, domain: ClockDomainId, first: i64, value_first: f32, len: u32, flags: BlockFlags, lost: Option<u64>) -> BlockRef {
@@ -1132,6 +1137,17 @@ fn hd_11_an_unexpected_action_is_rejected() {
     assert!(rig.step().expect("unexpected Command is an event"));
     let events = rig.env.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
     assert_eq!(events[0].payload["kind"], "command");
+    // The verb is the Sink Vocabulary's: another namespace's `capture` records nothing.
+    rig.env.actions.push(Action::Command {
+        target: Target::Output { output: ident("rec") },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: ident("capture"),
+        params: BTreeMap::from([(ezsdr_kernel::spec::Key::parse("sink.capture_samples").unwrap(), Value::from(4))]),
+        at: None,
+    });
+    assert!(rig.step().expect("another namespace's capture is an event"));
+    let events = rig.env.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
+    assert_eq!((events[0].kind.as_str(), &events[0].payload["kind"]), (REQUEST_REJECTED, &serde_json::json!("command")));
 }
 
 #[test]
@@ -1149,11 +1165,29 @@ fn hd_14_a_bad_capture_value_is_an_event_not_a_failure() {
         rig.env.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() != CAPTURE_WRITTEN).collect();
     assert_eq!(events.len(), 3);
     assert!(events.iter().all(|event| event.kind.as_str() == REQUEST_REJECTED));
-    assert!(events.iter().all(|event| { event.payload["kind"] == "update_parameter" && event.payload["reason"].as_str().unwrap().starts_with("HD-14") }));
+    assert!(events.iter().all(|event| { event.payload["kind"] == "command" && event.payload["reason"].as_str().unwrap().starts_with("HD-14") }));
     let artifacts = rig.stop(StopMode::Orderly);
     assert_eq!(artifacts.len(), 1);
     assert_eq!(artifacts[0].id, ident("capture_4"));
     assert_ramp(&artifacts[0], 0, 10);
+}
+
+#[test]
+fn hd_14_a_parameter_the_capture_verb_does_not_have_is_refused() {
+    // HD-6: accepted means it takes effect, so a parameter the Sink would ignore refuses the request; so does a flag that is no Bool.
+    let mut rig = Rig::new("parameters", BTreeMap::new());
+    let n = (CAPTURE_SAMPLES, Value::from(4));
+    rig.env.actions.push(capture_command("rec", [n.clone(), ("sink.nonsense", Value::from(3))], None));
+    rig.env.actions.push(capture_command("rec", [n.clone(), (CAPTURE_IN_MEMORY, Value::from(1))], None));
+    rig.env.actions.push(capture_command("rec", [], None));
+    rig.env.actions.push(capture_command("rec", [n, (CAPTURE_IN_MEMORY, Value::Scalar(ezsdr_kernel::spec::Scalar::Bool(false)))], None));
+    assert!(rig.step().expect("a refusal is an event"));
+    let reasons: Vec<_> =
+        rig.env.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).iter().map(|event| event.payload["reason"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(reasons, ["HD-14: sink.capture takes no parameter sink.nonsense", "HD-14: sink.in_memory must be a Bool", "HD-14: sink.capture needs sink.capture_samples, a positive Int"]);
+    rig.feed(0, 4, 4);
+    let outcome = rig.sink.stop(StopMode::Orderly);
+    assert_eq!(outcome.artifacts.len(), 1, "the flag that is false asks for a file: {:?}", outcome.artifacts);
 }
 
 #[test]
@@ -2029,7 +2063,7 @@ fn hd_10_contract_changes_keep_drop_carry_on_the_outgoing_capture() {
     }
 }
 
-// ---- Captures in memory (HD-6a, HD-10, HD-14a, HD-16, HD-17) ----------------------------------
+// ---- Captures in memory (HD-10, HD-14a, HD-16, HD-17) ----------------------------------
 
 /// Samples in one chunk of the store at one cf32 channel.
 const CHUNK_SAMPLES: i64 = (CHUNK_BYTES / ezsdr_hostmem::CF32_BYTES) as i64;
@@ -2040,7 +2074,7 @@ fn chunks(n: i64) -> i64 {
 }
 
 fn request_in_memory(n: Value, at: Option<AbsoluteDeadline>) -> Action {
-    Action::UpdateParameter { target: Target::Output { output: ident("rec") }, key: key(CAPTURE_IN_MEMORY_SAMPLES), value: n, class: UpdateClass::BlockBoundary, at }
+    capture_command("rec", [(CAPTURE_SAMPLES, n), (CAPTURE_IN_MEMORY, Value::Scalar(ezsdr_kernel::spec::Scalar::Bool(true)))], at)
 }
 
 fn host_now() -> TimePoint {
@@ -2330,7 +2364,7 @@ fn hd_14_a_run_without_a_store_refuses_an_in_memory_request() {
     let (written, rejected) = rig.announced();
     assert_eq!(rejected.len(), 1);
     assert_eq!(rejected[0]["action"], json!(1));
-    assert_eq!(rejected[0]["reason"], "HD-14: this Run holds no capture in memory; use sink.capture");
+    assert_eq!(rejected[0]["reason"], "HD-14: this Run holds no capture in memory; ask sink.capture without sink.in_memory");
     assert_eq!(written.len(), 1, "the file request is served");
     assert_eq!(written[0].action, Some(ActionId(2)));
     assert_ramp(&written[0].artifact, 0, 10);
@@ -2348,7 +2382,7 @@ fn hd_14_a_bad_in_memory_value_is_an_event_not_a_failure() {
     let (written, rejected) = rig.announced();
     assert!(written.is_empty());
     assert_eq!(rejected.len(), 5);
-    assert!(rejected.iter().all(|payload| payload["reason"] == "HD-14: sink.capture_in_memory_samples must be a positive Int"));
+    assert!(rejected.iter().all(|payload| payload["reason"] == "HD-14: sink.capture needs sink.capture_samples, a positive Int"));
     assert_eq!(rig.env.routes.lock().unwrap().iter().map(|route| route.1).collect::<Vec<_>>(), (1..=5).map(|n| Some(ActionId(n))).collect::<Vec<_>>(), "each refusal is answered under its own id");
     store.quiesce();
     assert_eq!(store.stats().refill_allocs, 0, "a refused request does not arm the store");
@@ -2363,7 +2397,7 @@ fn hd_09_an_output_param_for_a_capture_in_memory_is_refused_at_prepare() {
     let env = Environment::new();
     let link = Arc::new(TestLink::new(BackPressure::DropOldest, 4));
     let mut sink = CaptureSink::from_binding(&binding(temp.path(), false, None)).expect("valid binding").with_store(CaptureStore::new(BIG));
-    let params = BTreeMap::from([(key(CAPTURE_IN_MEMORY_SAMPLES), Value::from(10))]);
+    let params = BTreeMap::from([(key(CAPTURE_IN_MEMORY), Value::from(10))]);
     let error = sink.prepare(&fragment(params), env.context(vec![attached("rec", "in", Endpoint::StreamIn(link))])).expect_err("a capture in memory is a request, not a param");
     assert!(error.to_string().contains("HD-9: params may contain only sink.capture_samples"), "{error}");
 }
@@ -3148,12 +3182,9 @@ fn hd_11_an_action_submitted_during_a_bounded_step_is_swept_at_the_next_step_hea
 #[test]
 fn hd_11_a_shared_store_evicts_the_oldest_capture_under_the_bounded_interleaving() {
     // A (17 chunk-sized blocks) sorts before B (one block); the store holds 17 chunks. N = 16: A takes 16, B takes its block, A's 17th append needs a chunk.
-    let output_request = |output: &str| Action::UpdateParameter {
-        target: Target::Output { output: ident(output) },
-        key: key(CAPTURE_IN_MEMORY_SAMPLES),
-        value: Value::from(CHUNK_SAMPLES * if output == "a" { 17 } else { 1 }),
-        class: UpdateClass::BlockBoundary,
-        at: None,
+    let output_request = |output: &str| {
+        let n = Value::from(CHUNK_SAMPLES * if output == "a" { 17 } else { 1 });
+        capture_command(output, [(CAPTURE_SAMPLES, n), (CAPTURE_IN_MEMORY, Value::Scalar(ezsdr_kernel::spec::Scalar::Bool(true)))], None)
     };
     let run = |class: ExecutionClass| {
         let store = CaptureStore::new(17 * CHUNK_BYTES as u64);

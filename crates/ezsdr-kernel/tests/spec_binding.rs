@@ -350,20 +350,10 @@ fn sb_49a_an_old_class_carrying_template_or_rule_is_refused() {
     });
     assert!(serde_json::from_value::<ActionTemplate>(current).is_ok(), "the class-less template parses");
 
-    let refused = serde_json::from_value::<CompileRule>(serde_json::json!({
-        "kind": "update_parameter",
-        "key": "test.capture",
-        "class": "block_boundary"
-    }));
-    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("unknown field `class`")), "an old class-carrying rule is refused: {refused:?}");
-    assert!(
-        serde_json::from_value::<CompileRule>(serde_json::json!({
-            "kind": "update_parameter",
-            "key": "test.capture"
-        }))
-        .is_ok(),
-        "the class-less rule parses"
-    );
+    for kind in ["update_parameter", "none"] {
+        let refused = serde_json::from_value::<CompileRule>(serde_json::json!({ "kind": kind }));
+        assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("unknown variant")), "a removed rule is refused: {refused:?}");
+    }
 }
 
 #[test]
@@ -4518,6 +4508,51 @@ fn sb_02_a_list_value_matches_only_a_list_declaration() {
     validate(&scheduled("test.list", list()), &profile, &fx.inputs(&providers)).expect("a List fills a List declaration");
     let err = validate(&scheduled("test.count", list()), &profile, &fx.inputs(&providers)).expect_err("a List does not fill an Int declaration");
     assert!(matches!(&err, SpecError::KeyShape { .. }), "{err:?}");
+}
+
+#[test]
+fn sb_16_a_scheduled_command_names_a_declared_verb() {
+    // SB-16: a mistyped verb is refused before anything runs, not answered after the measurement.
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &p);
+    let profile = profile_binding(&["radio"]);
+    let fx = Fixture::new();
+    let scheduled = |ns: &str, verb: &str| {
+        let mut spec = minimal_spec();
+        spec.schedule.push(ScheduleEntry {
+            at: SpecTime { clock: id("radio"), offset_ticks: 0 },
+            action: ActionTemplate::Command {
+                target: Target::Resource { resource: id("radio"), path: String::new() },
+                ns: ezsdr_kernel::spec::Namespace::parse(ns).unwrap(),
+                verb: id(verb),
+                params: BTreeMap::new(),
+            },
+        });
+        validate(&spec, &profile, &fx.inputs(&providers)).map(|_| ())
+    };
+    scheduled("test", "sweep").expect("a declared Command");
+    // A Vocabulary the Spec does not require: its major would go unchecked (SB-11).
+    let mut unrequired = minimal_spec();
+    unrequired.requirements.vocabularies.clear();
+    unrequired.resources.get_mut(&id("radio")).unwrap().requires.clear(); // so that no key of the Vocabulary asks for it first
+    unrequired.schedule.push(ScheduleEntry {
+        at: SpecTime { clock: id("radio"), offset_ticks: 0 },
+        action: ActionTemplate::Command {
+            target: Target::Resource { resource: id("radio"), path: String::new() },
+            ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(),
+            verb: id("sweep"),
+            params: BTreeMap::new(),
+        },
+    });
+    let err = validate(&unrequired, &profile, &fx.inputs(&providers)).expect_err("refused");
+    let expected = "SB-16: schedule entry's command test.sweep: the Spec does not require the Vocabulary test; list it in requirements.vocabularies";
+    assert!(matches!(&err, SpecError::Structural { reason } if reason == expected), "{err:?}");
+    // Undeclared, declared as another rule, and a namespace no Vocabulary claims.
+    for (ns, verb, hint) in [("test", "captur", "; test declares capture, sweep, go, probe"), ("test", "start_repeat", "; test declares capture, sweep, go, probe"), ("nobody", "sweep", "")] {
+        let err = scheduled(ns, verb).expect_err("refused");
+        let expected = format!("SB-16: schedule entry's command: no loaded Vocabulary declares {ns}.{verb} as a Command{hint}");
+        assert!(matches!(&err, SpecError::Structural { reason } if *reason == expected), "{err:?}");
+    }
 }
 
 #[test]

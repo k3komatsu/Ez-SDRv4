@@ -333,8 +333,8 @@ impl Component for Commander {
         if !std::mem::replace(&mut self.sent, true) {
             out.push(Action::Command {
                 target: Target::Component { component: Ident::parse("responder").unwrap() },
-                ns: ezsdr_kernel::spec::Namespace::parse("test").unwrap(),
-                verb: Ident::parse("go").unwrap(),
+                ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+                verb: Ident::parse("start_rx").unwrap(),
                 params: BTreeMap::new(),
                 at: None,
             });

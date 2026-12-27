@@ -708,14 +708,14 @@ fn chunks_of_64_kib(bytes: u64) -> String {
 fn not_held_message(uri: &str, lost: &Take, cap_bytes: u64) -> String {
     match lost {
         Take::Evicted => format!(
-            "EA-13: {uri} is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of {cap_bytes} bytes ({}); read results sooner, request with keep=True (sink.capture), or connect(capture_memory=...)",
+            "EA-13: {uri} is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of {cap_bytes} bytes ({}); read results sooner, request with keep=True (sink.capture without sink.in_memory), or connect(capture_memory=...)",
             chunks_of_64_kib(cap_bytes)
         ),
         Take::NotHeld(NotHeld::Needed { bytes, cap }) => format!(
-            "EA-13: {uri} was not held: it needed {bytes} bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of {cap} bytes ({}) had free for it; request with keep=True (sink.capture), or connect(capture_memory=...)",
+            "EA-13: {uri} was not held: it needed {bytes} bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of {cap} bytes ({}) had free for it; request with keep=True (sink.capture without sink.in_memory), or connect(capture_memory=...)",
             chunks_of_64_kib(*cap)
         ),
-        Take::NotHeld(NotHeld::Allocation { bytes }) => format!("EA-13: {uri} was not held: the server could not allocate {bytes} bytes; request with keep=True (sink.capture)"),
+        Take::NotHeld(NotHeld::Allocation { bytes }) => format!("EA-13: {uri} was not held: the server could not allocate {bytes} bytes; request with keep=True (sink.capture without sink.in_memory)"),
         Take::Gone | Take::Bytes(_) => format!("EA-13: {uri} was read once and is no longer held; keep=True writes a file that can be read again"),
     }
 }
@@ -977,7 +977,7 @@ mod tests {
     fn ea_13_not_held_messages() {
         use ezsdr_sink_capture::{NotHeld, Take};
         let message = |lost: Take, cap| super::not_held_message("mem:0:1:2-3/rec/capture_7", &lost, cap);
-        let tail = "request with keep=True (sink.capture), or connect(capture_memory=...)";
+        let tail = "request with keep=True (sink.capture without sink.in_memory), or connect(capture_memory=...)";
         assert_eq!(
             message(Take::Evicted, 131_072),
             format!(
@@ -998,7 +998,7 @@ mod tests {
         );
         assert_eq!(
             message(Take::NotHeld(NotHeld::Allocation { bytes: 65_536 }), 1 << 30),
-            "EA-13: mem:0:1:2-3/rec/capture_7 was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture)"
+            "EA-13: mem:0:1:2-3/rec/capture_7 was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture without sink.in_memory)"
         );
         assert_eq!(message(Take::Gone, 1 << 30), "EA-13: mem:0:1:2-3/rec/capture_7 was read once and is no longer held; keep=True writes a file that can be read again");
     }

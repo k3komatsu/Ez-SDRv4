@@ -137,9 +137,11 @@ pub fn test_vocabulary() -> VocabularyDescriptor {
             EventKindDecl { kind: EventKind::parse("test.MARK").expect("a valid kind"), default: Reaction::Continue, severity: ezsdr_kernel::event::Severity::Info },
         ],
         verbs: vec![
-            VerbDecl { verb: id("capture"), compiles_to: CompileRule::UpdateParameter { key: key("test.capture") } },
+            VerbDecl { verb: id("capture"), compiles_to: CompileRule::Command {} },
             VerbDecl { verb: id("start_repeat"), compiles_to: CompileRule::TxBurst { repeat: true, late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag } },
             VerbDecl { verb: id("sweep"), compiles_to: CompileRule::Command {} },
+            VerbDecl { verb: id("go"), compiles_to: CompileRule::Command {} },
+            VerbDecl { verb: id("probe"), compiles_to: CompileRule::Command {} },
         ],
         checks: vec![ns("test.limits")],
     }

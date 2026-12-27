@@ -3259,8 +3259,8 @@ fn ur_22_repeat_is_continuous_across_the_wrap() {
         spec["outputs"][0]["params"] = json!({});
         spec["schedule"].as_array_mut().unwrap().push(json!({
             "at": { "clock": "radio", "offset_ticks": 1_000 },
-            "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(),
-                        "key": "sink.capture_samples", "value": 4_000 }
+            "action": { "kind": "command", "target": serde_json::to_value(output("rec")).unwrap(),
+                        "ns": "sink", "verb": "capture", "params": { "sink.capture_samples": 4_000 } }
         }));
         spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), BTreeMap::from([(waveform.hash.clone(), bytes)]))
     });
@@ -5626,8 +5626,8 @@ fn ur_23_two_bursts_back_to_back_loop_back_whole() {
     spec["schedule"] = json!([
         { "at": { "clock": "radio", "offset_ticks": 10_000 }, "action": { "kind": "tx_burst", "target": target, "waveform": a, "repeat": false, "late_policy": "drop_and_flag", "metadata": {} } },
         { "at": { "clock": "radio", "offset_ticks": 11_000 }, "action": { "kind": "tx_burst", "target": target, "waveform": b, "repeat": false, "late_policy": "drop_and_flag", "metadata": {} } },
-        { "at": { "clock": "radio", "offset_ticks": 10_000 }, "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec")).unwrap(),
-                    "key": "sink.capture_samples", "value": 1_500 } }
+        { "at": { "clock": "radio", "offset_ticks": 10_000 }, "action": { "kind": "command", "target": serde_json::to_value(output("rec")).unwrap(),
+                    "ns": "sink", "verb": "capture", "params": { "sink.capture_samples": 1_500 } } }
     ]);
     let inputs = BTreeMap::from([(a.hash.clone(), one), (b.hash.clone(), two)]);
     let manifest = captured(spec_run(&spec, &profile(&dir, json!({}), json!({}), false), device.clone(), inputs));

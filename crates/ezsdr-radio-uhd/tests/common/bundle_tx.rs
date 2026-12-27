@@ -869,7 +869,7 @@ fn attempt(list: &[OneDevice], find: Find, open: Open, trial: &Trial, after_buil
         .collect();
     schedule_json.push(json!({
         "at": { "clock": "radio", "offset_ticks": cell.at - cell.pre },
-        "action": { "kind": "update_parameter", "target": serde_json::to_value(output("rec0")).unwrap(), "key": "sink.capture_samples", "value": cell.len }
+        "action": { "kind": "command", "target": serde_json::to_value(output("rec0")).unwrap(), "ns": "sink", "verb": "capture", "params": { "sink.capture_samples": cell.len } }
     }));
     spec["schedule"] = Json::Array(schedule_json);
 

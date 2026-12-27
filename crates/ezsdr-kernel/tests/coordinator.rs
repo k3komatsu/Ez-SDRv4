@@ -1810,18 +1810,6 @@ fn kc_28_a_set_parameter_s_time_must_be_on_a_clock_of_the_run() {
         assert!(matches!(run.state(), RunState::Running {}), "{what}");
     }
     assert!(!probe.lines().iter().any(|line| line == "p:update:test.gain=9.0"), "nothing was dispatched: {:?}", probe.lines());
-    // A verb to a component is judged alike: it may compile to an update too.
-    let verb = |run: &mut ezsdr_kernel::coordinator::RunHandle, clock| {
-        let (target, at) = (Target::Component { component: Ident::parse("c").unwrap() }, Some(ezsdr_kernel::time::TimePoint::new(clock, 1_000)));
-        let params = [(Key::parse("test.capture").unwrap(), Value::Scalar(Scalar::Bool(true)))].into_iter().collect();
-        run.submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("capture").unwrap(), target, at, params }, None).unwrap().outcome
-    };
-    let checks = |outcome: Outcome| match outcome {
-        Outcome::Rejected { violations } => violations.iter().map(|v| v.check.as_str().to_owned()).collect::<Vec<_>>(),
-        other => panic!("no such component: {other:?}"),
-    };
-    assert_eq!(checks(verb(&mut run, other)), ["ezsdr.time"]);
-    assert!(!checks(verb(&mut run, rig.root)).contains(&"ezsdr.time".to_owned()), "the Run's own clock is not the reason");
     for (clock, value) in [(rig.root, 1.0), (stream, 2.0)] {
         assert!(matches!(set(&mut run, value, clock).outcome, Outcome::Admitted { ref coercions, .. } if coercions.is_empty()));
         assert!(probe.lines().iter().any(|line| line == &format!("p:update:test.gain={value:?}")));
@@ -2219,8 +2207,8 @@ fn rs_19_a_timed_session_action_is_not_untimed() {
 }
 
 #[test]
-fn kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead() {
-    // #54: a verb compiles to the target it names, so an `UpdateParameter` verb naming a
+fn kc_28_an_untimed_verb_to_a_resource_waits_for_the_provider_lead() {
+    // #54: a verb compiles to the target it names, so a `Command` naming a
     // resource is admitted no earlier than its Provider's lead, as `SetParameter` is.
     let probe = Probe::new();
     let rig = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
@@ -5126,30 +5114,6 @@ fn kc_24_a_update_is_refused_by_the_same_check_at_a_session_and_at_arm() {
         assert!(matches!(good.outcome, Outcome::Admitted { .. }), "{good:?}");
         let entry = run.submit(set("test.gain", Value::num(3.0).unwrap()), None).unwrap();
         assert_eq!(entry.seq, 1);
-        // The same rule through a Vocabulary verb: `capture` sets `test.capture`, whose
-        // declaration the classed fixture states (`Bool`, `BlockBoundary`), and the
-        // Provider's coercion moves it outside that declaration's kind. The verb states
-        // no class of its own (RS-14, item 3).
-        let verb = run
-            .submit(
-                SessionAction::Vocabulary {
-                    ns: ns("test"),
-                    verb: Ident::parse("capture").unwrap(),
-                    target: support::target("radio"),
-                    at: None,
-                    params: [(Key::parse("test.capture").unwrap(), Value::from(true))].into_iter().collect(),
-                },
-                None,
-            )
-            .unwrap();
-        assert_eq!(verb.seq, 2);
-        assert!(
-            matches!(verb.outcome, Outcome::Rejected { ref violations }
-                if violations.iter().any(|v| v.check == ns("ezsdr.value")
-                    && v.key == Some(Key::parse("test.capture").unwrap())
-                    && v.reason.contains("SB-2"))),
-            "the same check refuses a Vocabulary verb's update: {verb:?}"
-        );
         assert_eq!(run.effective()[&Ident::parse("radio").unwrap()].get(&Key::parse("test.gain").unwrap()), None, "the refused update did not write the configuration (KC-25)");
         let _ = run.finish_checked();
         match entry.outcome {
@@ -5205,6 +5169,42 @@ fn kc_23_a_target_reaches_the_instance_of_its_role() {
         assert!(lines.iter().any(|line| line.starts_with("x:submit:err:ezsdr.target:KC-23:")), "{target}: {lines:?}");
         assert!(!lines.iter().any(|line| line.contains(":action:")), "{target}: {lines:?}");
     }
+}
+
+#[test]
+fn kc_24_a_module_command_of_an_undeclared_verb_is_refused() {
+    let (spec, profile) = role_docs();
+    let probe = Probe::new();
+    let mut assembly = output_assembly(&probe, None, None);
+    assembly.sinks.insert(Ident::parse("rec2").unwrap(), Box::new(RecordingSink::new("rec2", &probe)));
+    let command = Action::Command { target: Target::Output { output: Ident::parse("rec").unwrap() }, ns: ns("test"), verb: Ident::parse("captur").unwrap(), params: BTreeMap::new(), at: None };
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting(command)));
+    let run = start_spec_run(&spec, &profile, assembly).unwrap();
+    assert!(run.finish_checked().termination.cleanup_failures.is_empty());
+    let lines = probe.lines();
+    assert!(lines.iter().any(|line| line.starts_with("x:submit:err:ezsdr.vocabulary:KC-24: no loaded Vocabulary declares test.captur as a Command")), "{lines:?}");
+    assert!(!lines.iter().any(|line| line.contains(":action:")), "{lines:?}");
+}
+
+#[test]
+fn kc_24_a_module_update_of_an_operation_s_key_is_shown_the_command() {
+    let (spec, profile) = role_docs();
+    let probe = Probe::new();
+    let mut assembly = output_assembly(&probe, None, None);
+    assembly.sinks.insert(Ident::parse("rec2").unwrap(), Box::new(RecordingSink::new("rec2", &probe)));
+    let update = Action::UpdateParameter {
+        target: Target::Output { output: Ident::parse("rec").unwrap() },
+        key: Key::parse("test.count").unwrap(),
+        value: Value::from(1),
+        class: UpdateClass::HardwareTimed,
+        at: None,
+    };
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting(update)));
+    let run = start_spec_run(&spec, &profile, assembly).unwrap();
+    assert!(run.finish_checked().termination.cleanup_failures.is_empty());
+    let lines = probe.lines();
+    let expected = r#"x:submit:err:ezsdr.update_class:RS-52: test.count declares no update class; an operation asks for it: {"kind": "command", "target": ..., "ns": "test", "verb": ..., "params": {"test.count": ...}}, its verb one of capture, sweep, go, probe"#;
+    assert!(lines.iter().any(|line| line.starts_with(expected)), "{lines:?}");
 }
 
 #[test]

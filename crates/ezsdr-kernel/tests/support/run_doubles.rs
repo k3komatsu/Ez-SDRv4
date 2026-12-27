@@ -2103,7 +2103,7 @@ pub fn run_checks(with_limits: bool) -> AdmissionCheckRegistry {
 }
 
 /// The fixture registry with `test.grid` and `test.flag` classed as Cold, and a
-/// `test.capture` key of the BlockBoundary class its `capture` verb states (RS-52).
+/// `test.capture` key of the BlockBoundary class (RS-52).
 pub fn run_registry_classed() -> ezsdr_kernel::module_api::ModuleRegistry {
     let mut vocabulary = test_vocabulary();
     for declaration in &mut vocabulary.keys {
