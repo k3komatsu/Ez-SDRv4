@@ -898,15 +898,15 @@ impl MockRadio {
         self.emit_event_for(None, path, kind, severity, payload, at)
     }
 
-    /// [`Self::emit_event`], as the answer to the Action `answer` when it names one (#128: an answer to an Action is never cut by the Run's event bound).
-    fn emit_event_for(&self, answer: Option<ActionId>, path: &str, kind: &str, severity: Severity, payload: serde_json::Value, at: TimePoint) -> Result<(), ModuleError> {
+    /// [`Self::emit_event`], as the refusal of the Action `refused` when it names one (MA-14, KC-27; #128: it is never cut by the Run's event bound).
+    fn emit_event_for(&self, refused: Option<ActionId>, path: &str, kind: &str, severity: Severity, payload: serde_json::Value, at: TimePoint) -> Result<(), ModuleError> {
         let (Some(events), Some(_root), Some(_source_root)) = (&self.events, self.root, &self.source_root) else {
             return Ok(());
         };
         let node = self.source_node(path);
         let event = Event { source: EventSource::Node { node }, time: at, severity, kind: EventKind::parse(kind).expect("declared radio event kind"), payload };
-        let sent = match answer {
-            Some(action) => events.emit_answer(action, event),
+        let sent = match refused {
+            Some(action) => events.emit_refusal(action, event),
             None => events.emit_control(event),
         };
         sent.map_err(|error| ModuleError {
@@ -1438,12 +1438,18 @@ impl MockRadio {
         Ok(())
     }
 
-    /// MR-20: refuses every Action queued for a lost device, recording each in `rejected`
-    /// with the loss's reason and emitting no event: the step's `DeviceLost` reports it.
-    fn refuse_actions(&mut self, at: i64) {
+    /// MR-20, MR-44: takes every queued Action without carrying it out, recording each in `rejected` with `reason`. An
+    /// `UpdateParameter` is also refused by name, so it leaves the Kernel's configuration (MA-14); the others emit nothing.
+    fn refuse_actions(&mut self, reason: &str, at: i64) {
         let Some(actions) = self.actions.clone() else { return };
         while let Some(dispatched) = actions.recv() {
-            self.record_rejected_action(Self::action_name(&dispatched.action), DEVICE_LOST, at);
+            let name = Self::action_name(&dispatched.action);
+            if matches!(dispatched.action, Action::UpdateParameter { .. }) {
+                // An event that cannot be emitted does not stop the drain, nor `stop`; the value is restored all the same.
+                let _ = self.reject_action_at(Some(dispatched.id), name, reason, at);
+            } else {
+                self.record_rejected_action(name, reason, at);
+            }
         }
     }
 
@@ -1460,7 +1466,7 @@ impl MockRadio {
         self.push_row("rejected", RowKey::kind(key), serde_json::to_value(Rejected { kind: kind.to_owned(), reason: reason.to_owned(), at: time }).expect("rejection section row"));
     }
 
-    /// RM-22: `COMMAND_REJECTED`, naming the Action by `id` when it is refused at receipt; the refusal of a named Action is its answer (`emit_answer`), the Action-less one an ordinary control event.
+    /// RM-22: `COMMAND_REJECTED`, naming the Action by `id` when it is refused at receipt; a named Action is refused with `emit_refusal` (KC-27), the Action-less refusal is an ordinary control event.
     fn reject_action_at(&mut self, id: Option<ActionId>, kind: &str, reason: &str, at: i64) -> Result<(), ModuleError> {
         self.record_rejected_action(kind, reason, at);
         let time = TimePoint::new(self.root.expect("prepared root"), at);
@@ -3836,7 +3842,7 @@ impl Provider for MockRadio {
             // MR-20: the device stopped at its loss, as an `abort` there, and `step` is gated
             // from then on, so nothing is published after it whatever `stop` does; `stop`
             // only refuses an Action still queued, having nothing left to stop.
-            self.refuse_actions(now);
+            self.refuse_actions(DEVICE_LOST, now);
             return Ok(());
         }
         let seq = self.arrival();
@@ -3887,7 +3893,7 @@ impl Provider for MockRadio {
         let u = time::to_v(self.clocks.as_ref().expect("prepared clocks"), root, until).map_err(|error| self.reject(format!("MR-12: {error}")))?;
         if self.device_lost_reported {
             // MR-20: a lost device carries out nothing; what reaches it is refused.
-            self.refuse_actions(u);
+            self.refuse_actions(DEVICE_LOST, u);
             self.reclaim_tx();
             return Ok(StepOutcome { progressed: false });
         }
@@ -3896,14 +3902,10 @@ impl Provider for MockRadio {
         // after the loss, so none is carried out; the loss itself is applied below, in order.
         let loss_due = self.started && self.faults.iter().any(|fault| !fault.resolved && fault.entry.fault == FaultKind::DeviceLost && fault.tick <= u);
         if loss_due {
-            self.refuse_actions(u);
+            self.refuse_actions(DEVICE_LOST, u);
         } else if self.user_code_failed {
             // MR-44: after a stage failed no new Action is carried out (nor is a stage called for it); what is booked and the Stop's cleanup go on.
-            if let Some(actions) = self.actions.clone() {
-                while let Some(dispatched) = actions.recv() {
-                    self.record_rejected_action(Self::action_name(&dispatched.action), STAGE_FAILED, u);
-                }
-            }
+            self.refuse_actions(STAGE_FAILED, u);
         } else if let Some(actions) = self.actions.clone() {
             while let Some(dispatched) = actions.recv() {
                 self.handle_action(dispatched, u)?;
@@ -4000,7 +4002,7 @@ mod cancellation_tests {
         assert!(events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::COMMAND_REJECTED));
     }
 
-    /// An `EventSink` that hands everything to the collector and records the route of each control emission: `None` for `emit_control`, the Action for `emit_answer`.
+    /// An `EventSink` that hands everything to the collector and records the route of each control emission: `None` for `emit_control`, the Action for `emit_answer`, and for `emit_refusal` the Action with the kind marked `refusal:`.
     struct RouteSink {
         inner: std::sync::Arc<ezsdr_kernel::event::EventCollector>,
         routes: std::sync::Mutex<Vec<(String, Option<ActionId>)>>,
@@ -4024,18 +4026,51 @@ mod cancellation_tests {
             self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), Some(action)));
             self.inner.emit_answer(action, event)
         }
+
+        fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), ezsdr_kernel::run::RunError> {
+            self.routes.lock().unwrap().push((format!("refusal:{}", event.kind.as_str()), Some(action)));
+            self.inner.emit_refusal(action, event)
+        }
     }
 
     #[test]
-    fn mr_28_a_refusal_naming_its_action_is_an_answer() {
-        // #128 E2: a refusal at receipt names its Action and is that Action's answer (the Run's event bound never cuts it); the cancellation of a held burst names none and is an ordinary control event.
+    fn mr_44_an_update_after_a_failed_stage_is_refused() {
+        // MR-44, MA-14: no Run steps a Mock after a stage failed (its error ends the Run), so the drain is pinned on `step` itself.
+        struct One(std::sync::Mutex<Option<ezsdr_kernel::module_api::Dispatched>>);
+        impl ActionReceiver for One {
+            fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
+                self.0.lock().unwrap().take()
+            }
+        }
+        let (mut radio, _, events) = radio_with_reservations();
+        let sink = std::sync::Arc::new(RouteSink { inner: events, routes: std::sync::Mutex::new(Vec::new()) });
+        radio.events = Some(sink.clone());
+        let update = Action::UpdateParameter {
+            target: ezsdr_kernel::event::Target::Resource { resource: Ident::parse("radio").unwrap(), path: String::new() },
+            key: ezsdr_kernel::spec::Key::parse("radio.rx.c0.gain_db").unwrap(),
+            value: Value::num(3.0).unwrap(),
+            class: ezsdr_kernel::module_api::UpdateClass::HardwareTimed,
+            at: None,
+        };
+        radio.actions = Some(std::sync::Arc::new(One(std::sync::Mutex::new(Some(ezsdr_kernel::module_api::Dispatched::new(ActionId(7), update, None))))));
+        radio.prepared = true;
+        radio.user_code_failed = true;
+        radio.step(TimePoint::new(radio.root.unwrap(), 10)).unwrap();
+        assert_eq!(*sink.routes.lock().unwrap(), [(format!("refusal:{}", ezsdr_radio::kinds::COMMAND_REJECTED), Some(ActionId(7)))]);
+        let rows = radio.instance.sections[&section("rejected")].as_array().unwrap();
+        assert_eq!(rows.iter().map(|row| row["reason"].as_str().unwrap()).collect::<Vec<_>>(), [STAGE_FAILED]);
+    }
+
+    #[test]
+    fn mr_28_a_refusal_naming_its_action_is_a_refusal() {
+        // #128 E2, MA-14: a refusal at receipt names its Action and goes as its refusal (the Run's event bound never cuts it); the cancellation of a held burst names none and is an ordinary control event.
         let (mut radio, _, events) = radio_with_reservations();
         let sink = std::sync::Arc::new(RouteSink { inner: events, routes: std::sync::Mutex::new(Vec::new()) });
         radio.events = Some(sink.clone());
         radio.reject_action_at(Some(ActionId(5)), "tx_burst", "refused at receipt", 0).unwrap();
         radio.stop_tx(0, 0, "clock ended", ezsdr_radio::CancelReason::ClockEnded).unwrap();
         let refused = ezsdr_radio::kinds::COMMAND_REJECTED.to_owned();
-        assert_eq!(*sink.routes.lock().unwrap(), [(refused.clone(), Some(ActionId(5))), (refused, None)]);
+        assert_eq!(*sink.routes.lock().unwrap(), [(format!("refusal:{refused}"), Some(ActionId(5))), (refused, None)]);
     }
 
     #[test]

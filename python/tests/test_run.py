@@ -119,7 +119,7 @@ class RunRequests(unittest.TestCase):
     def test_duration_is_rounded_as_session_run_rounds_it(self) -> None:
         # P2: one rounding, the one `Session.run` uses (both are ceil(s * 1e9) ns, EA-16 Seconds).
         at = {"domain": DOMAIN, "ticks": 0}
-        connected = {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}}
+        connected = {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "event_kinds": [], "effective": {}}
         admitted = {"outcome": {"kind": "admitted"}}
         for duration in (0.02, 1.5e-9, Fraction(1, 3), Decimal("0.5"), 1, np.float32(0.1)):
             with self.subTest(duration=duration):
@@ -265,10 +265,10 @@ class RunReaders(unittest.TestCase):
             result = ezsdr.run(SPEC)
             self.assertEqual(result.read(artifact), data)
             self.assertEqual(sent[-1], {"op": "read", "uri": artifact["uri"]})
-            np.testing.assert_array_equal(result.capture("rec"), np.arange(5, dtype=np.complex64))
+            np.testing.assert_array_equal(result.capture("rec"), [np.arange(5, dtype=np.complex64)])
             pieces = result.pieces(artifact)
-            self.assertEqual([(p.start["ticks"], len(p.samples), p.invalid) for p in pieces], [(0, 5, [[]])])
-            np.testing.assert_array_equal(pieces[0].samples, np.arange(5, dtype=np.complex64))
+            self.assertEqual([(p.start["ticks"], p.samples.shape, p.invalid) for p in pieces], [(0, (1, 5), [[]])])
+            np.testing.assert_array_equal(pieces[0].samples, [np.arange(5, dtype=np.complex64)])
             count = len(sent)
             with self.assertRaises(ezsdr.Error):
                 result.capture("nothing")
@@ -296,9 +296,9 @@ class RunReadersSc16(unittest.TestCase):
         with unittest.mock.patch("ezsdr.session.Connection") as connection:
             connection.return_value.call.side_effect = call
             result = ezsdr.run(SPEC)
-            np.testing.assert_array_equal(result.capture("rec"), expected)
+            np.testing.assert_array_equal(result.capture("rec"), [expected])
             (piece,) = result.pieces(artifact)
-            np.testing.assert_array_equal(piece.samples, expected)
+            np.testing.assert_array_equal(piece.samples, [expected])
             self.assertEqual((piece.samples.dtype, result.capture("rec").dtype), (np.complex64, np.complex64))
 
     def test_two_outputs_of_different_views_are_read_each_at_its_own_width(self) -> None:
@@ -310,8 +310,8 @@ class RunReadersSc16(unittest.TestCase):
         wide = copy.deepcopy(SPEC)
         wide["outputs"].append({**copy.deepcopy(SPEC["outputs"][0]), "id": "x_rec"})
         wide["outputs"][1]["feed"]["port"]["port"] = "rx0"
-        a16 = {**whole(5), "id": "capture_1", "uri": "mem:rec/capture_1", "size_bytes": 20, "contract": "ezsdr.stream.sc16"}
-        a32 = {**whole(5), "id": "capture_1", "uri": "mem:x_rec/capture_1", "size_bytes": 40}
+        a16 = {**whole(5), "id": "capture_1", "uri": "mem:0:1:2-3/rec/capture_1", "size_bytes": 20, "contract": "ezsdr.stream.sc16"}
+        a32 = {**whole(5), "id": "capture_1", "uri": "mem:0:1:2-3/x_rec/capture_1", "size_bytes": 40}
         x_own = {**whole(5), "id": "x_rec", "uri": "file:///x/x_rec.sigmf-data", "size_bytes": 40}
         bytes_of = {a16["uri"]: codes.tobytes(), a32["uri"]: cf32.tobytes(), x_own["uri"]: cf32.tobytes()}
 
@@ -325,9 +325,9 @@ class RunReadersSc16(unittest.TestCase):
         with unittest.mock.patch("ezsdr.session.Connection") as connection:
             connection.return_value.call.side_effect = call
             result = ezsdr.run(SPEC)
-            np.testing.assert_array_equal(result.pieces(a16)[0].samples, d)
-            np.testing.assert_array_equal(result.pieces(a32)[0].samples, cf32)
-            np.testing.assert_array_equal(result.capture("x_rec"), cf32)
+            np.testing.assert_array_equal(result.pieces(a16)[0].samples, [d])
+            np.testing.assert_array_equal(result.pieces(a32)[0].samples, [cf32])
+            np.testing.assert_array_equal(result.capture("x_rec"), [cf32])
 
     def test_an_artifact_the_run_did_not_write_is_refused_before_a_read(self) -> None:
         sent: list = []
@@ -411,7 +411,7 @@ class RunReal(Real):
     def test_a_spec_run_and_its_capture_on_the_default_profile(self) -> None:
         # P8
         with ezsdr.run(SPEC, duration=0.01, runs_dir=self.runs) as result:
-            self.assertEqual(result.capture("rec").shape, (1000,))
+            self.assertEqual(result.capture("rec").shape, (1, 1000))
             self.assertEqual(result.termination, {"kind": "stopped", "cause": {"kind": "client"}})
             self.assertEqual((result.manifest["run"]["kind"], result.manifest["run"]["parent"]), ("spec", None))
             self.assertTrue(Path(result.path).is_file())
@@ -427,7 +427,7 @@ class RunReal(Real):
         # P9
         with ezsdr.run(SPEC, duration=0.01, runs_dir=self.runs) as top:
             captured = top.capture("rec")
-        with ezsdr.connect(runs_dir=self.runs, rx={0: [0]}) as sdr:
+        with ezsdr.connect(runs_dir=self.runs, rx={0: 0}) as sdr:
             child = sdr.run(copy.deepcopy(SPEC), duration=0.01)
             self.assertEqual(child.manifest["spec"]["hash"], top.manifest["spec"]["hash"])
             np.testing.assert_array_equal(child.capture("rec"), captured)
@@ -513,7 +513,7 @@ class RunInterrupt(Real):
         written = json.loads(Path(glob.glob(os.path.join(self.runs, "session-*", "manifest.json"))[0]).read_text())
         self.assertEqual(written["termination"]["reason"], {"kind": "stopped", "cause": {"kind": "client_disconnect"}})
         with ezsdr.run(SPEC, duration=0.01, runs_dir=self.runs) as again:
-            self.assertEqual(again.capture("rec").shape, (1000,))
+            self.assertEqual(again.capture("rec").shape, (1, 1000))
 
 
 if __name__ == "__main__":

@@ -344,9 +344,7 @@ pub fn collect_prepare(
             };
             // SB-6a: for a coercible key, an applied `Num` within the tolerance of the request is the request; a key SB-7 keeps from a Provider's reinterpretation is judged exactly.
             let tolerant = matches!(registry.key_decl(key), Some(decl) if decl.coercible);
-            let satisfied = applied
-                .as_scalar()
-                .is_some_and(|value| if tolerant { satisfies_applied(constraint, value) } else { satisfies(constraint, &CapabilityValue::One { value: value.clone() }) }.unwrap_or(false));
+            let satisfied = applied.as_scalar().is_some_and(|value| satisfies_applied(constraint, value, tolerant).unwrap_or(false));
             if !satisfied {
                 violations.push(Violation {
                     check: Namespace::parse("ezsdr.effective").expect("a valid literal"),

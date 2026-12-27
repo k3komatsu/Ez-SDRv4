@@ -100,7 +100,7 @@ def q(x):
 def measure(prof, runs_dir, frames, tx_gain):
     """One Run: the frame booked with its capture at one instant, and the receiver's verdict."""
     frame, train, bits = build_frame()
-    with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream([0], gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream([0], gain={0: tx_gain})}) as sdr:
+    with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream(0, gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream(0, gain={0: tx_gain})}) as sdr:
         t = sdr.after(0.05)
         sdr.tx.repeat(frame, at=t)
         y = sdr.rx.capture((frames + 1) * len(frame), at=t)

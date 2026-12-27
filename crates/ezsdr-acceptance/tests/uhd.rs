@@ -239,6 +239,28 @@ fn uhd_59_a_rate_and_a_frequency_one_ulp_off_their_grid_values_are_those_values_
 }
 
 #[test]
+fn uhd_59_a_nearest_request_records_the_asked_and_the_chosen_value_with_no_coercion() {
+    // RM-8: a rate and a gain the grids do not hold, asked as `nearest` under the keys' default `reject`: both Providers choose alike, and the Manifest keeps the request and the choice.
+    let mut spec = experiments::receive(1, 1.0e6, 1.0e9, Some(1_000));
+    let requires = &mut spec["resources"]["radio"]["requires"];
+    requires["radio.rx.s0.sample_rate_hz"] = json!({ "kind": "nearest", "value": 1_100_000.0, "min": 1_100_000.0 });
+    requires["radio.rx.c0.gain_db"] = json!({ "kind": "nearest", "value": 0.2 });
+    let temp = rig::TempDir::new("uhd-59-nearest-mock");
+    let mock = mock_spec_manifest(&temp, &spec, envelope(), 20);
+    let uhd_temp = rig::TempDir::new("uhd-59-nearest-uhd");
+    let uhd = finish_after(uhd_spec_run(&uhd_temp, &spec, BTreeMap::new()), 50);
+    for manifest in [&mock, &uhd] {
+        assert!(!matches!(manifest.termination.reason, Termination::Failed { .. }), "{:?}", manifest.termination.reason);
+        assert!(manifest.admission.coercions_preview.is_empty() && manifest.admission.warnings.is_empty(), "{:?}", manifest.admission);
+        let report = &manifest.prepare.reports[&Ident::parse("radio").unwrap()];
+        assert!(report.coercions.is_empty() && report.warnings.is_empty(), "{report:?}");
+        assert_eq!(report.effective[&Key::parse("radio.rx.s0.sample_rate_hz").unwrap()], Value::num(200e6 / 181.0).unwrap());
+        assert_eq!(report.effective[&Key::parse("radio.rx.c0.gain_db").unwrap()], Value::num(0.0).unwrap());
+        assert_eq!(manifest.spec.body["resources"]["radio"]["requires"]["radio.rx.c0.gain_db"], json!({ "kind": "nearest", "value": 0.2, "min": null, "max": null }), "the Spec holds what was asked");
+    }
+}
+
+#[test]
 fn uhd_59_receive_capture_starts_at_the_requested_index() {
     let mut spec = experiments::receive(1, 1.0e6, 1.0e9, None);
     spec["schedule"] = json!([]);
@@ -898,4 +920,103 @@ fn f1_21_a_cancel_on_the_fake_device_has_its_answer_in_the_event_list_when_submi
     let (_, events) = submit_and_read(&mut run, cancel(unstarted), from);
     assert_eq!(answers_of(&events), [(ezsdr_sink::REQUEST_REJECTED.to_owned(), unstarted, None)], "{events:?}");
     run.finish();
+}
+
+#[test]
+fn kc_27_both_radios_keep_the_value_the_next_start_uses() {
+    // One table on the Mock and on UHD over the FakeDevice: after each step the configuration shows the value the next start or burst uses.
+    const MHZ: f64 = 1.0e6;
+    let envelope = json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 999_000_000.0, "hi_hz": 1_001_000_000.0 }], "max_gain_db": 20.0, "tx_enabled": [true] } });
+    let requests = [
+        ("radio.rx.c0.stream", Scalar::Int(0)),
+        ("radio.tx.c0.stream", Scalar::Int(0)),
+        ("radio.rx.s0.sample_rate_hz", num(2.0 * MHZ)),
+        ("radio.tx.s0.sample_rate_hz", num(2.0 * MHZ)),
+        ("radio.rx.c0.gain_db", num(10.0)),
+        ("radio.tx.c0.gain_db", num(5.0)),
+    ];
+    let burst = vec![0u8; 200_000 * 8];
+    macro_rules! table {
+        ($run:ident, $ms:expr, $radio:literal) => {{
+            let t0 = $run.now();
+            let mut now = t0.ticks_in(t0.domain()).unwrap();
+            macro_rules! pass {
+                ($n:expr) => {{
+                    now += $n * $ms;
+                    $run.advance_to(TimePoint::new(t0.domain(), now)).unwrap();
+                }};
+            }
+            macro_rules! gains {
+                ($rx:expr, $tx:expr, $step:expr) => {{
+                    let effective = $run.effective();
+                    let gain = |key: &str| effective[&Ident::parse("radio").unwrap()][&Key::parse(key).unwrap()].clone();
+                    assert_eq!((gain("radio.rx.c0.gain_db"), gain("radio.tx.c0.gain_db")), (Value::num($rx).unwrap(), Value::num($tx).unwrap()), "{} {}", $radio, $step);
+                }};
+            }
+            macro_rules! send {
+                ($action:expr, $bytes:expr) => {{
+                    let entry = $run.submit($action, $bytes).unwrap();
+                    assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{:?}", entry.outcome);
+                }};
+            }
+            let verb = |verb: &str, path: &str, params: BTreeMap<Key, Value>| SessionAction::Vocabulary {
+                ns: Namespace::parse("radio").unwrap(),
+                verb: Ident::parse(verb).unwrap(),
+                target: resource(path),
+                at: None,
+                params,
+            };
+            // Past T0, which the Mock Session's start lead puts 2 s ahead.
+            pass!(2_500);
+            send!(set("radio.rx.c0.gain_db", Value::num(1.0).unwrap()), None);
+            pass!(5);
+            gains!(10.0, 5.0, "a receive set while streaming");
+            send!(SessionAction::Stop { target: Some(resource("radio/rx/s0")) }, None);
+            pass!(5);
+            send!(set("radio.rx.c0.gain_db", Value::num(2.0).unwrap()), None);
+            pass!(5);
+            gains!(2.0, 5.0, "while stopped");
+            send!(verb("start_rx", "radio/rx/s0", BTreeMap::from([(Key::parse("radio.rx.samples").unwrap(), Value::from(1_000_000))])), None);
+            pass!(5);
+            send!(set("radio.rx.c0.gain_db", Value::num(3.0).unwrap()), None);
+            pass!(5);
+            gains!(3.0, 5.0, "while a finite segment runs");
+            pass!(1_000);
+            send!(verb("send", "radio/tx/s0", BTreeMap::new()), Some(&burst));
+            pass!(5);
+            send!(set("radio.tx.c0.gain_db", Value::num(4.0).unwrap()), None);
+            pass!(5);
+            gains!(3.0, 5.0, "a transmit set while a burst is ahead");
+            pass!(500);
+            send!(set("radio.tx.c0.gain_db", Value::num(6.0).unwrap()), None);
+            pass!(5);
+            gains!(3.0, 6.0, "when idle");
+            let at = Some(TimePoint::new(t0.domain(), now + 50 * $ms));
+            send!(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.gain_db").unwrap(), value: Value::num(7.0).unwrap(), at }, None);
+            pass!(100);
+            gains!(3.0, 6.0, "a value with an instant");
+            send!(set("radio.rx.c0.gain_db", Value::num(10.3).unwrap()), None);
+            pass!(5);
+            gains!(10.5, 6.0, "a gain off the grid: taken on the grid (Warn)");
+            send!(verb("start_rx", "radio/rx/s0", BTreeMap::new()), None);
+            send!(verb("send", "radio/tx/s0", BTreeMap::new()), Some(&burst));
+            pass!(100);
+        }};
+    }
+
+    let temp = rig::TempDir::new("kc-27-x1-mock");
+    let profile = rig::session_profile("x3xx", json!({ "id": "mock" }), &temp.0, envelope.clone());
+    let assembly = rig::assemble(&profile, BTreeMap::new());
+    let mut run = support::session_run_with(&temp, &profile, assembly, &support::asking("radio", &requests));
+    table!(run, 1_000_000, "mock");
+    let _ = support::finish_checked(run);
+
+    let (device, mut run) = session_on(&requests, envelope, 5, Declared::default());
+    table!(run, MS, "uhd");
+    let calls = device.calls();
+    for (prefix, gain) in [("apply rx 0", "gain=10.5 "), ("apply tx 0", "gain=6 ")] {
+        let last = calls.iter().rev().find(|call| call.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {calls:?}"));
+        assert!(format!("{last} ").contains(gain), "{prefix} applied what the configuration shows: {last}");
+    }
+    let _ = run.finish();
 }

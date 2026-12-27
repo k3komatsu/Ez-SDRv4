@@ -10,6 +10,7 @@ use crate::policy::{Policy, Reaction};
 use crate::run::{CleanupMode, CleanupStep, RunState, Stage, StopCause, Termination};
 use crate::time::TimePoint;
 
+use super::omitted_marks::OmittedMarks;
 use super::state::{Delivered, Inst, Locked, Shared, Slot, contain, contain_all, lock, try_slot};
 use super::{DRAIN_WAKEUP_CAP, RunHandle};
 
@@ -230,7 +231,7 @@ fn drain_inner(shared: &Shared) -> (usize, bool) {
     // because `now()` is a Module call that may request an end.
     let at = shared.now();
     let mut guard = shared.delivered.lock();
-    let Delivered { events, bound, .. } = &mut *guard;
+    let Delivered { events, bound, omitted, .. } = &mut *guard;
     let Some(bound) = bound.as_mut() else {
         return (0, false);
     };
@@ -238,7 +239,7 @@ fn drain_inner(shared: &Shared) -> (usize, bool) {
     if bound.is_sealed() {
         return (0, false);
     }
-    admit_and_react(shared, collector, policy, events, bound, collector.drain_tagged(at))
+    admit_and_react(shared, collector, policy, events, bound, omitted, collector.drain_tagged(at))
 }
 
 /// The Run's one cut (RS-34a, KC-45), made once by step 6 and, if step 6 did not run or was
@@ -269,7 +270,7 @@ fn seal_inner(shared: &Shared, at: Option<TimePoint>) -> usize {
     // Read before the lock, as `drain_inner` reads it: `now()` is a Module call.
     let at = at.unwrap_or_else(|| shared.now());
     let mut guard = shared.delivered.lock();
-    let Delivered { events, bound, rows } = &mut *guard;
+    let Delivered { events, bound, rows, omitted } = &mut *guard;
     let Some(bound) = bound.as_mut() else {
         return 0;
     };
@@ -278,7 +279,7 @@ fn seal_inner(shared: &Shared, at: Option<TimePoint>) -> usize {
     }
     let mut appended = 0;
     let tallies = collector.snapshot(at, bound, &mut |bound, taken| {
-        appended = admit_and_react(shared, collector, policy, events, bound, taken).0;
+        appended = admit_and_react(shared, collector, policy, events, bound, omitted, taken).0;
     });
     *rows = collector.rows(&tallies, |row| bound.omitted(row));
     appended
@@ -287,15 +288,15 @@ fn seal_inner(shared: &Shared, at: Option<TimePoint>) -> usize {
 /// RS-34a's one decision for the bodies a drain took, called by `drain_inner` and, under the
 /// collector's own locks, by the cut. For each body in drain order: a stopping body first tries
 /// to set the Run's end (no side effect when it loses), then the bound decides; a delivered body
-/// is appended, marked and reacted to; an omitted body is not appended or marked, its row's first
+/// is appended, marked and reacted to; an omitted body is not appended (its mark is kept apart, RS-30), its row's first
 /// omission delivers the notice, which reacts like any delivered event before the body's own
 /// reaction applies (KC-31, KC-32). Then the escalation the drain took with its bodies applies (RS-36). Returns how many
 /// bodies were appended and whether a reaction set the end.
 ///
 /// It runs under the ring's and the control queue's locks in the cut, so it calls no Module,
 /// emits nothing, reads no clock and takes neither the collector's counters nor a drain.
-fn admit_and_react(shared: &Shared, collector: &EventCollector, policy: &Policy, events: &mut Vec<Event>, bound: &mut DeliveryBound, taken: Taken) -> (usize, bool) {
-    let mut admission = Admission { shared, collector, policy, events, bound, appended: 0, ended: false };
+fn admit_and_react(shared: &Shared, collector: &EventCollector, policy: &Policy, events: &mut Vec<Event>, bound: &mut DeliveryBound, omitted: &mut OmittedMarks, taken: Taken) -> (usize, bool) {
+    let mut admission = Admission { shared, collector, policy, events, bound, omitted, appended: 0, ended: false };
     for body in taken.bodies {
         admission.one(body);
     }
@@ -315,6 +316,7 @@ struct Admission<'a> {
     policy: &'a Policy,
     events: &'a mut Vec<Event>,
     bound: &'a mut DeliveryBound,
+    omitted: &'a mut OmittedMarks,
     appended: usize,
     ended: bool,
 }
@@ -349,6 +351,9 @@ impl Admission<'_> {
                     // Delivered and reacted to first: it may be the Run's cause, and the omitted body's reaction follows it in `also`.
                     let notice = self.collector.omitted_notice(row, event.time);
                     self.one(notice);
+                }
+                if reaction == Reaction::MarkArtifact {
+                    self.omitted.insert(&event.kind, self.policy.table.contains_key(&event.kind), event.time);
                 }
                 if let Some(mode) = stop {
                     self.ended |= super::ending::request(self.shared, cause, mode);

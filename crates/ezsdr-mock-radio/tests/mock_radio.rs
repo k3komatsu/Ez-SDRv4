@@ -805,7 +805,7 @@ fn mr_06_coerce_cases() {
     let radio = MockRadio::from_binding(&binding("x3xx")).unwrap();
     let report = radio
         .coerce(&request(&[
-            ("radio.rx.s0.sample_rate_hz", Constraint::Min { value: Scalar::try_from(1_100_000.0).unwrap() }),
+            ("radio.rx.s0.sample_rate_hz", Constraint::Nearest { value: Scalar::try_from(1_100_000.0).unwrap(), min: Some(Scalar::try_from(1_100_000.0).unwrap()), max: None }),
             ("radio.rx.c0.gain_db", eq(Scalar::try_from(1.1).unwrap())),
             ("radio.rx.c0.antenna", Constraint::Set { values: vec![Scalar::from("TX/RX".to_owned()), Scalar::from("RX2".to_owned())] }),
         ]))
@@ -3482,6 +3482,14 @@ fn device_lost_at(at_ns: i64) -> serde_json::Value {
 
 const LOST: &str = "MR-20: device lost";
 
+/// Exactly one event: the refusal of the update lost with the device.
+fn assert_one_update_refusal(harness: &Harness) {
+    let events = harness.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
+    let [event] = &events[..] else { panic!("one refusal: {events:?}") };
+    assert_eq!(event.kind.as_str(), ezsdr_radio::kinds::COMMAND_REJECTED);
+    assert_eq!((&event.payload["kind"], &event.payload["reason"], event.payload["action"].is_u64()), (&serde_json::json!("update_parameter"), &serde_json::json!(LOST), true));
+}
+
 #[test]
 fn mr_20_a_lost_device_delivers_every_sample_before_the_loss() {
     // MR-20 (spec 20, VF-3): the loss is a receive cut applied in the step's ordered loop,
@@ -3547,8 +3555,8 @@ fn mr_20_a_stop_received_in_the_losing_step_does_not_cancel_the_loss() {
     assert_eq!(fault_rows(&harness, "device_lost"), [(serde_json::json!(true), serde_json::json!(0))]);
     let actions: Vec<_> = rejected_rows(&harness).into_iter().map(|(action, reason, _)| (action, reason)).collect();
     assert_eq!(actions, [("update_parameter", LOST), ("stop", LOST)].map(|(a, r)| (a.to_owned(), r.to_owned())));
-    // No event for a refused Action, COMMAND_REJECTED included: the step's error reports the loss.
-    assert!(harness.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).is_empty());
+    // The step's error reports the loss; the one event refuses the update by name, so it leaves the Kernel's configuration (MA-14). The `Stop` has none.
+    assert_one_update_refusal(&harness);
 }
 
 #[test]
@@ -3567,7 +3575,7 @@ fn mr_20_an_action_after_the_losing_step_is_refused() {
     harness.auth.advance_to(TimePoint::new(ROOT, 3_000_000)).unwrap();
     harness.mock.stop(StopMode::Orderly).unwrap();
     assert_eq!(rejected_rows(&harness), [("update_parameter".to_owned(), LOST.to_owned(), 2_000_000), ("stop".to_owned(), LOST.to_owned(), 3_000_000)]);
-    assert!(harness.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).is_empty());
+    assert_one_update_refusal(&harness);
 }
 
 #[test]

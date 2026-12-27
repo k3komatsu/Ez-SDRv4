@@ -226,6 +226,10 @@ impl EventSink for RouteSink {
         self.call_hook(&event);
         self.inner.emit_answer(action, event)
     }
+
+    fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.inner.emit_refusal(action, event)
+    }
 }
 
 struct NoopSubmitter;
@@ -2077,7 +2081,7 @@ fn held_bytes(store: &CaptureStore, key: &MemKey) -> Vec<u8> {
             assert_eq!(bytes.len() as u64, taken.len());
             bytes
         }
-        other => panic!("{} should hold its bytes, got {other:?}", key.uri()),
+        other => panic!("{:?} should hold its bytes, got {other:?}", key),
     }
 }
 
@@ -2101,9 +2105,9 @@ fn hd_10_requests_in_memory_and_to_files_share_one_queue() {
     assert!(rejected.is_empty());
     assert_eq!(written.len(), 4);
     let uris: Vec<&str> = written.iter().map(|w| w.artifact.uri.as_str()).collect();
-    assert_eq!(uris[0], "mem:rec/capture_1");
+    assert!(uris[0].starts_with("mem:") && uris[0].ends_with("/rec/capture_1"), "{}", uris[0]);
     assert!(uris[1].starts_with("file://") && uris[3].starts_with("file://"));
-    assert_eq!(uris[2], "mem:rec/capture_3");
+    assert!(uris[2].ends_with("/rec/capture_3"), "{}", uris[2]);
     // Each starts where the previous ended: the queue is one FIFO for both keys.
     for (index, (first, len)) in [(0, 20), (20, 12), (32, 20), (52, 12)].into_iter().enumerate() {
         let map = &written[index].artifact.continuity[0];
@@ -2157,7 +2161,7 @@ fn hd_10_an_in_memory_capture_has_the_record_of_the_same_capture_in_a_file() {
     for scenario in ["plain", "partial", "gap-and-clock"] {
         let file = record_of(scenario, false, None);
         let memory = record_of(scenario, true, None);
-        assert!(file.uri.starts_with("file://") && memory.uri == "mem:rec/capture_1", "{scenario}");
+        assert!(file.uri.starts_with("file://") && memory.uri.ends_with("/rec/capture_1"), "{scenario}");
         assert_eq!((memory.id.clone(), memory.kind.clone()), (file.id.clone(), file.kind.clone()));
         assert_eq!(memory.hash, file.hash, "{scenario}: the hash covers the same bytes");
         assert_eq!(memory.size_bytes, file.size_bytes, "{scenario}");
@@ -2403,7 +2407,7 @@ fn hd_13_stop_finishes_an_in_memory_capture_as_partial() {
         let artifacts = rig.stop(mode);
         assert_eq!(artifacts.len(), 1);
         assert!(artifacts[0].partial);
-        assert_eq!(artifacts[0].uri, "mem:rec/capture_1");
+        assert!(artifacts[0].uri.ends_with("/rec/capture_1"), "{}", artifacts[0].uri);
         assert_eq!(artifacts[0].hash, Some(ContentHash::of_bytes(&ramp_bytes(0, 300))));
         assert_eq!(store.stats().in_progress, 0, "stop moved the bytes out of progress");
         assert_eq!(held_bytes(&store, &rig.mem(1)), ramp_bytes(0, 300));

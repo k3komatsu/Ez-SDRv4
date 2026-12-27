@@ -24,7 +24,48 @@
         },
         {
           "additionalProperties": false,
-          "description": "Within these bounds, either of which may be absent.",
+          "description": "Of the values the resource can take within the bounds, the one nearest to\n`value`, the lower of two equally near. The one kind that asks a Provider to choose.",
+          "properties": {
+            "kind": {
+              "const": "nearest",
+              "type": "string"
+            },
+            "max": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Scalar"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Upper bound, inclusive."
+            },
+            "min": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Scalar"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Lower bound, inclusive."
+            },
+            "value": {
+              "$ref": "#/$defs/Scalar",
+              "description": "The value to come nearest to, a number."
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Within these bounds, either of which may be absent. It only filters.",
           "properties": {
             "kind": {
               "const": "range",
@@ -77,44 +118,6 @@
           "required": [
             "kind",
             "values"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "At least this value.",
-          "properties": {
-            "kind": {
-              "const": "min",
-              "type": "string"
-            },
-            "value": {
-              "$ref": "#/$defs/Scalar",
-              "description": "The lower bound."
-            }
-          },
-          "required": [
-            "kind",
-            "value"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "At most this value.",
-          "properties": {
-            "kind": {
-              "const": "max",
-              "type": "string"
-            },
-            "value": {
-              "$ref": "#/$defs/Scalar",
-              "description": "The upper bound."
-            }
-          },
-          "required": [
-            "kind",
-            "value"
           ],
           "type": "object"
         },

@@ -405,7 +405,7 @@ fn at_pattern(toks: &[Tok], i: usize, pattern: &[&str]) -> bool {
 }
 
 /// Files of `ezsdr-acceptance`'s tests that create no FakeDevice Run: Mock or stepped Runs, a Provider-direct rig, or this scan.
-const ACCEPTANCE_EXEMPT: [&str; 15] = [
+const ACCEPTANCE_EXEMPT: [&str; 16] = [
     "v58.rs",
     "v61.rs",
     "reactive.rs",
@@ -421,6 +421,7 @@ const ACCEPTANCE_EXEMPT: [&str; 15] = [
     "generated_waveforms.rs",
     "sink_seam.rs",
     "example_server.rs",
+    "refused_setting.rs",
 ];
 const ACCEPTANCE_EXEMPT_DIRS: [&str; 2] = ["support/", "oracle/"];
 

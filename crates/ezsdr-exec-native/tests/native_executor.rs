@@ -312,6 +312,10 @@ impl EventSink for RefusingSink {
     fn emit_answer(&self, action: ezsdr_kernel::event::ActionId, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
         self.0.emit_answer(action, event)
     }
+
+    fn emit_refusal(&self, action: ezsdr_kernel::event::ActionId, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
+        self.0.emit_refusal(action, event)
+    }
 }
 
 #[test]

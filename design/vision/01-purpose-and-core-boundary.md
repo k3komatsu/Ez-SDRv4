@@ -53,7 +53,7 @@ The system may become sophisticated internally, but basic use must remain simple
 ```python
 import ezsdr
 
-with ezsdr.connect(rx={0: [0]}, tx={0: [0]}) as sdr:
+with ezsdr.connect(rx={0: 0}, tx={0: 0}) as sdr:
     sdr.tx.repeat(x)
     y = sdr.rx.capture(100_000)
 ```
@@ -61,7 +61,7 @@ with ezsdr.connect(rx={0: [0]}, tx={0: [0]}) as sdr:
 A slightly more explicit experiment should remain natural:
 
 ```python
-with ezsdr.connect(rx={0: ezsdr.Stream([0], sample_rate=20e6, frequency={0: 2.45e9}, gain={0: 20})}, tx={0: [0]}) as sdr:
+with ezsdr.connect(rx={0: ezsdr.Stream(0, sample_rate=20e6, frequency={0: 2.45e9}, gain={0: 20})}, tx={0: 0}) as sdr:
     sdr.tx.repeat(x)
     y = sdr.rx.capture(1_000_000)
 ```

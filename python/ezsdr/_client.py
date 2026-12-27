@@ -73,6 +73,7 @@ class Connection:
         if runs_dir is not None:
             args += ["--runs-dir", os.fspath(runs_dir)]
         self.abandoned = False
+        self._interrupted = False
         # shortcut: an interrupt between `Popen` returning and the `try` below leaves the server unwaited; it ends when the lost `Popen` is collected and its input pipe closes.
         self._process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         try:
@@ -86,6 +87,8 @@ class Connection:
         has its length; with ``into`` and another length, the body is read through in bounded chunks and discarded and the
         second item is its byte count, an ``int`` (EA-13: the caller sees that it is not ``into``); else a new ``bytes``."""
         stdin, stdout = self._process.stdin, self._process.stdout
+        if self._interrupted:
+            raise ProtocolError("protocol", "the connection ended when a call was interrupted (Ctrl-C); connect or run again", {})
         if stdin is None or stdout is None or stdin.closed:
             raise ProtocolError("protocol", "the connection is closed", {})
         # Encoded after the closed check (a later call raises ProtocolError, EA-16) and before the exchange: a string
@@ -112,7 +115,8 @@ class Connection:
             else:
                 data = _read_exactly(stdout, size)
             reply = frame["reply"]
-        except BaseException:
+        except BaseException as error:
+            self._interrupted = isinstance(error, KeyboardInterrupt)
             self._abandon()
             raise
         if "error" in reply:

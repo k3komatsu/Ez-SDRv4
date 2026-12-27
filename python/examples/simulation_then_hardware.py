@@ -48,7 +48,7 @@ def receive(y, x):
 def measure(prof, tx_gain, runs_dir):
     """One Run: the chirp at one instant booked for transmit and capture, and the receiver's estimates."""
     x = chirp()
-    with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream([0], gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream([0], gain={0: tx_gain})}) as sdr:
+    with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream(0, gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream(0, gain={0: tx_gain})}) as sdr:
         t = sdr.after(0.05)
         sdr.tx.repeat(x, at=t)
         y = sdr.rx.capture(3 * L, at=t)
@@ -59,7 +59,7 @@ def measure(prof, tx_gain, runs_dir):
 def refusal(prof, runs_dir):
     """A request beyond the hardware's envelope: refused at ``connect``, in validation, in simulation as on an X310. Its reason, or ``None`` if accepted."""
     try:
-        ezsdr.connect(prof, runs_dir=runs_dir, rx={0: [0]}, tx={0: ezsdr.Stream([0], gain={0: 100.0})}).close()
+        ezsdr.connect(prof, runs_dir=runs_dir, rx={0: 0}, tx={0: ezsdr.Stream(0, gain={0: 100.0})}).close()
     except ezsdr.RunEnded as e:
         found = re.search(r"RM-8: [^\"]*", e.termination["reason"])
         return found.group(0) if found else str(e.termination)

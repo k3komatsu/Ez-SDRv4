@@ -17,6 +17,7 @@ use crate::session::{ControlOp, Outcome, SessionAction, SessionLog};
 use crate::spec::{ExperimentSpec, GeneratedWaveforms, Ident, Namespace};
 use crate::time::{AbsoluteDeadline, ClockDomainKind, Duration, RelativeBudget, TimeAuthority, TimePoint};
 
+use super::configuration::Configuration;
 use super::state::{Context, Delivered, ExecutorSlot, FailedTime, Inst, Locked, ProviderSlot, Queue, Routing, Shared, SinkSlot, TimeScheduleError, WakeList, Which, contain, contain_all, lock};
 use super::{Assembly, DEFAULT_HOST_BUDGET_NS, EVENT_RING_DEPTH, RunHandle};
 
@@ -162,7 +163,9 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         machine: Locked::serial(Which::Machine, machine),
         collector: OnceLock::new(),
         policy: OnceLock::new(),
-        configuration: Locked::new(BTreeMap::new()),
+        configuration: Arc::new(Locked::new(Configuration::default())),
+        #[cfg(feature = "testing")]
+        update_pushed_hook: Locked::new(None),
         next_action: AtomicU64::new(1),
         generated_in_flight,
         generated_admitted: AtomicU64::new(0),
@@ -170,7 +173,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         keeper,
         frozen: AtomicBool::new(false),
         wakes_cancelled: AtomicBool::new(false),
-        delivered: Locked::new(Delivered { events: Vec::new(), bound: None, rows: Vec::new() }),
+        delivered: Locked::new(Delivered { events: Vec::new(), bound: None, rows: Vec::new(), omitted: Default::default() }),
         marks: Locked::new(Vec::new()),
         end: Locked::new(None),
         also: Locked::new(Vec::new()),
@@ -196,6 +199,8 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         freeze_gate: Locked::serial(Which::Freeze, ()),
         #[cfg(feature = "testing")]
         freeze_hook: Mutex::new(None),
+        #[cfg(feature = "testing")]
+        marked_hook: Locked::new(None),
         #[cfg(feature = "testing")]
         cut_hook: Locked::new(None),
         #[cfg(feature = "testing")]
@@ -662,10 +667,15 @@ impl RunHandle {
                     self.shared.time.clone()
                 },
                 clocks: self.shared.ctx.clocks.clone(),
-                events: match &island {
-                    Some(island) => collector.view_of_island(island.id, components.keys().cloned().collect()),
-                    None => collector.view(source),
-                },
+                events: Arc::new(super::configuration::ActionView {
+                    inner: match &island {
+                        Some(island) => collector.view_of_island(island.id, components.keys().cloned().collect()),
+                        None => collector.view(source),
+                    },
+                    configuration: self.shared.configuration.clone(),
+                    queue: self.shared.queue(instance).clone(),
+                    inst: instance,
+                }),
                 actions: self.shared.queue(instance).clone(),
                 actions_out: submitter.clone(),
                 environment: self.shared.ctx.environment.clone(),
@@ -721,7 +731,7 @@ impl RunHandle {
             Ok(Ok(reports)) => reports,
         };
         let configuration = reports.iter().map(|(fragment, r)| (fragment.clone(), r.effective.clone())).collect();
-        *self.shared.configuration.lock() = configuration;
+        *self.shared.configuration.lock() = Configuration::new(configuration);
         self.reports = Some(reports);
         self.shared.move_to(RunState::Prepared {});
         true
@@ -908,7 +918,7 @@ impl RunHandle {
     }
 
     fn admit_schedule(&mut self, batch: Vec<(usize, Inst, Ident, crate::event::PendingAction)>) -> Option<Vec<super::admission::AdmittedAction>> {
-        let mut configuration = self.shared.configuration.lock().clone();
+        let mut configuration = self.shared.configuration.lock().shown();
         let mut admitted = Vec::with_capacity(batch.len());
         let mut coerced = Vec::new();
         for (index, _instance, _fragment, input) in batch {
@@ -1111,7 +1121,7 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
     // KC-24a: from the first admission through the last dispatch.
     let admission_lock = run.shared.clone();
     let admission_guard = admission_lock.lock_admission();
-    let mut configuration = run.shared.configuration.lock().clone();
+    let mut configuration = run.shared.configuration.lock().shown();
     let mut admitted = Vec::with_capacity(compiled.items.len());
     let mut violations = Vec::new();
     let mut all_coercions = Vec::new();

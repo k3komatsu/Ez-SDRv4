@@ -22,7 +22,7 @@ def found(y: np.ndarray) -> int:
     return int(np.argmax(peak))
 
 
-with ezsdr.connect(rx={0: ezsdr.Stream([0], sample_rate=19.5e6)}, tx={0: [0]}) as sdr:
+with ezsdr.connect(rx={0: ezsdr.Stream(0, sample_rate=19.5e6)}, tx={0: 0}) as sdr:
     sdr.tx.repeat(x)
     # A capture meant to start at an instant names one ahead of the Run's time (EA-17).
     ahead = sdr.after(0.05)

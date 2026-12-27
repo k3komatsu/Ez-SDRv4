@@ -28,8 +28,8 @@ def main(quick=False, runs_dir=None, figures=True):
     x = np.full(1024, 0.5, np.complex64)
     prof, _ = profile("cfo_estimate", runs_dir)
     rows = []
-    tx = {0: ezsdr.Stream([0], frequency={0: F}, gain={0: tx_gain_db()})}
-    rx = {0: ezsdr.Stream([0], frequency={0: F - deltas[0]}, gain={0: rx_gain_db()})}
+    tx = {0: ezsdr.Stream(0, frequency={0: F}, gain={0: tx_gain_db()})}
+    rx = {0: ezsdr.Stream(0, frequency={0: F - deltas[0]}, gain={0: rx_gain_db()})}
     with ezsdr.connect(prof, runs_dir=runs_dir, rx=rx, tx=tx) as sdr:
         rate = float(sdr.rx.sample_rate)
         sdr.tx.repeat(x)

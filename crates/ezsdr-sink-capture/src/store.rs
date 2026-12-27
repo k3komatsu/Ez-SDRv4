@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use ezsdr_kernel::event::ActionId;
+use ezsdr_kernel::id::RunId;
 use ezsdr_kernel::spec::Ident;
 
 /// The size of one chunk of the pool, in bytes (HD-17a); the cap is counted in whole chunks.
@@ -53,17 +54,19 @@ impl MemKey {
         self.action
     }
 
-    /// `mem:<output id>/capture_<action id>`, the artifact's `uri` (HD-17).
-    pub fn uri(&self) -> String {
-        format!("mem:{}/capture_{}", self.output.as_str(), self.action.0)
+    /// `mem:<run id>/<output id>/capture_<action id>`, the artifact's `uri` (HD-17): it names its Run, so no other Run's
+    /// server takes it for a capture of its own.
+    pub fn uri(&self, run: &RunId) -> String {
+        format!("mem:{}/{}/capture_{}", run.as_str(), self.output.as_str(), self.action.0)
     }
 
-    /// The key a canonical `mem:` URI names; any other spelling is `None`.
+    /// The key a canonical `mem:` URI names, whichever Run it names; any other spelling is `None`.
     pub fn parse(uri: &str) -> Option<MemKey> {
-        let (output, id) = uri.strip_prefix("mem:")?.split_once('/')?;
+        let (run, rest) = uri.strip_prefix("mem:")?.split_once('/')?;
+        let (output, id) = rest.split_once('/')?;
         let action = ActionId(id.strip_prefix("capture_")?.parse::<u64>().ok()?);
         let key = MemKey::new(Ident::parse(output).ok()?, action);
-        (key.uri() == uri).then_some(key)
+        (!run.is_empty() && key.uri(&RunId::from_string(run.to_owned())) == uri).then_some(key)
     }
 }
 
@@ -531,14 +534,14 @@ impl CaptureStore {
             let body = entry.body();
             let chunks = body.chunks.len() as u64;
             if chunks != chunks_for(body.len) {
-                return Err(format!("{}: {chunks} chunks for {} bytes", key.uri(), body.len));
+                return Err(format!("{:?}: {chunks} chunks for {} bytes", key, body.len));
             }
             match entry {
                 Entry::Held(_) => {
                     held += chunks;
                     held_keys += 1;
                     if !inner.order.contains(key) {
-                        return Err(format!("{} is held but not on the completion order", key.uri()));
+                        return Err(format!("{:?} is held but not on the completion order", key));
                     }
                 }
                 Entry::InProgress(_) => in_progress += chunks,

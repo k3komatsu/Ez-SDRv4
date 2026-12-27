@@ -357,14 +357,12 @@ impl Server {
             Ok(inputs) => inputs,
             Err(refused) => return *refused,
         };
-        let dir = match self.session_dir() {
-            Ok(dir) => dir,
-            Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
-        };
-        let mut profile = match self.named_profile(profile) {
-            Ok(named) => named.unwrap_or_else(|| default_profile(&dir.to_string_lossy())),
+        let named = match self.named_profile(profile) {
+            Ok(named) => named,
             Err(refused) => return *refused,
         };
+        // The request is judged on the profile before the Session directory is made: of the default profile, only its captures' directory depends on it.
+        let mut profile = named.clone().unwrap_or_else(|| default_profile(""));
         // EA-10: a request for a channel or stream the layouts lack is refused before any device opens, from the bindings alone.
         let parsed = match BindingProfile::from_json(&profile) {
             Ok(parsed) => parsed,
@@ -388,6 +386,16 @@ impl Server {
             Ok(expanded) => expanded,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        let dir = match self.session_dir() {
+            Ok(dir) => dir,
+            Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
+        };
+        if named.is_none() {
+            profile = default_profile(&dir.to_string_lossy());
+            if let Err(message) = lengthen_feeds(&mut profile, &parsed, &descriptions) {
+                return fail(ErrorKind::Refused, message);
+            }
+        }
         // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
         let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);
         let store = CaptureStore::new(capture_memory_bytes);
@@ -396,6 +404,7 @@ impl Server {
             Err(message) => return fail(ErrorKind::Refused, message),
         };
         assembly.keeper = Some(shared_keeper(&mut self.keeper, &self.seam, &dir));
+        let event_kinds = assembly.kinds.kinds();
         if self.input_ended() && !ended_before {
             return abandoned();
         }
@@ -435,6 +444,7 @@ impl Server {
             channels,
             envelopes,
             capture_memory_bytes,
+            event_kinds,
         };
         self.live = Some(Live { run, store, clocks, profile, device_paced, watched });
         Handled::ok(response)
@@ -966,31 +976,31 @@ mod tests {
     #[test]
     fn ea_13_not_held_messages() {
         use ezsdr_sink_capture::{NotHeld, Take};
-        let message = |lost: Take, cap| super::not_held_message("mem:rec/capture_7", &lost, cap);
+        let message = |lost: Take, cap| super::not_held_message("mem:0:1:2-3/rec/capture_7", &lost, cap);
         let tail = "request with keep=True (sink.capture), or connect(capture_memory=...)";
         assert_eq!(
             message(Take::Evicted, 131_072),
             format!(
-                "EA-13: mem:rec/capture_7 is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of 131072 bytes (2 chunks of 64 KiB); read results sooner, {tail}"
+                "EA-13: mem:0:1:2-3/rec/capture_7 is no longer held: it was evicted, oldest first, to make room for later captures within this Session's capture_memory of 131072 bytes (2 chunks of 64 KiB); read results sooner, {tail}"
             )
         );
         assert_eq!(
             message(Take::NotHeld(NotHeld::Needed { bytes: 196_608, cap: 65_536 }), 65_536),
             format!(
-                "EA-13: mem:rec/capture_7 was not held: it needed 196608 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65536 bytes (1 chunk of 64 KiB) had free for it; {tail}"
+                "EA-13: mem:0:1:2-3/rec/capture_7 was not held: it needed 196608 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 65536 bytes (1 chunk of 64 KiB) had free for it; {tail}"
             )
         );
         assert_eq!(
             message(Take::NotHeld(NotHeld::Needed { bytes: 65_536, cap: 0 }), 0),
             format!(
-                "EA-13: mem:rec/capture_7 was not held: it needed 65536 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 0 bytes (0 chunks of 64 KiB) had free for it; {tail}"
+                "EA-13: mem:0:1:2-3/rec/capture_7 was not held: it needed 65536 bytes, counted in whole 64 KiB chunks, more than this Session's capture_memory of 0 bytes (0 chunks of 64 KiB) had free for it; {tail}"
             )
         );
         assert_eq!(
             message(Take::NotHeld(NotHeld::Allocation { bytes: 65_536 }), 1 << 30),
-            "EA-13: mem:rec/capture_7 was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture)"
+            "EA-13: mem:0:1:2-3/rec/capture_7 was not held: the server could not allocate 65536 bytes; request with keep=True (sink.capture)"
         );
-        assert_eq!(message(Take::Gone, 1 << 30), "EA-13: mem:rec/capture_7 was read once and is no longer held; keep=True writes a file that can be read again");
+        assert_eq!(message(Take::Gone, 1 << 30), "EA-13: mem:0:1:2-3/rec/capture_7 was read once and is no longer held; keep=True writes a file that can be read again");
     }
 
     #[test]

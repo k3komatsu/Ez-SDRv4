@@ -175,6 +175,44 @@ fn snap_num(grid: &Grid, requested: &Scalar) -> Option<f64> {
     }
 }
 
+/// The least and greatest grid values within the bounds (RM-8), a `Num` bound within SB-6a's tolerance of a grid value naming it; an error when there is none.
+fn span(grid: &Grid, constraint: &Constraint, min: Option<&Scalar>, max: Option<&Scalar>) -> Result<(f64, f64), String> {
+    let low = bound(min, grid.min())?;
+    let high = bound(max, grid.max())?;
+    let first = min.and_then(|scalar| snap_num(grid, scalar)).or_else(|| grid.at_or_above(low));
+    let last = max.and_then(|scalar| snap_num(grid, scalar)).or_else(|| grid.at_or_below(high));
+    first.zip(last).filter(|(first, last)| first <= last).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))
+}
+
+/// RM-8: `range` only filters. The one grid value within the bounds; several are refused, never chosen among.
+pub(crate) fn the_only(grid: &Grid, constraint: &Constraint, min: Option<&Scalar>, max: Option<&Scalar>) -> Result<f64, String> {
+    let (first, last) = span(grid, constraint, min, max)?;
+    if first < last {
+        return Err(format!("RM-8: `range` only filters, and the device can take several values there, {first} to {last}: ask `nearest` to choose one"));
+    }
+    Ok(first)
+}
+
+/// RM-8: the grid value within the bounds nearest to `value`, the lower of two equally near; `value` itself must be inside the grid's range.
+pub(crate) fn nearest_within(grid: &Grid, constraint: &Constraint, value: &Scalar, min: Option<&Scalar>, max: Option<&Scalar>) -> Result<f64, String> {
+    let asked = number(value).ok_or_else(|| "RM-4: numeric configuration needs a number".to_owned())?;
+    let snapped = snap_num(grid, value);
+    if snapped.is_none() && !(grid.min()..=grid.max()).contains(&asked) {
+        return Err(format!("RM-8: {asked} is outside {}..{}", grid.min(), grid.max()));
+    }
+    let (first, last) = span(grid, constraint, min, max)?;
+    let inside = snapped.unwrap_or(asked).clamp(first, last);
+    // `Grid::nearest` takes only whole numbers on an `Integer` grid; rounding is what is asked here.
+    // Compared with the half, not shifted by it: a shift rounds near -0.5 and past 2^52. `+ 0.0` keeps -0.0 out.
+    let low = inside.floor() + 0.0;
+    let inside = match grid {
+        Grid::Integer { .. } if inside > low + 0.5 => low + 1.0,
+        Grid::Integer { .. } => low,
+        _ => inside,
+    };
+    grid.nearest(inside).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))
+}
+
 pub(crate) fn coerce_numeric(key: &Key, constraint: &Constraint, grid: &Grid, default: Option<&Value>, whole_hertz: bool) -> Result<(Value, Option<Coercion>), String> {
     let requested_eq = match constraint {
         Constraint::Eq { value } => Some(value),
@@ -191,25 +229,8 @@ pub(crate) fn coerce_numeric(key: &Key, constraint: &Constraint, grid: &Grid, de
                 None => grid.nearest(value).ok_or_else(|| format!("RM-8: {value} is outside {}..{}", grid.min(), grid.max()))?,
             }
         }
-        Constraint::Min { value: scalar } => {
-            let value = number(scalar).ok_or_else(|| "RM-4: expected a number".to_owned())?;
-            snap_num(grid, scalar).or_else(|| grid.at_or_above(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?
-        }
-        Constraint::Max { value: scalar } => {
-            let value = number(scalar).ok_or_else(|| "RM-4: expected a number".to_owned())?;
-            snap_num(grid, scalar).or_else(|| grid.at_or_below(value)).ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?
-        }
-        Constraint::Range { min: min_scalar, max: max_scalar } => {
-            let min = bound(min_scalar.as_ref(), grid.min())?;
-            let max = bound(max_scalar.as_ref(), grid.max())?;
-            let max_is_num = matches!(max_scalar, Some(Scalar::Num(_)));
-            min_scalar
-                .as_ref()
-                .and_then(|scalar| snap_num(grid, scalar))
-                .or_else(|| grid.at_or_above(min))
-                .filter(|value| *value <= max || max_is_num && close(max, *value))
-                .ok_or_else(|| format!("RM-8: no grid value satisfies {constraint}"))?
-        }
+        Constraint::Nearest { value, min, max } => nearest_within(grid, constraint, value, min.as_ref(), max.as_ref())?,
+        Constraint::Range { min, max } => the_only(grid, constraint, min.as_ref(), max.as_ref())?,
         Constraint::Set { values } => values
             .iter()
             .find_map(|member| snap_num(grid, member).or_else(|| number(member).filter(|value| matches!(member, Scalar::Int(_)) && grid.contains(*value))))

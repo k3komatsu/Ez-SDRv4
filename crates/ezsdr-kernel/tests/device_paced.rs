@@ -3013,7 +3013,8 @@ fn kc_24a_sweep_a_paced_orderly_finish_makes_no_supplied_call_under_a_lock() {
     // `scheduled` under the freeze gate; the data thread may be descheduled in a pass,
     // but none of its calls carries an assertion and step 3 joins it.
     let (mut spec, profile) = output_docs(64);
-    spec["schedule"] = serde_json::json!([{
+    // The update at T0 is refused, so the sweep also covers `emit_refusal` on the data thread.
+    spec["schedule"] = serde_json::json!([gain_entry(0, 2.0), {
         "at": { "clock": "radio", "offset_ticks": 3_600_000_000i64 },
         "action": { "kind": "stop", "target": null }
     }]);
@@ -3024,10 +3025,12 @@ fn kc_24a_sweep_a_paced_orderly_finish_makes_no_supplied_call_under_a_lock() {
     assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe).logging_drops(&log)));
     assembly.authority = Box::new(WatchedAuthority::new(assembly.authority, log.clone()));
     assembly.host_clock = Arc::new(WatchedClock::new(Arc::new(FakeHostClock::new()), log.clone()));
-    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(ThreadedProvider::new("radio", "radio", &probe).publishing(100, Wall::from_millis(1))));
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(ThreadedProvider::new("radio", "radio", &probe).publishing(100, Wall::from_millis(1)).refusing_updates()));
     let run = start_spec_run(&spec, &profile, assembly).expect("the fixture Run starts");
     let start = run.start_instant().expect("the Run was armed").ticks_in(rig.root).expect("the start is on the primary root");
     let (handle, _instant) = far_future_stop(&log.calls(), start);
+    assert!(probe.wait_until(|lines| lines.iter().any(|line| line.starts_with("radio:refused:")), Wall::from_secs(10)), "{}", infra(format!("the update was never refused: {:?}", probe.lines())));
+    assert!(!run.effective()[&Ident::parse("radio").unwrap()].contains_key(&Key::parse("test.gain").unwrap()));
     let manifest = run.finish_checked();
     let calls = log.calls();
     let phases = sweep(&calls, &manifest.run.transitions, rig.root);

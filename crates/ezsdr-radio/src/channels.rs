@@ -12,7 +12,7 @@ use ezsdr_kernel::id::{MemoryDomainId, ResourceId};
 use ezsdr_kernel::module_api::{CoerceReport, ModuleError, ProfileRef, RejectedRequest, Requested, Resource, Version};
 use ezsdr_kernel::spec::{CapabilityValue, Coercion, Constraint, Ident, Key, Namespace, Scalar, Value};
 
-use crate::device::{Grid, coerce_antenna, coerce_numeric, num, rejected};
+use crate::device::{Grid, coerce_antenna, coerce_numeric, nearest_within, num, rejected, the_only};
 use crate::replay;
 use crate::timeline::{CHANNEL_LIMIT, Channels};
 use crate::x3xx::{self, FrontEnd, Image, ReplayRxTerms, ReplayTxTerms, Slot};
@@ -1075,16 +1075,14 @@ fn coerce_capability(key: &Key, constraint: &Constraint, capability: &Capability
 
 fn coerce_stream(constraint: &Constraint, max: i64, default: i64) -> Result<(Value, Option<Coercion>), String> {
     let grid = Grid::Integer { lo: -1, hi: max };
-    let number = match constraint {
-        Constraint::Eq { value: Scalar::Int(value) } | Constraint::Min { value: Scalar::Int(value) } | Constraint::Max { value: Scalar::Int(value) } => *value as f64,
-        Constraint::Range { min, max: upper } => {
-            let lower = min.as_ref().map(integer_bound).transpose()?.unwrap_or(-1) as f64;
-            let upper = upper.as_ref().map(integer_bound).transpose()?.unwrap_or(max) as f64;
-            let Some(value) = grid.at_or_above(lower).filter(|value| *value <= upper) else {
-                return Err(format!("RM-8: no stream satisfies {constraint}"));
-            };
-            return Ok((Value::from(value as i64), None));
-        }
+    // `set` picks its integer members and `present` names no value; the two that read bounds refuse any other kind.
+    if matches!(constraint, Constraint::Nearest { .. } | Constraint::Range { .. }) && constraint.values().into_iter().any(|value| !matches!(value, Scalar::Int(_))) {
+        return Err("RM-4: a channel's stream must be an integer".to_owned());
+    }
+    let chosen = match constraint {
+        Constraint::Eq { value: Scalar::Int(value) } => grid.nearest(*value as f64).ok_or_else(|| format!("RM-8: stream is outside -1..={max}"))?,
+        Constraint::Nearest { value, min, max: upper } => nearest_within(&grid, constraint, value, min.as_ref(), upper.as_ref())?,
+        Constraint::Range { min, max: upper } => the_only(&grid, constraint, min.as_ref(), upper.as_ref())?,
         Constraint::Set { values } => {
             let Some(value) = values.iter().filter_map(|value| integer_bound(value).ok()).find(|value| *value >= -1 && *value <= max) else {
                 return Err(format!("RM-8: no stream satisfies {constraint}"));
@@ -1092,17 +1090,9 @@ fn coerce_stream(constraint: &Constraint, max: i64, default: i64) -> Result<(Val
             return Ok((Value::from(value), None));
         }
         Constraint::Present {} => return Ok((Value::from(default), None)),
-        _ => return Err("RM-4: a channel's stream must be an integer".to_owned()),
+        Constraint::Eq { .. } => return Err("RM-4: a channel's stream must be an integer".to_owned()),
     };
-    let selected = match constraint {
-        Constraint::Eq { .. } => grid.nearest(number),
-        Constraint::Min { .. } => grid.at_or_above(number),
-        Constraint::Max { .. } => grid.at_or_below(number),
-        _ => None,
-    }
-    .filter(|value| value.fract() == 0.0)
-    .ok_or_else(|| format!("RM-8: stream is outside -1..={max}"))?;
-    Ok((Value::from(selected as i64), None))
+    Ok((Value::from(chosen as i64), None))
 }
 
 fn integer_bound(value: &Scalar) -> Result<i64, String> {

@@ -542,3 +542,23 @@ fn d3_two_devices_the_two_providers_refuse_a_layout_alike() {
     let message = uhd_radio(&uhd_two(with_devices), ["UBX", "UBX"]).err().expect("the UHD Module refuses `devices`").message;
     assert_eq!(message, "UR-5: unsupported selector key `devices`");
 }
+
+#[test]
+fn d3_the_two_providers_choose_one_nearest_value() {
+    let elements = vec!["0:A:ubx:0".to_owned()];
+    let selector = ezsdr_acceptance::layout::x3xx_selector(&elements, &elements);
+    let mock = MockRadio::from_binding(&mock_binding(selector.clone())).unwrap();
+    let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, front_ends: vec!["UBX"], ..FakeConfig::default() })) as Arc<dyn ezsdr_radio_uhd::Device>;
+    let uhd = UhdRadio::from_binding(&uhd_binding(selector), ezsdr_radio_uhd::Bundle::one(device)).unwrap();
+    let num = |x: f64| Scalar::try_from(x).unwrap();
+    for (name, value, max, want) in [("radio.rx.c0.gain_db", 20.25, None, 20.0), ("radio.rx.c0.gain_db", 20.4, Some(20.2), 20.0), ("radio.tx.c0.frequency_hz", 2.45e9, Some(2.4e9), 2.4e9)] {
+        let key = Key::parse(name).unwrap();
+        let constraint = Constraint::Nearest { value: num(value), min: None, max: max.map(num) };
+        for provider in [&mock as &dyn Provider, &uhd as &dyn Provider] {
+            let request = Requested { resource: provider.instance().id.clone(), constraints: BTreeMap::from([(key.clone(), constraint.clone())]) };
+            let report = provider.coerce(&request).unwrap();
+            assert!(report.rejected.is_empty() && report.coercions.is_empty(), "{report:?}");
+            assert_eq!(report.applied[&key], Value::num(want).unwrap(), "{name}");
+        }
+    }
+}

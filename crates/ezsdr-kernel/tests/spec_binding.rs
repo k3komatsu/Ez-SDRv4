@@ -422,7 +422,7 @@ fn every_position_spec() -> serde_json::Value {
         "requirements": { "vocabularies": [{ "id": "test", "major": 1 }] },
         "resources": { "radio": { "kind": "test.device", "requires": {
             "test.a": { "kind": "eq", "value": 1 }, "test.b": { "kind": "range", "min": 1, "max": 2 }, "test.c": { "kind": "set", "values": [1] },
-            "test.d": { "kind": "min", "value": 1 }, "test.e": { "kind": "max", "value": 1 }, "test.f": { "kind": "present" }
+            "test.d": { "kind": "nearest", "value": 1 }, "test.f": { "kind": "present" }
         }, "extensions": { "ext.a": {} } } },
         "inputs": [input],
         "graph": {
@@ -650,12 +650,27 @@ fn sb_06_constraint_match_table() {
     assert_eq!(satisfies(&set, &any), Ok(true));
     assert_eq!(satisfies(&Constraint::Set { values: vec![Scalar::from(100)] }, &one), Ok(false));
 
-    assert_eq!(satisfies(&Constraint::Min { value: Scalar::from(4) }, &one), Ok(true));
-    assert_eq!(satisfies(&Constraint::Min { value: Scalar::from(9) }, &range), Ok(false));
-    assert_eq!(satisfies(&Constraint::Min { value: Scalar::from(8) }, &any), Ok(true));
-    assert_eq!(satisfies(&Constraint::Max { value: Scalar::from(4) }, &one), Ok(true));
-    assert_eq!(satisfies(&Constraint::Max { value: Scalar::from(1) }, &range), Ok(false));
-    assert_eq!(satisfies(&Constraint::Max { value: Scalar::from(1) }, &any), Ok(true));
+    // `nearest`: the declaration's ends hold the value, and a declared value lies within the bounds.
+    let near = |value: i64, min: Option<i64>, max: Option<i64>| Constraint::Nearest { value: Scalar::from(value), min: min.map(Scalar::from), max: max.map(Scalar::from) };
+    for (constraint, capability, met) in [
+        (near(4, None, None), &one, true),
+        (near(5, None, None), &one, false),
+        (near(4, Some(5), None), &one, false),
+        (near(5, None, None), &range, true),
+        (near(1, None, None), &range, false),
+        (near(9, None, None), &range, false),
+        (near(5, Some(9), None), &range, false),
+        (near(5, Some(7), Some(3)), &range, false),
+        (near(5, None, None), &any, true),
+        (near(0, None, None), &any, false),
+        (near(10, None, None), &any, false),
+        (near(5, Some(8), None), &any, true),
+        (near(5, Some(5), Some(8)), &any, false),
+    ] {
+        assert_eq!(satisfies(&constraint, capability), Ok(met), "{constraint} against {capability}");
+    }
+    let reversed = Constraint::Range { min: Some(Scalar::from(7)), max: Some(Scalar::from(3)) };
+    assert_eq!(satisfies(&reversed, &range), Ok(false), "bounds in the wrong order hold nothing");
 
     assert_eq!(satisfies(&Constraint::Present {}, &one), Ok(true));
 }
@@ -729,11 +744,11 @@ fn x7_non_local_ids_are_refused() {
 
 #[test]
 fn sb_35_no_single_instance() {
-    // Two instances each declaring test.count: 2, a requirement of Min(4).
+    // Two instances each declaring test.count: 2, a requirement of at least 4.
     // Each is a resource of its own (a binding that plays no role is refused, D89),
     // and neither instance alone satisfies its request: the matcher never adds the
     // two together (SB-35).
-    let needs_four = || resource("test.device", &[("test.count", Constraint::Min { value: Scalar::from(4) })]);
+    let needs_four = || resource("test.device", &[("test.count", Constraint::Range { min: Some(Scalar::from(4)), max: None })]);
     let spec = spec_with([(id("radio"), needs_four()), (id("radio2"), needs_four())].into_iter().collect());
     let fx = Fixture::new();
     let a = TestProvider::new("radio", 2);
@@ -2172,11 +2187,11 @@ fn sb_46_a_rejected_coercion_records_the_specs_request_at_prepare() {
     assert_eq!(v[0].requested, Some(Value::num(20.0).unwrap()), "the Spec's request");
     assert!(v[0].reason.contains("20.0"), "{v:?}");
 
-    // A `Min` asks no one value, so a rejected coercion of it records `None` — and
+    // A range asks no one value, so a rejected coercion of it records `None` — and
     // the Module's 7.0 is not compared with anything, which is why it may differ here
     // (SB-44 checks only an exact request). The report names a key the request does,
     // so SB-44's stray check does not fire and the policy loop is what refuses it.
-    let failed = prepared_with(Constraint::Min { value: Scalar::try_from(20.0).unwrap() }, 7.0).expect_err("`test.grid` defaults to `reject`");
+    let failed = prepared_with(Constraint::Range { min: Some(Scalar::try_from(20.0).unwrap()), max: None }, 7.0).expect_err("`test.grid` defaults to `reject`");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
     assert_eq!(v.len(), 1, "the rejected coercion is the only violation: {v:?}");
     assert_eq!(v[0].check, ns("ezsdr.coercion"));
@@ -2425,10 +2440,10 @@ fn sb_44_a_coercion_with_no_preview_applies_the_reports_effective_value() {
 
 #[test]
 fn sb_44_a_coercion_of_a_key_with_no_exact_request_is_not_checked() {
-    // SB-44's boundary: a `Min` asks no one value, so the Module's 7.0 is not
+    // SB-44's boundary: a range asks no one value, so the Module's 7.0 is not
     // compared with anything and stays in the report. Only an `Eq` request (or a
     // Sink's `params`, which is its whole request) has a value to check.
-    let mut spec = spec_with([(id("radio"), resource("test.device", &[("test.grid", Constraint::Min { value: Scalar::try_from(20.0).unwrap() })]))].into_iter().collect());
+    let mut spec = spec_with([(id("radio"), resource("test.device", &[("test.grid", Constraint::Range { min: Some(Scalar::try_from(20.0).unwrap()), max: None })]))].into_iter().collect());
     spec.policies.coercion.insert(key("test.grid"), CoercionPolicy::Accept);
     let profile = profile_binding(&["radio"]);
     let fx = Fixture::new();
@@ -2797,10 +2812,10 @@ fn ma_12_a_rematch_violation_records_the_specs_request_and_the_reported_value() 
     assert_eq!(rematch.requested, Some(Value::from(2)), "the Spec's request, not the reported value");
     assert!(rematch.reason.contains(" is 7"), "{rematch:?}");
 
-    // `Min(2)` is satisfied directly by the declared `One(2)`, so the request reaches
+    // A lower bound of 2 is satisfied directly by the declared `One(2)`, so the request reaches
     // `prepare` with no preview; a report of 1 violates it and asks no one value.
     let mut lower = resource("test.device", &[]);
-    lower.requires.insert(key("test.count"), Constraint::Min { value: Scalar::from(2) });
+    lower.requires.insert(key("test.count"), Constraint::Range { min: Some(Scalar::from(2)), max: None });
     let lower_spec = spec_with([(id("radio"), lower)].into_iter().collect());
     let failed = prepared(vec![(id("radio"), Ok(report(&[("test.count", Value::from(1))])))], &fx, &lower_spec, &profile, &providers).expect_err("a lower bound the report breaks is refused");
     let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
@@ -3369,10 +3384,16 @@ fn sb_06_a_capability_of_the_wrong_kind_is_key_shape_in_every_cell() {
     for c in [
         Constraint::Eq { value: Scalar::from(1) },
         Constraint::Range { min: Some(Scalar::from(1)), max: Some(Scalar::from(2)) },
-        Constraint::Min { value: Scalar::from(1) },
-        Constraint::Max { value: Scalar::from(1) },
+        Constraint::Range { min: Some(Scalar::from(1)), max: None },
+        Constraint::Range { min: None, max: Some(Scalar::from(1)) },
+        Constraint::Nearest { value: Scalar::from(1), min: None, max: None },
     ] {
         assert!(matches!(satisfies(&c, &wrong), Err(SpecError::KeyShape { .. })), "{c:?}");
+    }
+    // The first bound already decides, and the second is still read.
+    let half = CapabilityValue::Range { min: Scalar::from(10), max: Scalar::from("z") };
+    for c in [Constraint::Eq { value: Scalar::from(5) }, Constraint::Nearest { value: Scalar::from(5), min: None, max: None }] {
+        assert!(matches!(satisfies(&c, &half), Err(SpecError::KeyShape { .. })), "{c:?}");
     }
 }
 
@@ -3385,8 +3406,9 @@ fn sb_06_any_of_checks_later_values_after_a_match() {
 
     malformed_after_match(Constraint::Eq { value: Scalar::from(1) }, capability_any());
     malformed_after_match(Constraint::Range { min: Some(Scalar::from(0)), max: Some(Scalar::from(2)) }, capability_any());
-    malformed_after_match(Constraint::Min { value: Scalar::from(1) }, capability_any());
-    malformed_after_match(Constraint::Max { value: Scalar::from(1) }, capability_any());
+    malformed_after_match(Constraint::Range { min: Some(Scalar::from(1)), max: None }, capability_any());
+    malformed_after_match(Constraint::Range { min: None, max: Some(Scalar::from(1)) }, capability_any());
+    malformed_after_match(Constraint::Nearest { value: Scalar::from(1), min: None, max: None }, capability_any());
     malformed_after_match(Constraint::Set { values: vec![Scalar::from(1), Scalar::from("wrong kind".to_owned())] }, CapabilityValue::One { value: Scalar::from(1) });
     malformed_after_match(Constraint::Set { values: vec![Scalar::from(1), Scalar::from("wrong kind".to_owned())] }, CapabilityValue::Range { min: Scalar::from(0), max: Scalar::from(2) });
     // Here the outer Set fold must continue after the first set value matches.
@@ -3476,7 +3498,7 @@ fn sb_05_constraint_values_are_scalars() {
     let spec = serde_json::to_value(minimal_spec()).unwrap();
     let slot = "/resources/radio/requires/test.count";
     ExperimentSpec::from_json(&with_at(&spec, slot, json!({ "kind": "eq", "value": 2 }))).expect("a scalar constraint");
-    for constraint in [json!({ "kind": "eq", "value": [1] }), json!({ "kind": "min", "value": { "a": 1 } }), json!({ "kind": "range", "min": [1] }), json!({ "kind": "set", "values": [[1]] })] {
+    for constraint in [json!({ "kind": "eq", "value": [1] }), json!({ "kind": "nearest", "value": { "a": 1 } }), json!({ "kind": "range", "min": [1] }), json!({ "kind": "set", "values": [[1]] })] {
         assert!(matches!(ExperimentSpec::from_json(&with_at(&spec, slot, constraint.clone())), Err(SpecError::Structural { .. })), "{constraint}");
     }
     for capability in [json!({ "kind": "one", "value": [1] }), json!({ "kind": "range", "min": { "a": 1 }, "max": 2 }), json!({ "kind": "any_of", "values": [[1]] })] {
@@ -4139,7 +4161,7 @@ fn sb_30_prepare_refuses_an_admission_result_from_another_spec() {
 #[test]
 fn sb_6_equality_is_exact_and_the_matcher_agrees() {
     // SB-6 knows **one** relation for "these are one value": exact numeric
-    // comparison. `Eq`, `Set`, `Range`, `Min`, `Max`, `PartialEq` and SC-2's
+    // comparison. `Eq`, `Nearest`, `Set`, `Range`, `PartialEq` and SC-2's
     // "identical re-registration" all decide by it, so none of them can disagree.
     //
     // Canonical form is **document** identity, not value identity, and the two
@@ -5819,7 +5841,7 @@ fn sb_6a_validate_matching_stays_exact() {
             assert!(!satisfies(&constraint, capability).unwrap(), "{constraint:?} against {capability:?}");
         }
     }
-    assert!(!satisfies(&Constraint::Min { value: num(off) }, &declared[0]).unwrap());
+    assert!(!satisfies(&Constraint::Range { min: Some(num(off)), max: None }, &declared[0]).unwrap());
 }
 
 #[test]
@@ -5880,8 +5902,8 @@ fn ma_12_a_rematch_reads_bounds_and_sets_with_the_same_relation() {
         collect_prepare(vec![(id("radio"), Ok(effective_of(&[("test.grid", reported)])))], &spec, &profile, &fx.inputs(&providers), &admission).is_ok()
     };
     let (inside, outside) = (1.0 - 0.9e-12, 1.0 - 1.1e-12);
-    assert!(judged(Constraint::Min { value: num(20.0) }, 20.0 * inside) && !judged(Constraint::Min { value: num(20.0) }, 20.0 * outside));
-    assert!(judged(Constraint::Max { value: num(20.0) }, 20.0 / inside) && !judged(Constraint::Max { value: num(20.0) }, 20.0 / outside));
+    assert!(judged(Constraint::Range { min: Some(num(20.0)), max: None }, 20.0 * inside) && !judged(Constraint::Range { min: Some(num(20.0)), max: None }, 20.0 * outside));
+    assert!(judged(Constraint::Range { min: None, max: Some(num(20.0)) }, 20.0 / inside) && !judged(Constraint::Range { min: None, max: Some(num(20.0)) }, 20.0 / outside));
     let range = Constraint::Range { min: Some(num(10.0)), max: Some(num(20.0)) };
     assert!(judged(range.clone(), 20.0 / inside) && judged(range.clone(), 10.0 * inside) && !judged(range.clone(), 20.0 / outside) && !judged(range, 10.0 * outside));
     let set = Constraint::Set { values: vec![num(20.0), num(30.0)] };
@@ -6091,4 +6113,49 @@ fn sb_41_an_island_reports_the_hashes_of_its_own_components() {
     assert_eq!(run(&[c], &[c], &[d]), ["MA-19b: fragment radio reports a hash for component c, which it does not run"]);
     assert_eq!(run(&[], &[c], &[d, ("c", "other")]), ["MA-19b: fragment island_1 reports a hash for component c, which it does not run"]);
     assert_eq!(run(&[], &[("c", "other")], &[d]), [format!("MA-19b: fragment island_0 built component c with hash {}, and the Spec states {}", some_hash("other"), some_hash("written"))]);
+}
+
+#[test]
+fn sb_05_min_and_max_are_no_longer_kinds() {
+    for kind in ["min", "max"] {
+        let refused = serde_json::from_value::<Constraint>(serde_json::json!({ "kind": kind, "value": 1 })).expect_err("withdrawn").to_string();
+        assert_eq!(refused, format!("unknown variant `{kind}`, expected one of `eq`, `nearest`, `range`, `set`, `present`"));
+    }
+    let near: Constraint = serde_json::from_value(serde_json::json!({ "kind": "nearest", "value": 2, "max": 3 })).expect("one bound");
+    assert_eq!(near, Constraint::Nearest { value: Scalar::from(2), min: None, max: Some(Scalar::from(3)) });
+    for bad in [serde_json::json!({ "kind": "nearest", "min": 1 }), serde_json::json!({ "kind": "nearest", "value": 1, "step": 1 })] {
+        assert!(serde_json::from_value::<Constraint>(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn sb_06_nearest_on_a_key_that_is_no_number_is_key_shape() {
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let p = TestProvider::new("radio", 2).with_declared("test.flag", CapabilityValue::One { value: Scalar::Bool(true) });
+    let providers = one_provider("radio", &p);
+    let spec = one_resource_spec(&[("test.flag", Constraint::Nearest { value: Scalar::Bool(true), min: None, max: None })], None);
+    let refused = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("a flag has no nearest").to_string();
+    assert!(refused.contains("test.flag") && refused.contains("`nearest`"), "{refused}");
+}
+
+#[test]
+fn ma_12_a_rematch_of_nearest_reads_the_bounds_and_not_the_value() {
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let ext = "ext.ezsdr.test.provider.thing";
+    let wide = || CapabilityValue::Range { min: num(0.0), max: num(100.0) };
+    let p = TestProvider::new("radio", 2).with_declared("test.grid", wide()).with_declared("test.gain", wide()).with_declared(ext, wide());
+    let providers = one_provider("radio", &p);
+    // Any key, coercible or not: only the tolerance at a bound differs (SB-6a, SB-7).
+    for (name, tolerant) in [("test.grid", true), ("test.gain", false), (ext, false)] {
+        let constraint = Constraint::Nearest { value: num(20.0), min: Some(num(10.0)), max: Some(num(30.0)) };
+        let spec = one_resource_spec(&[(name, constraint)], None);
+        let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+        assert!(admission.is_admitted(), "{name}: {admission:?}");
+        for (reported, met) in [(10.0 * (1.0 - 0.9e-12), tolerant), (29.0, true), (9.0, false), (31.0, false)] {
+            let result = collect_prepare(vec![(id("radio"), Ok(effective_of(&[(name, reported)])))], &spec, &profile, &fx.inputs(&providers), &admission);
+            assert_eq!(result.is_ok(), met, "{name} {reported}: {result:?}");
+        }
+    }
 }

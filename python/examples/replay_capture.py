@@ -28,7 +28,7 @@ def main(quick=False, runs_dir=None, figures=True):
     if prof is not None:
         prof["bindings"]["radio"]["selector"].update(rx_replay=True, link_gbps=[10])
     rx = {0: ezsdr.Stream([0, 1], sample_rate=RATE, gain={0: rx_gain_db(), 1: rx_gain_db()})}
-    tx = {0: ezsdr.Stream([0], sample_rate=RATE, gain={0: tx_gain_db()})}
+    tx = {0: ezsdr.Stream(0, sample_rate=RATE, gain={0: tx_gain_db()})}
     with ezsdr.connect(prof, runs_dir=runs_dir, rx=rx, tx=tx) as sdr:
         t = sdr.after(0.1)
         sdr.tx.repeat(x, at=t)

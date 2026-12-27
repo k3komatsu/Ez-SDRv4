@@ -192,6 +192,10 @@ impl EventSink for CountingSink {
         self.control.fetch_add(1, Ordering::SeqCst);
         self.inner.emit_answer(action, event)
     }
+
+    fn emit_refusal(&self, action: ActionId, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
+        self.inner.emit_refusal(action, event)
+    }
 }
 
 /// Resolves a handle but refuses every hot-path emission, as a view that lost its collector would.
@@ -209,6 +213,10 @@ impl EventSink for RefusingSink {
     }
     fn emit_answer(&self, action: ActionId, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
         self.0.emit_answer(action, event)
+    }
+
+    fn emit_refusal(&self, action: ActionId, event: ezsdr_kernel::event::Event) -> Result<(), RunError> {
+        self.0.emit_refusal(action, event)
     }
 }
 

@@ -1249,12 +1249,12 @@ impl Core {
         self.emit_routed(None, source, kind, severity, payload, time);
     }
 
-    /// [`Core::emit_at`], as the answer to the Action `answer` when it names one (#128: an answer to an Action is never cut by the Run's event bound).
-    fn emit_routed(&self, answer: Option<ActionId>, source: &ResourceId, kind: &str, severity: Severity, payload: Json, time: TimePoint) {
+    /// [`Core::emit_at`], as the refusal of the Action `refused` when it names one (MA-14, KC-27; #128: it is never cut by the Run's event bound).
+    fn emit_routed(&self, refused: Option<ActionId>, source: &ResourceId, kind: &str, severity: Severity, payload: Json, time: TimePoint) {
         assert_line_free("emit");
         let event = Event { source: EventSource::Node { node: source.clone() }, time, severity, kind: EventKind::parse(kind).expect("a radio kind"), payload };
-        let sent = match answer {
-            Some(action) => self.events.emit_answer(action, event),
+        let sent = match refused {
+            Some(action) => self.events.emit_refusal(action, event),
             None => self.events.emit_control(event),
         };
         if let Err(error) = sent {
@@ -3019,13 +3019,13 @@ mod tests {
     }
 
     #[test]
-    fn ur_30_a_refusal_naming_its_action_is_an_answer() {
-        // #128 E1: a refusal that names its Action goes to the sink as that Action's answer (the Run's event bound never cuts it); one with no Action is an ordinary control event.
+    fn ur_30_a_refusal_naming_its_action_is_a_refusal() {
+        // #128 E1: a refusal that names its Action goes to the sink as that Action's refusal (MA-14; the Run's event bound never cuts it); one with no Action is an ordinary control event.
         let (core, _device, _time, _events, _log, routes) = super::super::test_support::rig_with_links_tapped(Vec::new());
         core.command_rejected(Some(ActionId(7)), "update_parameter", "refused as taken");
         core.command_rejected(None, "tx_burst", "cancelled later");
         let refused = kinds::COMMAND_REJECTED.to_owned();
-        assert_eq!(*routes.lock().unwrap(), [(refused.clone(), Some(ActionId(7))), (refused, None)]);
+        assert_eq!(*routes.lock().unwrap(), [(format!("refusal:{refused}"), Some(ActionId(7))), (refused, None)]);
     }
 }
 

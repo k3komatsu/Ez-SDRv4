@@ -35,7 +35,7 @@ class ExampleServer(unittest.TestCase):
         ezsdr._client.find_server()
         self.server = example_server()
         self.runs = tempfile.mkdtemp(prefix="ezsdr-python-")
-        with ezsdr.connect(runs_dir=self.runs, rx={0: [0]}) as sdr:
+        with ezsdr.connect(runs_dir=self.runs, rx={0: 0}) as sdr:
             self.base = copy.deepcopy(sdr.profile)
 
     def tearDown(self) -> None:
@@ -43,7 +43,7 @@ class ExampleServer(unittest.TestCase):
 
     def connect(self, threshold: Any = 0.1, **kwargs: Any) -> ezsdr.Session:
         profile, spec = squelch_documents(self.base, threshold)
-        return ezsdr.connect(profile, server=self.server, runs_dir=self.runs, rx={0: [0]}, tx={0: [0]}, session_spec=spec, **kwargs)
+        return ezsdr.connect(profile, server=self.server, runs_dir=self.runs, rx={0: 0}, tx={0: [0]}, session_spec=spec, **kwargs)
 
     def listening(self) -> ezsdr.Session:
         sdr = self.connect()
@@ -62,7 +62,7 @@ class ExampleServer(unittest.TestCase):
                 out.capture(1000, timeout=0.02)
             self.assertIsNone(raised.exception.artifact, "nothing was recorded")
             sdr.set(component, THRESHOLD, 0.1)
-            self.assertEqual(out.capture(1000, timeout=1.0).shape, (1000,))
+            self.assertEqual(out.capture(1000, timeout=1.0).shape, (1, 1000))
         verbs = [e["action"].get("verb") for e in sdr.manifest["action_log"] if e["action"].get("kind") == "vocabulary"]
         self.assertEqual(verbs.count("cancel"), 1, "the one request that timed out was cancelled")
         self.assertEqual(len(sdr.manifest["artifacts"]["rec"]), 2, "and wrote nothing")
@@ -77,14 +77,14 @@ class ExampleServer(unittest.TestCase):
             sdr.set(component, THRESHOLD, 10)
             sdr.sleep(0.03)
             sdr.set(component, THRESHOLD, 0.1)
-            self.assertEqual(out.result(r1, 1.0).shape, (BLOCK,))
-            self.assertEqual(out.result(r2, 1.0).shape, (BLOCK,))
+            self.assertEqual(out.result(r1, 1.0).shape, (1, BLOCK))
+            self.assertEqual(out.result(r2, 1.0).shape, (1, BLOCK))
             with self.assertRaises(ezsdr.CaptureGap) as refused:
                 out.result(r3, 1.0)
             self.assertIn("every gap is Omitted", str(refused.exception))
             gapped = refused.exception.artifact
             (piece,) = sdr.pieces(gapped)
-            self.assertEqual(piece.samples.shape, (BLOCK,))
+            self.assertEqual(piece.samples.shape, (1, BLOCK))
         first, second, third = (a["continuity"][0] for a in sdr.manifest["artifacts"]["rec"][-3:])
         self.assertEqual((second["first"], third["first"]), (first["end"], second["end"]), "each request starts where the one before ended")
         (gap,) = third["gaps"]
@@ -117,7 +117,7 @@ class ExampleServer(unittest.TestCase):
         with self.listening() as sdr:
             out = sdr.output("rec")
             handle = out.request(BLOCK)
-            self.assertEqual(out.result(handle, 1.0).shape, (BLOCK,))
+            self.assertEqual(out.result(handle, 1.0).shape, (1, BLOCK))
             cancel = {"kind": "vocabulary", "ns": "sink", "verb": "cancel", "target": ezsdr.Target.output("rec"), "at": None, "params": {"sink.request": handle.entry["outcome"]["dispatched"][0]}}
             entry = sdr.submit(cancel)
             sdr.sleep(0.01)
@@ -130,10 +130,11 @@ class ExampleServer(unittest.TestCase):
         with self.listening() as sdr:
             out = sdr.output("rec")
             sdr.set(ezsdr.Target.component("sq"), THRESHOLD, 10)
-            self.assertEqual(out.pieces(out.request(BLOCK), 0.02), [])
+            with self.assertRaises(ezsdr.CaptureTimeout):
+                out.pieces(out.request(BLOCK), 0.02)
             sdr.set(ezsdr.Target.component("sq"), THRESHOLD, 0.1)
             (piece,) = out.pieces(out.request(BLOCK), 1.0)
-            self.assertEqual(piece.samples.shape, (BLOCK,))
+            self.assertEqual(piece.samples.shape, (1, BLOCK))
 
     def test_sdr_output_of_a_component_needs_a_timeout(self) -> None:
         with self.listening() as sdr:
@@ -141,12 +142,12 @@ class ExampleServer(unittest.TestCase):
             with self.assertRaises(ezsdr.Error) as raised:
                 out.capture(100)
             self.assertIn("timeout", str(raised.exception))
-            self.assertEqual(out.capture(100, timeout=1.0).shape, (100,))
+            self.assertEqual(out.capture(100, timeout=1.0).shape, (1, 100))
 
     def test_run_ended_guidance_for_a_component_on_the_shipped_server(self) -> None:
         profile, spec = squelch_documents(self.base)
         with self.assertRaises(ezsdr.RunEnded) as raised:
-            ezsdr.connect(profile, runs_dir=self.runs, rx={0: [0]}, tx={0: [0]}, session_spec=spec)
+            ezsdr.connect(profile, runs_dir=self.runs, rx={0: 0}, tx={0: [0]}, session_spec=spec)
         self.assertEqual(raised.exception.termination["stage"], "prepare")
         self.assertIn("NX-3", raised.exception.termination["reason"])
         self.assertIn("EZSDR_SERVER", str(raised.exception))
@@ -178,7 +179,7 @@ class StageModels(unittest.TestCase):
         ezsdr._client.find_server()
         self.server = example_server()
         self.runs = tempfile.mkdtemp(prefix="ezsdr-python-")
-        with ezsdr.connect(runs_dir=self.runs, rx={0: [0]}) as sdr:
+        with ezsdr.connect(runs_dir=self.runs, rx={0: 0}) as sdr:
             self.base = copy.deepcopy(sdr.profile)
 
     def tearDown(self) -> None:
@@ -190,7 +191,7 @@ class StageModels(unittest.TestCase):
         return profile
 
     def amplitude(self, profile: dict, server: Any) -> float:
-        with ezsdr.connect(profile, server=server, runs_dir=self.runs, rx={0: [0]}, tx={0: [0]}) as sdr:
+        with ezsdr.connect(profile, server=server, runs_dir=self.runs, rx={0: 0}, tx={0: [0]}) as sdr:
             sdr.tx.repeat(TONE)
             sdr.sleep(0.006)  # the repeat is out (EA-17)
             y = sdr.rx.capture(4000)
@@ -198,7 +199,7 @@ class StageModels(unittest.TestCase):
 
     def ended(self, profile: dict, server: Any = None) -> ezsdr.RunEnded:
         with self.assertRaises(ezsdr.RunEnded) as raised:
-            ezsdr.connect(profile, server=server, runs_dir=self.runs, rx={0: [0]}, tx={0: [0]})
+            ezsdr.connect(profile, server=server, runs_dir=self.runs, rx={0: 0}, tx={0: [0]})
         return raised.exception
 
     def test_a_stage_model_runs_on_the_example_server(self) -> None:
@@ -244,7 +245,7 @@ class StageModels(unittest.TestCase):
         # Channel 0 repeats a constant (the local oscillator); channel 1 (the IQ channel, in a stream of its own because a coupled port needs one) sends nothing. The receiver's tune is at its least, 10 MHz,
         # away from the oscillator's carrier, which is half the rate, so the leak sits on the edge of the receiver's band (CH-15): the band-limiting kernel passes the overlap of the two bands, half of one
         # rate wide, and half the amplitude of a tone on its edge.
-        rx, tx = {0: ezsdr.Stream([0], sample_rate=20e6, frequency={0: 10e6})}, {0: [0], 1: ezsdr.Stream([1], sample_rate=20e6)}
+        rx, tx = {0: ezsdr.Stream(0, sample_rate=20e6, frequency={0: 10e6})}, {0: [0], 1: ezsdr.Stream([1], sample_rate=20e6)}
         with ezsdr.connect(profile, server=server, runs_dir=self.runs, rx=rx, tx=tx) as sdr:
             sdr.tx.repeat(TONE)
             sdr.sleep(0.006)  # the repeat is out (EA-17)
@@ -259,7 +260,7 @@ class StageModels(unittest.TestCase):
         self.assertLess(self.leak(self.front_end_profile(None), self.server), 1e-3)
         # The shipped server has no front end: the same note as for a stage the server lacks (EA-10d).
         with self.assertRaises(ezsdr.RunEnded) as raised:
-            ezsdr.connect(self.front_end_profile(mixer), runs_dir=self.runs, rx={0: [0]}, tx={0: [0], 1: [1]})
+            ezsdr.connect(self.front_end_profile(mixer), runs_dir=self.runs, rx={0: 0}, tx={0: [0], 1: [1]})
         ended = raised.exception
         self.assertEqual(ended.termination["stage"], "validate")
         self.assertIn("CH-13: sim.radios.radio.frontend: model lab.iq_mixer is not in this server (see the server's --list-stages)", ended.termination["reason"])

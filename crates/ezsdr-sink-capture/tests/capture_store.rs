@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use ezsdr_kernel::event::ActionId;
+use ezsdr_kernel::id::RunId;
 use ezsdr_kernel::spec::Ident;
 use ezsdr_sink_capture::{CHUNK_BYTES, CaptureStore, MemKey, NotHeld, Peek, RefillPoint, Take, Taken};
 
@@ -134,7 +135,7 @@ fn bytes_of(taken: &Taken) -> Vec<u8> {
 fn take_bytes(store: &CaptureStore, key: &MemKey) -> Taken {
     match store.take(key) {
         Take::Bytes(taken) => taken,
-        other => panic!("{} should hold its bytes, got {other:?}", key.uri()),
+        other => panic!("{:?} should hold its bytes, got {other:?}", key),
     }
 }
 
@@ -462,16 +463,19 @@ fn hd_17_chunks_are_reused_and_the_pool_is_bounded_with_a_body_out_of_the_cap() 
 #[test]
 fn hd_17_a_mem_uri_round_trips_and_other_spellings_are_refused() {
     let k = key("rec", 5);
-    assert_eq!(k.uri(), "mem:rec/capture_5");
-    assert_eq!(MemKey::parse("mem:rec/capture_5"), Some(k));
+    let run = RunId::from_string("0:1:2-3".to_owned());
+    assert_eq!(k.uri(&run), "mem:0:1:2-3/rec/capture_5", "the uri names its Run");
+    assert_eq!(MemKey::parse("mem:0:1:2-3/rec/capture_5"), Some(k));
     for bad in [
-        "mem:rec/capture_05",
-        "mem:rec/capture_+5",
-        "mem:rec/capture_",
-        "mem:rec/capture_18446744073709551616",
-        "mem:Rec/capture_5",
-        "mem:rec/other_5",
-        "mem:rec/capture_5/x",
+        "mem:r/rec/capture_05",
+        "mem:r/rec/capture_+5",
+        "mem:r/rec/capture_",
+        "mem:r/rec/capture_18446744073709551616",
+        "mem:r/Rec/capture_5",
+        "mem:r/rec/other_5",
+        "mem:r/rec/capture_5/x",
+        "mem:rec/capture_5",
+        "mem:/rec/capture_5",
         "mem:sha256:ab",
         "file:///tmp/x",
         "mem:capture_5",
@@ -833,7 +837,8 @@ fn hd_17_the_arithmetic_is_checked_at_the_extremes() {
 fn hd_17_the_same_action_id_on_two_outputs_is_two_entries() {
     let store = CaptureStore::new(6 * K as u64);
     let (ka, kb) = (key("rec", 7), key("rec2", 7));
-    assert_ne!(ka.uri(), kb.uri());
+    let run = RunId::from_string("r".to_owned());
+    assert_ne!(ka.uri(&run), kb.uri(&run));
     for (k, id) in [(&ka, 1_u8), (&kb, 2)] {
         assert!(store.begin(k.clone(), 2 * K as u64));
         assert!(store.append(k, &pattern(id, 0, 2 * K)));

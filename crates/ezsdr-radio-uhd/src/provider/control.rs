@@ -400,11 +400,18 @@ impl Control {
             while let Some(dispatched) = self.actions.recv() {
                 if !self.core.is_lost() {
                     self.book(dispatched);
+                } else if matches!(dispatched.action, Action::UpdateParameter { .. }) {
+                    self.refuse_lost(dispatched.id);
                 }
             }
             self.poll();
             self.host.sleep(POLL);
         }
+    }
+
+    /// UR-29: refuses an update taken after the loss was published, so it leaves the Kernel's configuration (MA-14). Never under the streams' lock.
+    fn refuse_lost(&self, id: ActionId) {
+        self.core.command_rejected(Some(id), "update_parameter", "UR-29: the device is lost");
     }
 
     /// The poll begins now: its first turn is one period from this instant (UR-14).
@@ -443,6 +450,11 @@ impl Control {
                     return self.core.command_rejected(Some(id), "update_parameter", "UR-26: the target is not this device");
                 }
                 let streams = lock(&self.core.streams);
+                // UR-29: looked again under the lock, as a `Stop` does: a loss published since the loop's check must not stage a value on a dead device.
+                if streams.lost_at.is_some() {
+                    drop(streams);
+                    return self.refuse_lost(id);
+                }
                 let receipt = self.core.now();
                 let staged = self.staging.set(
                     &key,
@@ -1127,6 +1139,48 @@ mod tests {
         assert_eq!(rec.stats["tx_stops_applied"], 1_000);
         drop(rec);
         assert!(stop_halted(&core));
+    }
+
+    #[test]
+    fn ur_29_an_update_taken_after_a_loss_is_refused() {
+        // UR-29, MA-14: the loop drops what it takes after a published loss, except an update, which it refuses by name, so it leaves the Kernel's configuration; no device call.
+        let (core, device, _time, _events, _log, routes) = crate::provider::test_support::rig_with_links_tapped(vec![Arc::new(NoLink)]);
+        let queue = Arc::new(Scripted { queue: std::sync::Mutex::new(std::collections::VecDeque::new()), empty_polls: std::sync::atomic::AtomicUsize::new(0) });
+        let config = core.description.defaults();
+        let start = Start { t0: 0, rx: vec![None; core.description.stream_count(Dir::Rx)], tx: vec![None; core.description.stream_count(Dir::Tx)] };
+        let control = Control::new(core.clone(), queue.clone(), config, vec![false], start);
+        core.device_lost(Some(0), "scripted");
+        let calls = device.calls();
+        routes.lock().unwrap().clear();
+        {
+            let update = Action::UpdateParameter {
+                target: crate::provider::test_support::target_of(&core.id),
+                key: key("radio.rx.c0.gain_db"),
+                value: Value::num(3.0).unwrap(),
+                class: ezsdr_kernel::module_api::UpdateClass::Cold,
+                at: None,
+            };
+            let start_rx = Action::Command {
+                target: crate::provider::test_support::target_of(&core.rx_id),
+                ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+                verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
+                params: BTreeMap::new(),
+                at: None,
+            };
+            let mut waiting = queue.queue.lock().unwrap();
+            waiting.push_back(Dispatched::new(ActionId(4), update, Some(core.id.clone())));
+            waiting.push_back(Dispatched::new(ActionId(5), start_rx, Some(core.rx_id.clone())));
+        }
+        let handle = std::thread::spawn(move || control.run());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !(queue.queue.lock().unwrap().is_empty() && queue.empty_polls.load(std::sync::atomic::Ordering::SeqCst) > 0) {
+            assert!(std::time::Instant::now() < deadline, "the loop took both");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        lock(&core.streams).stop = Some((core.now(), ezsdr_kernel::module_api::StopMode::Orderly));
+        handle.join().unwrap();
+        assert_eq!(*routes.lock().unwrap(), [(format!("refusal:{}", ezsdr_radio::kinds::COMMAND_REJECTED), Some(ActionId(4)))]);
+        assert_eq!(device.calls(), calls, "no new device call");
     }
 
     #[test]
@@ -2214,6 +2268,19 @@ mod tests {
             at: at.map(|ticks| AbsoluteDeadline::new(core.at(ticks))),
         };
         control.book(Dispatched::new(ActionId(id), action, Some(core.id.clone())));
+    }
+
+    #[test]
+    fn ur_29_an_update_that_crosses_the_loss_is_not_staged() {
+        // UR-29: the loss is published after the loop's check and before `book` takes the streams' lock; calling `book` after the loss is that order without a race.
+        let (core, _device, _time, _events, _log, routes) = crate::provider::test_support::rig_with_links_tapped(Vec::new());
+        let mut control = control(&core, &[Dir::Rx]);
+        let staged = control.staging.snapshot();
+        core.device_lost(Some(0), "scripted");
+        routes.lock().unwrap().clear();
+        book_value(&mut control, &core, 6, "radio.rx.c0.gain_db", Value::num(3.0).unwrap(), None);
+        assert_eq!(control.staging.snapshot(), staged, "nothing staged on a dead device");
+        assert_eq!(*routes.lock().unwrap(), [(format!("refusal:{}", ezsdr_radio::kinds::COMMAND_REJECTED), Some(ActionId(6)))]);
     }
 
     fn book_stop(control: &mut Control, core: &Core, id: u64) {

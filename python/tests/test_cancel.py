@@ -39,7 +39,7 @@ def artifact(n: int, first: int = 0, *, partial: bool = False, gaps: tuple = (),
             valid.append({"start": at(begin, CLOCK), "len": start - begin})
         begin = start + length
     return {
-        "id": name, "uri": f"mem:rec/{name}", "hash": f"h-{name}", "size_bytes": held * bps, "partial": partial, "contract": {4: "ezsdr.stream.sc16", 8: "ezsdr.stream.cf32"}[bps],
+        "id": name, "uri": f"mem:0:1:2-3/rec/{name}", "hash": f"h-{name}", "size_bytes": held * bps, "partial": partial, "contract": {4: "ezsdr.stream.sc16", 8: "ezsdr.stream.cf32"}[bps],
         "continuity": [{
             "domain": CLOCK, "channels": 1, "first": at(first, CLOCK), "end": at(first + n, CLOCK), "valid": [valid],
             "gaps": [{"start": at(s, CLOCK), "len": length, "lost": length, "link_dropped": 0, "cause": {"kind": "omitted"}} for s, length in gaps],
@@ -49,7 +49,7 @@ def artifact(n: int, first: int = 0, *, partial: bool = False, gaps: tuple = (),
 
 
 def written(action: int, art: dict) -> dict:
-    return {"kind": WRITTEN, "payload": {"action": action, "artifact": art}}
+    return {"kind": WRITTEN, "source": {"kind": "output", "output": "rec"}, "payload": {"action": action, "artifact": art}}
 
 
 def rejected(action: int, reason: str) -> dict:
@@ -88,7 +88,7 @@ class Fake:
 def connected(feed_port: str = "rx0_sc16", feed_component: str = "radio") -> dict:
     return {
         "run": "test", "dir": "", "start_instant": at(0), "now": at(0), "root_rate": {"num": 1_000_000_000, "den": 1},
-        "capture_memory_bytes": 1 << 30, "streams": {},
+        "capture_memory_bytes": 1 << 30, "event_kinds": ["sink.CAPTURE_WRITTEN", "sink.REQUEST_REJECTED"], "streams": {},
         "profile": {"bindings": {"radio": {}, "rec": {"feed": {"port": {"component": feed_component, "port": feed_port}, "policy": "drop_oldest", "capacity": 64}}}},
         "effective": {"radio": {"radio.rx.c0.stream": 0, "radio.rx.s0.sample_rate_hz": 1.0e6}},
     }
@@ -122,7 +122,7 @@ class Script:
 
 def session(script: Callable[[dict], dict], fill: Optional[bytes] = None, **kwargs: Any) -> ezsdr.Session:
     spec_ports = kwargs.pop("spec_ports", None)
-    sdr = ezsdr.Session(Fake(script, fill), connected(**kwargs), **({} if spec_ports is None else {"session_spec": {"version": 1, "graph": {"components": {"sq": {"ports": spec_ports}}}}}))
+    sdr = ezsdr.Session(Fake(script, fill), connected(**kwargs), bare=[("radio", "rx", 0)], **({} if spec_ports is None else {"session_spec": {"version": 1, "graph": {"components": {"sq": {"ports": spec_ports}}}}}))
     return sdr
 
 
@@ -321,21 +321,25 @@ class Pieces(unittest.TestCase):
         pieces = out.pieces(out.request(100), 1.0)
         self.assertEqual([(p.start, p.samples.shape) for p in pieces], [(at(40, CLOCK), (20,)), (at(70, CLOCK), (70,))])
 
-    def test_out_pieces_an_unstarted_timeout_cancels_once_returns_empty_and_kills_the_handle(self) -> None:
+    def test_out_pieces_an_unstarted_timeout_cancels_once_raises_and_kills_the_handle(self) -> None:
         sdr = session(Script([rejected(5, CANCELLED)]))
         out = sdr.output("rec")
         handle = out.request(100)
-        self.assertEqual(out.pieces(handle, 0.001), [])
+        with self.assertRaises(ezsdr.CaptureTimeout) as timed_out:
+            out.pieces(handle, 0.001)
+        self.assertIsNone(timed_out.exception.artifact)
         self.assertEqual(sdr._connection.ops(), ["submit", "wait_for", "submit", "events"])
         for call in (lambda: out.pieces(handle, 0.001), lambda: sdr.rx.result(handle, 0.001)):
             with self.assertRaises(ezsdr.Error):
                 call()
         self.assertEqual(sdr._connection.ops().count("submit"), 2, "one cancel")
 
-    def test_out_pieces_a_started_timeout_returns_the_partial_pieces(self) -> None:
+    def test_out_pieces_a_started_timeout_raises_with_the_partial_in_the_exception(self) -> None:
         sdr = session(Script([written(5, artifact(40, 10, partial=True))]))
         out = sdr.output("rec")
-        pieces = out.pieces(out.request(100), 0.001)
+        with self.assertRaises(ezsdr.CaptureTimeout) as timed_out:
+            out.pieces(out.request(100), 0.001)
+        pieces = sdr.pieces(timed_out.exception.artifact)
         self.assertEqual([p.samples.shape for p in pieces], [(40,)])
         self.assertLess(sum(p.samples.shape[0] for p in pieces), 100, "a short sum is how a caller knows it was cut")
 
@@ -379,10 +383,11 @@ class Pieces(unittest.TestCase):
         pieces = sdr.rx.pieces(sdr.rx.request(100), 1.0)
         self.assertEqual([(p.start, p.samples.shape) for p in pieces], [(at(40, CLOCK), (100,))])
 
-    def test_rx_pieces_a_timeout_returns_empty_and_kills_the_handle(self) -> None:
+    def test_rx_pieces_a_timeout_raises_and_kills_the_handle(self) -> None:
         sdr = session(Script([rejected(5, CANCELLED)]))
         handle = sdr.rx.request(100)
-        self.assertEqual(sdr.rx.pieces(handle, 0.001), [])
+        with self.assertRaises(ezsdr.CaptureTimeout):
+            sdr.rx.pieces(handle, 0.001)
         self.assertEqual(sdr._connection.ops(), ["submit", "wait_for", "submit", "events"])
         for call in (lambda: sdr.rx.pieces(handle, 0.001), lambda: sdr.rx.result(handle, 0.001)):
             with self.assertRaises(ezsdr.Error):
@@ -409,15 +414,15 @@ class OutputWidth(unittest.TestCase):
     def test_sdr_output_decodes_by_the_ports_contract(self) -> None:
         sc16 = session(Script(wait=[{"index": 0, "event": written(5, artifact(2, partial=False)), "now": at(1), "horizon": at(1)}]), fill=self.PCM, feed_component="sq", feed_port="out", spec_ports=[SC16_PORT])
         y = sc16.output("rec").capture(2, timeout=1.0)
-        expected = (np.array([1, -2, -32768, 32767], dtype=np.float32) * SC16_STEP).view(np.complex64)
+        expected = (np.array([1, -2, -32768, 32767], dtype=np.float32) * SC16_STEP).view(np.complex64)[None]
         self.assertTrue(np.array_equal(y, expected), y)
         cf32 = np.array([1 + 2j, -3 + 0.5j], dtype=np.complex64)
         port = {"name": "out", "direction": "out", "contract": "ezsdr.stream.cf32"}
         wide = session(Script(wait=[{"index": 0, "event": written(5, artifact(2, bps=8)), "now": at(1), "horizon": at(1)}]), fill=cf32.tobytes(), feed_component="sq", feed_port="out", spec_ports=[port])
-        self.assertTrue(np.array_equal(wide.output("rec").capture(2, timeout=1.0), cf32))
+        self.assertTrue(np.array_equal(wide.output("rec").capture(2, timeout=1.0), cf32[None]))
         # A radio's receive port keeps the rule it has: the sc16 view by its name, any other the cf32 view.
         radio = session(Script(wait=[{"index": 0, "event": written(5, artifact(2)), "now": at(1), "horizon": at(1)}]), fill=self.PCM)
-        self.assertTrue(np.array_equal(radio.output("rec").capture(2), expected))
+        self.assertTrue(np.array_equal(radio.output("rec").capture(2), expected[0]))
 
     def test_sdr_output_of_an_unknown_width_is_refused_before_anything_is_sent(self) -> None:
         pdu = {"name": "out", "direction": "out", "contract": "ezsdr.pdu.bytes"}
@@ -491,7 +496,7 @@ class OutputWidth(unittest.TestCase):
 
         sdr = ezsdr.Session(Fake(handler, self.PCM), connected())
         result = sdr.run({"version": 1})
-        expected = (np.array([1, -2, -32768, 32767], dtype=np.float32) * SC16_STEP).view(np.complex64)
+        expected = (np.array([1, -2, -32768, 32767], dtype=np.float32) * SC16_STEP).view(np.complex64)[None]
         def got(call: Callable[[], Any]) -> Any:
             try:
                 return call()
@@ -562,7 +567,7 @@ class ArtifactContract(unittest.TestCase):
                 (piece,) = sdr.pieces(event["payload"]["artifact"])
                 np.testing.assert_array_equal(piece.samples, want)
                 (again,) = ezsdr.session.RunResult(sdr, None, {"artifacts": {"rec": [art]}}, None).pieces(art)
-                np.testing.assert_array_equal(again.samples, want)
+                np.testing.assert_array_equal(again.samples, [want])
 
     def test_ea_17_an_artifact_of_another_or_no_contract_is_refused_before_anything_is_sent(self) -> None:
         for contract, stated in (("ezsdr.pdu.bytes", "states the contract ezsdr.pdu.bytes"), (None, "states no contract")):
@@ -599,7 +604,7 @@ class ArtifactContract(unittest.TestCase):
             self.assertIn(f"sc16={sc16} contradicts its contract", str(raised.exception))
         for bps in (8, 4):  # agreeing, or not said
             for sc16 in (None, bps == 4):
-                self.assertEqual(ezsdr.samples(data[: 2 * bps], artifact(2, bps=bps), sc16=sc16).shape, (2,))
+                self.assertEqual(ezsdr.samples(data[: 2 * bps], artifact(2, bps=bps), sc16=sc16).shape, (1, 2))
 
 
 class Connect(unittest.TestCase):

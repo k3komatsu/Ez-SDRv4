@@ -204,6 +204,35 @@ fn serve_bytes(dir: &Path, input: Vec<u8>) -> (Vec<(ReplyFrame, Vec<u8>)>, Exit)
     (std::iter::from_fn(|| reply_from(&mut reader)).collect(), exit)
 }
 
+/// A script handed over one frame at a time, `@RUN@` in a frame replaced by the Run id of the `connected` reply written
+/// by then: a `mem:` URI names its Run, which the script cannot know.
+struct Script {
+    frames: std::collections::VecDeque<String>,
+    output: Arc<Mutex<Vec<u8>>>,
+    pending: Cursor<Vec<u8>>,
+}
+
+impl Script {
+    fn reader(frames: impl IntoIterator<Item = String>, output: &Arc<Mutex<Vec<u8>>>) -> BufReader<Script> {
+        BufReader::new(Script { frames: frames.into_iter().collect(), output: output.clone(), pending: Cursor::new(Vec::new()) })
+    }
+}
+
+impl std::io::Read for Script {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pending.position() == self.pending.get_ref().len() as u64 {
+            let Some(mut frame) = self.frames.pop_front() else { return Ok(0) };
+            if frame.contains("@RUN@") {
+                let output = String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned();
+                let run = output.split_once("\"run\":\"").and_then(|(_, rest)| rest.split_once('"')).expect("a connected reply").0.to_owned();
+                frame = frame.replace("@RUN@", &run);
+            }
+            self.pending = Cursor::new(frame.into_bytes());
+        }
+        self.pending.read(buf)
+    }
+}
+
 /// The next reply frame and its body, or `None` at the end of the output; a read error (a
 /// timeout included) fails the test.
 fn reply_from(reader: &mut impl BufRead) -> Option<(ReplyFrame, Vec<u8>)> {
@@ -3770,7 +3799,7 @@ fn ea_13_a_capture_in_memory_is_read_once() {
     let (mut server, _) = connect_cap(&temp.0, None);
     let dir = server.dir().unwrap().to_path_buf();
     let artifact = memory_capture(&mut server, 100);
-    assert!(artifact.uri.starts_with("mem:rec/capture_"), "{}", artifact.uri);
+    assert!(artifact.uri.starts_with("mem:") && artifact.uri.contains("/rec/capture_"), "{}", artifact.uri);
     let body = read(&mut server, &artifact.uri);
     assert_eq!(body.len(), 400);
     assert_eq!(Some(ContentHash::of_bytes(&body)), artifact.hash, "the body is the bytes the record hashes");
@@ -3852,7 +3881,9 @@ fn ea_13_an_unreported_mem_uri_is_not_found() {
     // A capture in progress: submitted, the Run not yet advanced (its id is the submit's).
     let (_, _, from) = status(&mut server);
     let id = dispatched(&mut server, capture_in_memory(chunks(2)));
-    let uri = format!("mem:rec/capture_{}", id.0);
+    let Response::Status { run, .. } = ok(handle(&mut server, Request::Status {}, Vec::new())) else { panic!() };
+    let run = run.as_str();
+    let uri = format!("mem:{run}/rec/capture_{}", id.0);
     assert_eq!(read_error(&mut server, &uri).kind, ErrorKind::NotFound, "in progress");
     // A held capture the Run never reported: planted in the store, read before any announcement.
     let planted = MemKey::new(Ident::parse("rec").unwrap(), ActionId(777));
@@ -3860,7 +3891,8 @@ fn ea_13_an_unreported_mem_uri_is_not_found() {
     assert!(store.append(&planted, &[1; 100]));
     store.finish(&planted);
     assert_eq!(store.peek(&planted), Peek::Held { bytes: 100 });
-    for uri in ["mem:rec/capture_777", "mem:rec/capture_0777", "mem:rec/capture_777/x", "mem:REC/capture_777"] {
+    let spellings = ["rec/capture_777", "rec/capture_0777", "rec/capture_777/x", "REC/capture_777"].map(|tail| format!("mem:{run}/{tail}"));
+    for uri in spellings.iter().map(String::as_str).chain(["mem:rec/capture_777"]) {
         assert_eq!(read_error(&mut server, uri).kind, ErrorKind::NotFound, "{uri}");
     }
     assert_eq!(store.peek(&planted), Peek::Held { bytes: 100 }, "the refused reads took nothing");
@@ -3986,11 +4018,11 @@ fn ea_13_a_body_that_cannot_be_written_ends_the_session_through_serve() {
         // The wait for the announcement comes first: else the read is `not_found` and writes no body.
         Request::WaitFor { kinds: vec![written()], from: 0, within: Some(seconds(now, rate, 3)), until: None },
     ];
-    let mut input: String = requests.iter().map(frame_of).collect();
-    input.push_str(&frame_of(&Request::Read { uri: "mem:rec/capture_1".to_owned() }));
-    input.push_str(&frame_of(&Request::Submit { action: capture_in_memory(100) }));
+    let mut input: Vec<String> = requests.iter().map(frame_of).collect();
+    input.push(frame_of(&Request::Read { uri: "mem:@RUN@/rec/capture_1".to_owned() }));
+    input.push(frame_of(&Request::Submit { action: capture_in_memory(100) }));
     let output = Arc::new(Mutex::new(Vec::new()));
-    let result = serve(Cursor::new(input.into_bytes()), FailingWriter { output: output.clone(), body_next: false, body_written: 0 }, config(&temp.0));
+    let result = serve(Script::reader(input, &output), FailingWriter { output: output.clone(), body_next: false, body_written: 0 }, config(&temp.0));
     assert!(result.is_err(), "serve returns the write error, not an Exit: {result:?}");
     // The frames up to the read's header, then 300 of its 400 body bytes and nothing after.
     let output = output.lock().unwrap().clone();
@@ -4116,14 +4148,25 @@ fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
         Request::Connect { profile: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
         Request::Submit { action: capture_in_memory(n) },
         Request::WaitFor { kinds: vec![written()], from: 0, within: Some(seconds(now, rate, 3)), until: None },
-        Request::Read { uri: "mem:rec/capture_1".to_owned() },
-        Request::Read { uri: "mem:rec/capture_1".to_owned() },
+        Request::Read { uri: "mem:@RUN@/rec/capture_1".to_owned() },
+        Request::Read { uri: "mem:@RUN@/rec/capture_1".to_owned() },
         Request::Finish {},
     ];
-    struct Counting(Vec<usize>);
+    struct Tee(Arc<Mutex<Vec<u8>>>);
+    impl Write for Tee {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    struct Counting(Vec<usize>, Arc<Mutex<Vec<u8>>>);
     impl Write for Counting {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.0.push(buf.len());
+            self.1.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -4131,9 +4174,12 @@ fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
         }
     }
     // The frames and their bodies through a buffer; the sizes of the writes through a second serve of the same script.
-    let input: String = requests.iter().map(frame_of).collect();
-    let (frames, exit) = serve_bytes(&temp.0, input.clone().into_bytes());
+    let input: Vec<String> = requests.iter().map(frame_of).collect();
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let exit = serve(Script::reader(input.clone(), &output), Tee(output.clone()), config(&temp.0)).unwrap();
     assert_eq!(exit, Exit::Replied);
+    let mut replies = BufReader::new(Cursor::new(output.lock().unwrap().clone()));
+    let frames: Vec<_> = std::iter::from_fn(|| reply_from(&mut replies)).collect();
     let Reply::Result(Response::Waited { event: Some(event), .. }) = &frames[3].0.reply else { panic!("{:?}", frames[3].0.reply) };
     let artifact = serde_json::from_value::<CaptureWrittenPayload>(event.payload.clone()).unwrap().artifact;
     assert_eq!(artifact.size_bytes, 3 * CHUNK_BYTES as u64);
@@ -4144,8 +4190,9 @@ fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
     assert_eq!(error.kind, ErrorKind::NotHeld);
     assert_eq!(frames[5].0.body_bytes, 0, "an error reply carries no body");
     let temp = TempDir::new("mem-frame-writes");
-    let mut counting = Counting(Vec::new());
-    serve(Cursor::new(input.into_bytes()), &mut counting, config(&temp.0)).unwrap();
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let mut counting = Counting(Vec::new(), output.clone());
+    serve(Script::reader(input, &output), &mut counting, config(&temp.0)).unwrap();
     assert!(counting.0.iter().all(|size| *size <= CHUNK_BYTES.max(64 * 1024)), "no write exceeds a chunk: {:?}", counting.0.iter().max());
     assert_eq!(counting.0.iter().filter(|size| **size == CHUNK_BYTES).count(), 3, "three body writes of one chunk each");
 }
@@ -4231,8 +4278,10 @@ fn ea_13_two_recorders_share_one_capture_memory() {
         let id_b = memory_capture_soon(&mut server, "rec2", cf32_chunks(1));
         let artifact_a = announced_for(&mut server, id_a, from);
         let artifact_b = announced_for(&mut server, id_b, from);
+        let Response::Status { run, .. } = ok(handle(&mut server, Request::Status {}, Vec::new())) else { panic!() };
+        let run = run.as_str();
         assert_ne!(artifact_a.hash, artifact_b.hash, "the precondition: the two channels carry different samples");
-        assert_eq!((artifact_a.uri.as_str(), artifact_b.uri.as_str()), (format!("mem:rec/capture_{}", id_a.0).as_str(), format!("mem:rec2/capture_{}", id_b.0).as_str()));
+        assert_eq!((artifact_a.uri.as_str(), artifact_b.uri.as_str()), (format!("mem:{run}/rec/capture_{}", id_a.0).as_str(), format!("mem:{run}/rec2/capture_{}", id_b.0).as_str()));
         assert!(matches!(store.peek(&mem_key(&artifact_a.uri)), Peek::Held { .. }) && matches!(store.peek(&mem_key(&artifact_b.uri)), Peek::Held { .. }), "both held at two chunks");
         let body_b = read(&mut server, &artifact_b.uri);
         let body_a = read(&mut server, &artifact_a.uri);
@@ -4376,7 +4425,10 @@ fn history(cap: Option<u64>, policy: &str) -> (serde_json::Value, serde_json::Va
         read(&mut server, &c1.uri);
     }
     let (manifest, _) = finish(&mut server);
-    (serde_json::to_value(&manifest.artifacts).unwrap(), serde_json::to_value(&manifest.events).unwrap(), serde_json::to_value(&manifest.action_log).unwrap())
+    // A `mem:` URI names its Run, the one thing two histories differ in by right.
+    let run = format!("mem:{}/", manifest.run.id.as_str());
+    let same = |value: serde_json::Value| serde_json::from_str(&value.to_string().replace(&run, "mem:RUN/")).unwrap();
+    (same(serde_json::to_value(&manifest.artifacts).unwrap()), same(serde_json::to_value(&manifest.events).unwrap()), serde_json::to_value(&manifest.action_log).unwrap())
 }
 
 #[test]
@@ -4425,7 +4477,7 @@ fn ea_15_the_session_end_keeps_the_record_and_releases_the_store() {
     let written = written_manifest(&dir);
     assert_eq!(written.termination.reason, client_disconnect());
     assert_eq!(written.artifacts.values().flatten().next().unwrap().hash, c.hash);
-    // (3) A fresh Session starts empty: both Sessions run the same Actions, so the URI is the same, and the second refuses it until its own capture is announced.
+    // (3) A fresh Session starts empty: both Sessions run the same Actions, and each URI names its own Run, so neither takes the other's for its own capture.
     let loopback_session = |name: &str| {
         let temp = TempDir::new(name);
         let mut server = greeted(&temp.0);
@@ -4441,7 +4493,9 @@ fn ea_15_the_session_end_keeps_the_record_and_releases_the_store() {
     advance_ms(&mut fresh, 20);
     assert_eq!(read_error(&mut fresh, &first_capture.uri).kind, ErrorKind::NotFound, "the first Session's URI is no artifact here before this Session's own capture");
     let own = memory_capture(&mut fresh, 100);
-    assert_eq!(own.uri, first_capture.uri, "the same Action sequence gives the same URI");
+    assert_ne!(own.uri, first_capture.uri, "the URI names the Run");
+    assert_eq!(own.uri.split_once("/").map(|(_, rest)| rest), first_capture.uri.split_once("/").map(|(_, rest)| rest), "all else is the same after the same Actions");
+    assert_eq!(read_error(&mut fresh, &first_capture.uri).kind, ErrorKind::NotFound, "the first Session's URI takes nothing of this one's");
     assert_ne!(own.hash, first_capture.hash, "with other bytes");
     let bytes = read(&mut fresh, &own.uri);
     assert_eq!(Some(ContentHash::of_bytes(&bytes)), own.hash, "the URI names this Session's own bytes");

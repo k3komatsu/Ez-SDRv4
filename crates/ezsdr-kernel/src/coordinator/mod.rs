@@ -1,9 +1,11 @@
 //! One Run from its documents to its sealed Manifest (KC-1…KC-45).
 
 mod admission;
+mod configuration;
 mod consumer_time;
 mod ending;
 mod keep;
+mod omitted_marks;
 mod paced;
 mod pipeline;
 mod state;
@@ -62,6 +64,8 @@ pub mod start_probe {
         pub dispatch_frozen: bool,
         /// How many links' `drops` step 6 has stored (0 until it completes).
         pub link_drops_len: usize,
+        /// How many artifacts the Sinks have returned (MA-26).
+        pub artifacts_len: usize,
         /// How many events the Run has delivered (KC-31).
         pub delivered_len: usize,
         /// How many wake handles the wake list holds (KC-46a).
@@ -157,6 +161,7 @@ pub mod start_probe {
             let end_requested = shared.end.lock().is_some();
             let dispatch_frozen = shared.frozen.load(Ordering::Acquire);
             let link_drops_len = shared.link_drops.lock().len();
+            let artifacts_len = shared.artifacts.lock().values().map(Vec::len).sum();
             let (wake_handles, wake_last_generation, wake_closed) = {
                 let list = shared.wake_list.lock();
                 (list.handles.len(), list.handles.iter().map(|wake| wake.generation).max().unwrap_or(0), list.closed)
@@ -174,6 +179,7 @@ pub mod start_probe {
                 end_requested,
                 dispatch_frozen,
                 link_drops_len,
+                artifacts_len,
                 delivered_len,
                 wake_handles,
                 wake_last_generation,
@@ -230,10 +236,24 @@ pub mod start_probe {
             }
         }
 
+        /// Installs the hook dispatch calls between an update's push and its record, with whether the configuration lock is held (KC-25). It only records: it is called under that lock.
+        pub fn on_update_pushed(&self, hook: impl Fn(bool) + Send + Sync + 'static) {
+            if let Some(shared) = self.0.upgrade() {
+                *shared.update_pushed_hook.lock() = Some(Arc::new(hook));
+            }
+        }
+
         /// Installs the hook the Run's cut (`seal`) calls on its own thread, before it reads the clock and takes the `delivered` lock, until the cut is made. It may park its thread; the Run holds no lock while it runs.
         pub fn on_cut(&self, hook: impl Fn() + Send + Sync + 'static) {
             if let Some(shared) = self.0.upgrade() {
                 *shared.cut_hook.lock() = Some(Arc::new(hook));
+            }
+        }
+
+        /// Installs the hook the Manifest's assembly calls once, after it took the artifacts and marked them (RS-30). It may park its thread; the Run holds no lock while it runs.
+        pub fn on_marked(&self, hook: impl Fn() + Send + Sync + 'static) {
+            if let Some(shared) = self.0.upgrade() {
+                *shared.marked_hook.lock() = Some(Arc::new(hook));
             }
         }
 
@@ -327,6 +347,13 @@ pub mod start_probe {
     pub(super) fn reach_cut(shared: &Shared) {
         // The Arc is cloned out of the slot first, so a hook that parks never holds the slot's lock.
         let hook = shared.cut_hook.lock().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn reach_marked(shared: &Shared) {
+        let hook = shared.marked_hook.lock().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -680,7 +707,7 @@ impl RunHandle {
 
     /// The effective values recorded per fragment (SB-41).
     pub fn effective(&self) -> BTreeMap<Ident, BTreeMap<Key, Value>> {
-        self.shared.configuration.lock().clone()
+        self.shared.configuration.lock().shown()
     }
 
     /// Sample clocks declared during prepare (TM-13d).

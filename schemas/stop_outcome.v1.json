@@ -8,6 +8,10 @@
           "$ref": "#/$defs/EventKind",
           "description": "Which kind triggered it (RS-30)."
         },
+        "more": {
+          "description": "Other events of this kind fell in the artifact and are not listed (RS-30); written only when true, on the artifact's last mark of the kind.",
+          "type": "boolean"
+        },
         "time": {
           "$ref": "#/$defs/TimePoint",
           "description": "When (RS-30)."

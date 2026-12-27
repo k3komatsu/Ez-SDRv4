@@ -621,6 +621,7 @@ fn rs_32_a_view_refuses_an_answer_outside_its_root() {
             "{outside} is no event source of this Provider"
         );
     }
+    assert!(matches!(provider.emit_refusal(ActionId(1), event(&support::node_source("radio2"))), Err(RunError::EventSourceOutsideRoot { .. })), "a refusal shares the root check");
     assert_eq!(collector.counters().iter().map(|row| row.count).sum::<u64>(), 1, "only the in-root answer was counted");
     assert_eq!(collector.drain(t(9)).len(), 1, "and only it was delivered");
 }

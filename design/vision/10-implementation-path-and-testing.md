@@ -32,7 +32,7 @@ No physical SDR is required.
 At this stage this should already work:
 
 ```python
-with ezsdr.connect(rx={0: [0]}, tx={0: [0]}) as sdr:
+with ezsdr.connect(rx={0: 0}, tx={0: 0}) as sdr:
     sdr.tx.repeat(x)
     y = sdr.rx.capture(N)
 ```

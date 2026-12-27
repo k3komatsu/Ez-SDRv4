@@ -520,10 +520,11 @@ impl CaptureSink {
                 (format!("file://{}", path.display()), hasher.finish(), size, Some(path))
             }
             Dest::Memory { key, hasher, size, held } => {
+                let run = self.run.as_ref().ok_or_else(|| ModuleError::rejected("HD-10: Run id is missing"))?;
                 if let (true, Some(store)) = (held, &self.store) {
                     store.finish(&key);
                 }
-                (key.uri(), hasher.finish(), size, None)
+                (key.uri(run), hasher.finish(), size, None)
             }
         };
         let id = capture.id.take().ok_or_else(|| ModuleError::rejected("HD-10: started capture has no id"))?;

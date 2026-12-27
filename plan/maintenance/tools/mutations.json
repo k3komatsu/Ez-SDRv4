@@ -103,7 +103,7 @@
   "id": "F25",
   "name": "the early return after a reported loss leaves the queue",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "            // MR-20: a lost device carries out nothing; what reaches it is refused.\n            self.refuse_actions(u);\n",
+  "old": "            // MR-20: a lost device carries out nothing; what reaches it is refused.\n            self.refuse_actions(DEVICE_LOST, u);\n",
   "new": "            // MR-20: a lost device carries out nothing; what reaches it is refused.\n",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
@@ -113,7 +113,7 @@
   "id": "F26",
   "name": "stop after a reported loss leaves the queue to cleanup",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "            self.refuse_actions(now);\n            return Ok(());\n",
+  "old": "            self.refuse_actions(DEVICE_LOST, now);\n            return Ok(());\n",
   "new": "            return Ok(());\n",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
@@ -793,9 +793,9 @@
   "name": "#66 (note 25): the marks are recorded on the artifacts at step 5, before the cut, so a mark delivered during an orderly cleanup never reaches them",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
   "old": "CleanupStep::FinaliseArtifacts => { self.shared.keep.wait_answered(); Ok(()) }",
-  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared);\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
-  "old2": "record_marks(&self.shared);\n        let events = {",
-  "new2": "let events = {",
+  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared, &mut self.shared.artifacts.lock());\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
+  "old2": "record_marks(&self.shared, &mut artifacts);\n",
+  "new2": "",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_42_a_mark_delivered_during_an_orderly_cleanup_reaches_the_artifact"
@@ -805,9 +805,9 @@
   "name": "#66 (note 25): the marks are recorded on the artifacts at step 5, before the cut, so a mark delivered during an abort cleanup never reaches them",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
   "old": "CleanupStep::FinaliseArtifacts => { self.shared.keep.wait_answered(); Ok(()) }",
-  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared);\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
-  "old2": "record_marks(&self.shared);\n        let events = {",
-  "new2": "let events = {",
+  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared, &mut self.shared.artifacts.lock());\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
+  "old2": "record_marks(&self.shared, &mut artifacts);\n",
+  "new2": "",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_42_a_mark_delivered_during_an_abort_cleanup_reaches_the_artifact"
@@ -1816,8 +1816,8 @@
   "id": "J181",
   "name": "MA-14 (spec 27 §3): the queue carries another id than the one dispatch assigned",
   "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
-  "old": "    let pushed = shared.queue(admitted.inst).push(crate::module_api::Dispatched {\n        id,\n",
-  "new": "    let pushed = shared.queue(admitted.inst).push(crate::module_api::Dispatched {\n        id: ActionId(id.0 + 1),\n",
+  "old": "let dispatched = crate::module_api::Dispatched { id, action: admitted.action, node: admitted.node, untimed: admitted.untimed, waveform: admitted.waveform };",
+  "new": "let dispatched = crate::module_api::Dispatched { id: ActionId(id.0 + 1), action: admitted.action, node: admitted.node, untimed: admitted.untimed, waveform: admitted.waveform };",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "rs_16_an_action_the_freeze_discards_is_undelivered"
@@ -2434,8 +2434,8 @@
   "id": "J257",
   "name": "KC-8/MA-5 (item 3): the coordinator hands every instance the collector, not its view",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "events: match &island {\n                    Some(island) => collector.view_of_island(island.id, components.keys().cloned().collect()),\n                    None => collector.view(source),\n                },",
-  "new": "events: collector.clone(),",
+  "old": "inner: match &island {\n                        Some(island) => collector.view_of_island(island.id, components.keys().cloned().collect()),\n                        None => collector.view(source),\n                    },",
+  "new": "inner: {\n                        let _ = (&island, source);\n                        collector.clone()\n                    },",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_08_each_instance_s_event_view_is_rooted_through_the_coordinator"
@@ -3279,8 +3279,8 @@
   "id": "T17",
   "name": "KC-42: the span is read in the artifact's own clock instead of the primary root",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "shared.ctx.clocks.convert(first.first, shared.primary).map(|point| point.floor());\n                        let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary",
-  "new": "Ok::<_, crate::time::TimeError>(first.first);\n                        let end = Ok::<_, crate::time::TimeError>(last.end",
+  "old": "let start = shared.ctx.clocks.convert(first.first, shared.primary).ok()?.floor();\n            let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary).ok()?;\n            Some((start.ticks_in(shared.primary).ok()?, end.ticks_in(shared.primary).ok()?))",
+  "new": "let start = first.first;\n            let end = last.end;\n            Some((start.ticks_in(start.domain()).ok()?, end.ticks_in(end.domain()).ok()?))",
   "scope": "fn record_marks",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
@@ -3289,9 +3289,9 @@
  {
   "id": "T18",
   "name": "KC-42: the span's end is inclusive",
-  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "                                        at.try_cmp(*start).is_ok_and(|o| o.is_ge())\n                                            && at.try_cmp(*end).is_ok_and(|o| o.is_lt())",
-  "new": "                                        at.try_cmp(*start).is_ok_and(|o| o.is_ge())\n                                            && at.try_cmp(*end).is_ok_and(|o| o.is_le())",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "start <= tick && tick < end",
+  "new": "start <= tick && tick <= end",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_42_a_span_in_its_own_clock_bounds_the_marks"
@@ -3309,14 +3309,12 @@
  {
   "id": "T20",
   "name": "KC-42: an artifact with no map, or a mark whose own conversion fails, takes no mark",
-  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "                        let applies = match &span {\n                            None => true,\n                            Some(Err(_)) => true,",
-  "new": "                        let applies = match &span {\n                            None => false,\n                            Some(Err(_)) => true,",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "_ => true,\n    }\n}",
+  "new": "_ => false,\n    }\n}",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
-  "filter": "kc_42_a_span_in_its_own_clock_bounds_the_marks",
-  "old2": "                                    Err(_) => true,",
-  "new2": "                                    Err(_) => false,"
+  "filter": "kc_42_a_span_in_its_own_clock_bounds_the_marks"
  },
  {
   "id": "T21",
@@ -3419,8 +3417,8 @@
   "id": "T31",
   "name": "KC-42: an artifact whose span does not convert to the primary root takes no mark",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "                            Some(Err(_)) => true,",
-  "new": "                            Some(Err(_)) => false,",
+  "old": "let start = shared.ctx.clocks.convert(first.first, shared.primary).ok()?.floor();\n            let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary).ok()?;",
+  "new": "let Ok(start) = shared.ctx.clocks.convert(first.first, shared.primary) else { return Some((0, 0)) };\n            let start = start.floor();\n            let Ok(end) = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary) else { return Some((0, 0)) };",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_42_a_span_in_its_own_clock_bounds_the_marks"
@@ -10633,10 +10631,10 @@
     },
     {
       "id": "P1320",
-      "name": "RS-12: an initial request is a Min constraint, not an Eq",
+      "name": "RS-12: an initial request is a Range constraint, not an Eq",
       "file": "crates/ezsdr-kernel/src/session/implicit.rs",
       "old": "Constraint::Eq { value: value.clone() }",
-      "new": "Constraint::Min { value: value.clone() }",
+      "new": "Constraint::Range { min: Some(value.clone()), max: None }",
       "crate": "ezsdr-kernel",
       "test_bin": "run_session",
       "filter": "rs_12_initial_requests_enter_requires_and_declare_the_major"
@@ -10903,8 +10901,8 @@
       "id": "P1348",
       "name": "EA-16: radio= does not name the target",
       "file": "python/ezsdr/session.py",
-      "old": "(\"radio\" if radio is None else radio)",
-      "new": "\"radio\"",
+      "old": "target = \"radio\" if radio is None else radio",
+      "new": "target = \"radio\"",
       "python": "test_easy_api.ConnectRequests.test_ea_16_connect_radio_names_the_target"
     },
     {
@@ -11135,8 +11133,8 @@
       "id": "P1373",
       "name": "EA-10: connected returns no channel names",
       "file": "crates/ezsdr-server/src/lib.rs",
-      "old": "streams, channels, envelopes, capture_memory_bytes, };",
-      "new": "streams, channels: Default::default(), envelopes, capture_memory_bytes, };",
+      "old": "streams, channels, envelopes, capture_memory_bytes, event_kinds, };",
+      "new": "streams, channels: Default::default(), envelopes, capture_memory_bytes, event_kinds, };",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_connected_carries_the_channel_name_table"
@@ -11325,8 +11323,8 @@
       "id": "P1393",
       "name": "a transmit channel setter refuses during a Run (note 47 stage 4: a transmit value is taken on an idle stream)",
       "file": "python/ezsdr/session.py",
-      "old": "if name in _CHANNEL_VALUES and isinstance(self, _Channel):",
-      "new": "if name in _CHANNEL_VALUES and isinstance(self, _Channel) and self._direction == \"rx\":",
+      "old": "self._session.set(self._radio, self._key(suffix), _value(name, value))",
+      "new": "if self._direction == \"tx\":\n            raise Error(\"tx\")\n        self._session.set(self._radio, self._key(suffix), _value(name, value))",
       "python": "test_easy_api.EasyApi.test_v3_parameters_through_attributes"
     },
     {
@@ -11786,19 +11784,11 @@
       "python": "test_easy_api.StartValues.test_ea_16_start_checks_everything_before_sending"
     },
     {
-      "id": "N47S3-32",
-      "name": "start sends a rate",
-      "file": "python/ezsdr/session.py",
-      "old": "        if sample_rate is not None:\n            raise Error(",
-      "new": "        if False:\n            raise Error(",
-      "python": "test_easy_api.StartValues.test_ea_16_start_checks_everything_before_sending"
-    },
-    {
       "id": "N47S3-33",
       "name": "a channel's value setter raises during a Run",
       "file": "python/ezsdr/session.py",
-      "old": "if name in _CHANNEL_VALUES and isinstance(self, _Channel):",
-      "new": "if False:",
+      "old": "set_ if name in _CHANNEL_VALUES else None,",
+      "new": "None,",
       "python": "test_easy_api.EasyApi.test_ea_16_the_channel_setters_send_one_update_on_a_stopped_stream"
     },
     {
@@ -13521,24 +13511,24 @@
    "id": "N47S4-22",
    "name": "repeat sends its channel values after the burst it is meant to precede (EA-16, RM-21)",
    "file": "python/ezsdr/session.py",
-   "old": "        for key, value in values:\n            self._session.set(self._radio, key, value)\n        action = {\n            \"kind\": \"vocabulary\",\n            \"ns\": \"radio\",\n            \"verb\": \"start_repeat\",\n            \"target\": Target.resource(self._radio, f\"tx/s{self._number}\"),\n            \"at\": at if at is not None else self._session._aligned,\n            \"params\": {},\n        }\n        return _admitted(*self._session._submit(action, data))",
-   "new": "        action = {\n            \"kind\": \"vocabulary\",\n            \"ns\": \"radio\",\n            \"verb\": \"start_repeat\",\n            \"target\": Target.resource(self._radio, f\"tx/s{self._number}\"),\n            \"at\": at if at is not None else self._session._aligned,\n            \"params\": {},\n        }\n        result = _admitted(*self._session._submit(action, data))\n        for key, value in values:\n            self._session.set(self._radio, key, value)\n        return result",
+   "old": "        return self._submit_after(values, action, data)",
+   "new": "        result = self._submit_after([], action, data)\n        for key, value in values:\n            self._session._set(self._radio, key, value)\n        return result",
    "python": "test_easy_api.EasyApi.test_ea_16_repeat_with_a_frequency_on_a_busy_stream_raises_and_sends_no_burst"
  },
  {
    "id": "N47S4-23",
    "name": "repeat goes on to send the rest of its values after one is refused (EA-16)",
    "file": "python/ezsdr/session.py",
-   "old": "        for key, value in values:\n            self._session.set(self._radio, key, value)\n        action = {\n            \"kind\": \"vocabulary\",\n            \"ns\": \"radio\",\n            \"verb\": \"start_repeat\",",
-   "new": "        for key, value in values:\n            try:\n                self._session.set(self._radio, key, value)\n            except Rejected:\n                pass\n        action = {\n            \"kind\": \"vocabulary\",\n            \"ns\": \"radio\",\n            \"verb\": \"start_repeat\",",
+   "old": "                self._session._set(self._radio, key, value)\n                sent.append(key)",
+   "new": "                try:\n                    self._session._set(self._radio, key, value)\n                except Rejected:\n                    pass\n                sent.append(key)",
    "python": "test_easy_api.EasyApi.test_ea_16_repeat_with_a_frequency_on_a_busy_stream_raises_and_sends_no_burst"
  },
  {
    "id": "N47S4-25",
    "name": "a transmit rate change names no bench condition (EA-16, note 47)",
    "file": "python/ezsdr/session.py",
-   "old": "raise Error(f\"EA-16: {self._key(suffix)}: {BENCH_RATE}; ask for it at connect",
-   "new": "raise Error(f\"EA-16: {self._key(suffix)}: the rate is fixed; ask for it at connect",
+   "old": "return f\"{BENCH_RATE}; ask for it at connect: connect({self._direction}=",
+   "new": "return f\"the rate is fixed; ask for it at connect: connect({self._direction}=",
    "python": "test_easy_api.EasyApi.test_ea_16_a_transmit_sample_rate_names_the_bench_condition"
  },
  {
@@ -13553,8 +13543,8 @@
    "id": "N47S4-27",
    "name": "repeat sends only the last of its values, so an admitted earlier value is not staged (EA-16, Sol 8)",
    "file": "python/ezsdr/session.py",
-   "old": "        for key, value in values:\n            self._session.set(self._radio, key, value)\n        action = {\n            \"kind\": \"vocabulary\",\n            \"ns\": \"radio\",\n            \"verb\": \"start_repeat\",",
-   "new": "        for key, value in values[-1:]:\n            self._session.set(self._radio, key, value)\n        action = {\n            \"kind\": \"vocabulary\",\n            \"ns\": \"radio\",\n            \"verb\": \"start_repeat\",",
+   "old": "        return self._submit_after(values, action, data)",
+   "new": "        return self._submit_after(values[-1:], action, data)",
    "python": "test_easy_api.EasyApi.test_ea_16_an_admitted_first_value_followed_by_a_refused_second_sends_no_burst"
  },
  {
@@ -16747,8 +16737,8 @@
   "id": "C89-3-05",
   "name": "#89 (EA-16): an error reply abandons the connection",
   "file": "python/ezsdr/_client.py",
-  "old": "        except BaseException:\n            self._abandon()\n            raise\n        if \"error\" in reply:\n            _raise(reply[\"error\"])\n",
-  "new": "            if \"error\" in reply:\n                _raise(reply[\"error\"])\n        except BaseException:\n            self._abandon()\n            raise\n",
+  "old": "        except BaseException as error:\n            self._interrupted = isinstance(error, KeyboardInterrupt)\n            self._abandon()\n            raise\n        if \"error\" in reply:\n            _raise(reply[\"error\"])\n",
+  "new": "            if \"error\" in reply:\n                _raise(reply[\"error\"])\n        except BaseException as error:\n            self._interrupted = isinstance(error, KeyboardInterrupt)\n            self._abandon()\n            raise\n",
   "python": "test_easy_api.EasyApi.test_ea_16_errors"
  },
  {
@@ -16799,8 +16789,8 @@
   "id": "C89-3-12",
   "name": "#89 (EA-16): the abandoned region ends after the reply's header line (the body read is outside it)",
   "file": "python/ezsdr/_client.py",
-  "old": "            frame = json.loads(line)\n            size = frame.get(\"body_bytes\", 0)\n            if into is not None and size == len(into):\n                _readinto_exactly(stdout, into)\n                data: Any = into\n            elif into is not None:\n                _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)\n                data = size\n            else:\n                data = _read_exactly(stdout, size)\n            reply = frame[\"reply\"]\n        except BaseException:\n            self._abandon()\n            raise\n",
-  "new": "            frame = json.loads(line)\n        except BaseException:\n            self._abandon()\n            raise\n        size = frame.get(\"body_bytes\", 0)\n        if into is not None and size == len(into):\n            _readinto_exactly(stdout, into)\n            data: Any = into\n        elif into is not None:\n            _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)\n            data = size\n        else:\n            data = _read_exactly(stdout, size)\n        reply = frame[\"reply\"]\n",
+  "old": "            frame = json.loads(line)\n            size = frame.get(\"body_bytes\", 0)\n            if into is not None and size == len(into):\n                _readinto_exactly(stdout, into)\n                data: Any = into\n            elif into is not None:\n                _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)\n                data = size\n            else:\n                data = _read_exactly(stdout, size)\n            reply = frame[\"reply\"]\n        except BaseException as error:\n            self._interrupted = isinstance(error, KeyboardInterrupt)\n            self._abandon()\n            raise\n",
+  "new": "            frame = json.loads(line)\n        except BaseException as error:\n            self._interrupted = isinstance(error, KeyboardInterrupt)\n            self._abandon()\n            raise\n        size = frame.get(\"body_bytes\", 0)\n        if into is not None and size == len(into):\n            _readinto_exactly(stdout, into)\n            data: Any = into\n        elif into is not None:\n            _discard(stdout, size)  # no allocation in proportion to what the header advertises (EA-13)\n            data = size\n        else:\n            data = _read_exactly(stdout, size)\n        reply = frame[\"reply\"]\n",
   "python": "test_easy_api.Departure.test_ea_16_an_interruption_while_the_reply_body_is_read_abandons"
  },
  {
@@ -16823,7 +16813,7 @@
   "id": "C89-3-15",
   "name": "#89 (EA-16): an interrupt (KeyboardInterrupt, SystemExit) no longer abandons the connection",
   "file": "python/ezsdr/_client.py",
-  "old": "        except BaseException:\n            self._abandon()\n",
+  "old": "        except BaseException as error:\n            self._interrupted = isinstance(error, KeyboardInterrupt)\n            self._abandon()\n",
   "new": "        except Exception:\n            self._abandon()\n",
   "python": "test_easy_api.Departure.test_ea_16_an_interrupted_call_closes_both_pipes_and_ends_the_session"
  },
@@ -26844,8 +26834,8 @@
   "id": "N112-2",
   "name": "#112 (EA-16): the header is encoded before the closed-connection check, so a call after the departure reports UnicodeEncodeError",
   "file": "python/ezsdr/_client.py",
-  "old": "        stdin, stdout = self._process.stdin, self._process.stdout\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})\n        # Encoded after the closed check (a later call raises ProtocolError, EA-16) and before the exchange: a string\n        # that is not Unicode text (a lone surrogate) raises UnicodeEncodeError here and the Session stays; escaped,\n        # it would end the server (#112).\n        header = encode_header(request, body)",
-  "new": "        # Encoded before the closed check: a string that is not Unicode text (a lone surrogate) raises\n        # UnicodeEncodeError here and the Session stays (EA-16); escaped, it would end the server (#112).\n        header = encode_header(request, body)\n        stdin, stdout = self._process.stdin, self._process.stdout\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})",
+  "old": "        stdin, stdout = self._process.stdin, self._process.stdout\n        if self._interrupted:\n            raise ProtocolError(\"protocol\", \"the connection ended when a call was interrupted (Ctrl-C); connect or run again\", {})\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})\n        # Encoded after the closed check (a later call raises ProtocolError, EA-16) and before the exchange: a string\n        # that is not Unicode text (a lone surrogate) raises UnicodeEncodeError here and the Session stays; escaped,\n        # it would end the server (#112).\n        header = encode_header(request, body)",
+  "new": "        # Encoded before the closed check: a string that is not Unicode text (a lone surrogate) raises\n        # UnicodeEncodeError here and the Session stays (EA-16); escaped, it would end the server (#112).\n        header = encode_header(request, body)\n        stdin, stdout = self._process.stdin, self._process.stdout\n        if self._interrupted:\n            raise ProtocolError(\"protocol\", \"the connection ended when a call was interrupted (Ctrl-C); connect or run again\", {})\n        if stdin is None or stdout is None or stdin.closed:\n            raise ProtocolError(\"protocol\", \"the connection is closed\", {})",
   "python": "test_easy_api.Departure.test_ea_16_a_lone_surrogate_after_an_abandoned_exchange_raises_protocol_error"
  },
  {
@@ -32608,8 +32598,8 @@
   "id": "S6A-5",
   "name": "MA-12: the re-match is exact for a coercible key",
   "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
-  "old": "if tolerant { satisfies_applied(constraint, value) }",
-  "new": "if false { satisfies_applied(constraint, value) }",
+  "old": "satisfies_applied(constraint, value, tolerant)",
+  "new": "satisfies_applied(constraint, value, false)",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "ma_12_a_rematch_accepts_an_effective_within_the_tolerance_and_refuses_beyond"
@@ -32735,41 +32725,21 @@
   "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
  },
  {
-  "id": "S6A-18",
-  "name": "RM-8: a Range's upper end is exact",
-  "file": "crates/ezsdr-radio/src/device.rs",
-  "old": "max_is_num && close(max, *value)",
-  "new": "false",
-  "crate": "ezsdr-radio",
-  "test_bin": "channels",
-  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
- },
- {
   "id": "S6A-19",
-  "name": "RM-8: a Min bound is exact",
+  "name": "RM-8: a lower bound is exact",
   "file": "crates/ezsdr-radio/src/device.rs",
-  "old": "snap_num(grid, scalar).or_else(|| grid.at_or_above(value))",
-  "new": "grid.at_or_above(value)",
+  "old": "let first = min.and_then(|scalar| snap_num(grid, scalar))",
+  "new": "let first = min.and_then(|_| None::<f64>)",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
  },
  {
   "id": "S6A-20",
-  "name": "RM-8: a Max bound is exact",
+  "name": "RM-8: an upper bound is exact",
   "file": "crates/ezsdr-radio/src/device.rs",
-  "old": "snap_num(grid, scalar).or_else(|| grid.at_or_below(value))",
-  "new": "grid.at_or_below(value)",
-  "crate": "ezsdr-radio",
-  "test_bin": "channels",
-  "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
- },
- {
-  "id": "S6A-21",
-  "name": "RM-8: a Range's lower end is exact",
-  "file": "crates/ezsdr-radio/src/device.rs",
-  "old": ".and_then(|scalar| snap_num(grid, scalar))",
-  "new": ".and_then(|_| None::<f64>)",
+  "old": "let last = max.and_then(|scalar| snap_num(grid, scalar))",
+  "new": "let last = max.and_then(|_| None::<f64>)",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
@@ -32856,10 +32826,10 @@
  },
  {
   "id": "S6A-30",
-  "name": "RM-8: a Range's Int upper bound takes the tolerance",
+  "name": "RM-8: an Int upper bound takes the tolerance",
   "file": "crates/ezsdr-radio/src/device.rs",
-  "old": "max_is_num &&",
-  "new": "",
+  "old": "let last = max.and_then(|scalar| snap_num(grid, scalar))",
+  "new": "let last = max.and_then(|scalar| number(scalar).and_then(|x| grid.snap(x)))",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value"
@@ -33199,8 +33169,8 @@
   "id": "N128-71",
   "name": "RS-34b: the collector enqueues an answer as a control event, losing its tag",
   "file": "crates/ezsdr-kernel/src/event.rs",
-  "old": "self.enqueue(Some(action), event)",
-  "new": "self.enqueue(None, event)",
+  "old": "fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {\n        self.enqueue(Some(action), event)",
+  "new": "fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {\n        let _ = action;\n        self.enqueue(None, event)",
   "crate": "ezsdr-kernel",
   "test_bin": "lib",
   "filter": "event::tests::rs_35_an_answer_cut_by_the_snapshot_lands_whole_on_one_side"
@@ -33247,13 +33217,13 @@
  },
  {
   "id": "N128-27",
-  "name": "RS-30: an omitted body marks the open artifacts",
+  "name": "RS-30: an omitted body leaves a delivered mark, not one kept apart",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
   "old": "Verdict::Omit { first } => {\n                if first {",
   "new": "Verdict::Omit { first } => {\n                if reaction == Reaction::MarkArtifact {\n                    self.shared.marks.lock().push((event.kind.clone(), event.time));\n                }\n                if first {",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
-  "filter": "kc_31_an_omitted_mark_artifact_leaves_no_mark"
+  "filter": "kc_31_an_omitted_mark_artifact_still_marks"
  },
  {
   "id": "N128-28",
@@ -33269,8 +33239,8 @@
   "id": "N128-29",
   "name": "KC-32: the omitted body's reaction is applied before the notice's",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
-  "old": "if first {\n                    // Delivered and reacted to first: it may be the Run's cause, and the omitted body's reaction follows it in `also`.\n                    let notice = self.collector.omitted_notice(row, event.time);\n                    self.one(notice);\n                }\n                if let Some(mode) = stop {\n                    self.ended |= super::ending::request(self.shared, cause, mode);\n                }",
-  "new": "if let Some(mode) = stop {\n                    self.ended |= super::ending::request(self.shared, cause, mode);\n                }\n                if first {\n                    let notice = self.collector.omitted_notice(row, event.time);\n                    self.one(notice);\n                }",
+  "old": "if first {\n                    // Delivered and reacted to first: it may be the Run's cause, and the omitted body's reaction follows it in `also`.\n                    let notice = self.collector.omitted_notice(row, event.time);\n                    self.one(notice);\n                }\n                if reaction == Reaction::MarkArtifact {\n                    self.omitted.insert(&event.kind, self.policy.table.contains_key(&event.kind), event.time);\n                }\n                if let Some(mode) = stop {\n                    self.ended |= super::ending::request(self.shared, cause, mode);\n                }",
+  "new": "if let Some(mode) = stop {\n                    self.ended |= super::ending::request(self.shared, cause, mode);\n                }\n                if first {\n                    let notice = self.collector.omitted_notice(row, event.time);\n                    self.one(notice);\n                }\n                if reaction == Reaction::MarkArtifact {\n                    self.omitted.insert(&event.kind, self.policy.table.contains_key(&event.kind), event.time);\n                }",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_32_the_notice_reacts_before_the_omitted_body_it_stands_for"
@@ -33550,41 +33520,41 @@
   "id": "N128-43a",
   "name": "UR-30: a refusal naming its Action goes to the sink as an ordinary control event (the Run's bound can cut it)",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
-  "old": "Some(action) => self.events.emit_answer(action, event),",
+  "old": "Some(action) => self.events.emit_refusal(action, event),",
   "new": "Some(_) => self.events.emit_control(event),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "provider::core::tests::ur_30_a_refusal_naming_its_action_is_an_answer"
+  "filter": "provider::core::tests::ur_30_a_refusal_naming_its_action_is_a_refusal"
  },
  {
   "id": "N128-43b",
   "name": "UR-30: a refusal naming no Action is sent as an answer to Action 0",
   "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
   "old": "None => self.events.emit_control(event),",
-  "new": "None => self.events.emit_answer(ActionId(0), event),",
+  "new": "None => self.events.emit_refusal(ActionId(0), event),",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "provider::core::tests::ur_30_a_refusal_naming_its_action_is_an_answer"
+  "filter": "provider::core::tests::ur_30_a_refusal_naming_its_action_is_a_refusal"
  },
  {
   "id": "N128-44a",
   "name": "MR-28: a refusal at receipt naming its Action goes to the sink as an ordinary control event",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "Some(action) => events.emit_answer(action, event),",
+  "old": "Some(action) => events.emit_refusal(action, event),",
   "new": "Some(_) => events.emit_control(event),",
   "crate": "ezsdr-mock-radio",
   "test_bin": "lib",
-  "filter": "cancellation_tests::mr_28_a_refusal_naming_its_action_is_an_answer"
+  "filter": "cancellation_tests::mr_28_a_refusal_naming_its_action_is_a_refusal"
  },
  {
   "id": "N128-44b",
   "name": "MR-28: an Action-less Mock event is sent as an answer to Action 0",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "old": "None => events.emit_control(event),",
-  "new": "None => events.emit_answer(ActionId(0), event),",
+  "new": "None => events.emit_refusal(ActionId(0), event),",
   "crate": "ezsdr-mock-radio",
   "test_bin": "lib",
-  "filter": "cancellation_tests::mr_28_a_refusal_naming_its_action_is_an_answer"
+  "filter": "cancellation_tests::mr_28_a_refusal_naming_its_action_is_a_refusal"
  },
  {
   "id": "N128-45",
@@ -33921,9 +33891,9 @@
   "name": "RS-30: the marks are recorded at step 5, so a body the cut delivers never reaches an artifact",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
   "old": "CleanupStep::FinaliseArtifacts => { self.shared.keep.wait_answered(); Ok(()) }",
-  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared);\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
-  "old2": "record_marks(&self.shared);\n        let events = {",
-  "new2": "let events = {",
+  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared, &mut self.shared.artifacts.lock());\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
+  "old2": "record_marks(&self.shared, &mut artifacts);\n",
+  "new2": "",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_30_a_mark_delivered_by_the_cut_reaches_the_artifact"
@@ -33932,8 +33902,8 @@
   "id": "N128-98",
   "name": "RS-30: the assembly records the marks before its own cut, so a body that cut delivers never reaches an artifact",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "super::stepping::seal(&self.shared, termination_at);\n        record_marks(&self.shared);",
-  "new": "record_marks(&self.shared);\n        super::stepping::seal(&self.shared, termination_at);",
+  "old": "super::stepping::seal(&self.shared, termination_at);\n        // RS-30: the artifacts are taken once, so a Sink that returns one late is not written unmarked.\n        let mut artifacts = self.shared.artifacts.lock().clone();\n        record_marks(&self.shared, &mut artifacts);",
+  "new": "// RS-30: the artifacts are taken once, so a Sink that returns one late is not written unmarked.\n        let mut artifacts = self.shared.artifacts.lock().clone();\n        record_marks(&self.shared, &mut artifacts);\n        super::stepping::seal(&self.shared, termination_at);",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_30_a_mark_delivered_by_the_assembly_s_cut_reaches_the_artifact"
@@ -33953,8 +33923,8 @@
   "id": "N128-100",
   "name": "RS-34a: a drain that finds the bound sealed takes the queue and discards it",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
-  "old": "if bound.is_sealed() {\n        return (0, false);\n    }\n    admit_and_react(shared, collector, policy, events, bound, collector.drain_tagged(at))",
-  "new": "if bound.is_sealed() {\n        let _ = collector.drain_tagged(at);\n        return (0, false);\n    }\n    admit_and_react(shared, collector, policy, events, bound, collector.drain_tagged(at))",
+  "old": "if bound.is_sealed() {\n        return (0, false);\n    }\n    admit_and_react(shared, collector, policy, events, bound, omitted, collector.drain_tagged(at))",
+  "new": "if bound.is_sealed() {\n        let _ = collector.drain_tagged(at);\n        return (0, false);\n    }\n    admit_and_react(shared, collector, policy, events, bound, omitted, collector.drain_tagged(at))",
   "scope": "fn drain_inner",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
@@ -33965,9 +33935,9 @@
   "name": "RS-30: the marks are recorded at step 5, so the cut's own EVENTS_DROPPED never marks an artifact",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
   "old": "CleanupStep::FinaliseArtifacts => { self.shared.keep.wait_answered(); Ok(()) }",
-  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared);\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
-  "old2": "record_marks(&self.shared);\n        let events = {",
-  "new2": "let events = {",
+  "new": "CleanupStep::FinaliseArtifacts => {\n                record_marks(&self.shared, &mut self.shared.artifacts.lock());\n                self.shared.keep.wait_answered();\n                Ok(())\n            }",
+  "old2": "record_marks(&self.shared, &mut artifacts);\n",
+  "new2": "",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_30_the_cut_s_own_events_dropped_marks_the_artifact_open_at_its_instant"
@@ -35819,10 +35789,10 @@
  },
  {
   "id": "N97-9",
-  "name": "EA-17 one channel of bytes keeps its channel axis",
+  "name": "EA-17 one channel of bytes loses its channel axis",
   "file": "python/ezsdr/session.py",
-  "old": "    row = _decode(data, 0, n, 1, bps)[:, 0]",
-  "new": "    row = _decode(data, 0, n, 1, bps)",
+  "old": "row = _decode(data, 0, n, 1, bps).T",
+  "new": "row = _decode(data, 0, n, 1, bps)[:, 0]",
   "python": "test_easy_api.SampleValidity.test_ea_17_a_channel_count_decides_the_copy"
  },
  {
@@ -37143,7 +37113,7 @@
   "id": "N73S2-18",
   "name": "HD-17: a mem: URI is accepted in any spelling that parses",
   "file": "crates/ezsdr-sink-capture/src/store.rs",
-  "old": "(key.uri() == uri).then_some(key)",
+  "old": "(!run.is_empty() && key.uri(&RunId::from_string(run.to_owned())) == uri).then_some(key)",
   "new": "Some(key)",
   "crate": "ezsdr-sink-capture",
   "test_bin": "capture_store",
@@ -37153,8 +37123,8 @@
   "id": "N73S2-18b",
   "name": "HD-17: the mem: URI drops its output id",
   "file": "crates/ezsdr-sink-capture/src/store.rs",
-  "old": "format!(\"mem:{}/capture_{}\", self.output.as_str(), self.action.0)",
-  "new": "format!(\"mem:{}capture_{}\", \"\", self.action.0)",
+  "old": "format!(\"mem:{}/{}/capture_{}\", run.as_str(), self.output.as_str(), self.action.0)",
+  "new": "format!(\"mem:{}/{}capture_{}\", run.as_str(), \"\", self.action.0)",
   "crate": "ezsdr-sink-capture",
   "test_bin": "capture_store",
   "filter": "hd_17_the_same_action_id_on_two_outputs_is_two_entries"
@@ -37379,7 +37349,7 @@
   "id": "N73S2-42",
   "name": "HD-17: a capture in memory has a uri that names no capture",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "(key.uri(), hasher.finish(), size, None)",
+  "old": "(key.uri(run), hasher.finish(), size, None)",
   "new": "(format!(\"mem:{}\", key.output().as_str()), hasher.finish(), size, None)",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
@@ -38341,8 +38311,8 @@
   "id": "N73S4-25",
   "name": "S4 a result allocates its array (sc16 at any channel count, cf32 for several) after the read",
   "file": "python/ezsdr/session.py",
-  "old": "        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(self._read_into(artifact), artifact, out)",
-  "new": "        buffer = self._read_into(artifact)\n        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        return samples(buffer, artifact, out)",
+  "old": "out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        rows = samples(self._read_into(artifact), artifact, out)",
+  "new": "buffer = self._read_into(artifact)\n        out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)\n        rows = samples(buffer, artifact, out)",
   "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_a_multi_channel_capture_to_be_read"
  },
  {
@@ -40486,17 +40456,17 @@
   "id": "N74S4-ONE-SC16-AXIS",
   "name": "#74 S4: one channel of the sc16 view keeps its channel axis",
   "file": "python/ezsdr/session.py",
-  "old": "        return out if channels != 1 else out[0]",
-  "new": "        return out",
-  "python": "test_easy_api.EasyApi.test_ea_17_an_sc16_capture_is_decoded_into_an_array_of_its_own"
+  "old": "return rows[0] if bare and channels == 1 else rows",
+  "new": "return rows",
+  "python": "test_easy_api.ClientSays.test_ea_17_a_list_gives_rows_and_a_bare_channel_gives_one"
  },
  {
   "id": "N74S4-ONE-SC16-PIECE-AXIS",
   "name": "#74 S4: a piece of one channel of the sc16 view keeps its channel axis",
   "file": "python/ezsdr/session.py",
-  "old": "else out if channels != 1 else out[0], marks))",
-  "new": "else out, marks))",
-  "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_one_channel_sc16_capture_to_be_read"
+  "old": "rows[0] if bare and channels == 1 else rows, marks))",
+  "new": "rows, marks))",
+  "python": "test_easy_api.ClientSays.test_ea_17_a_list_gives_rows_and_a_bare_channel_gives_one"
  },
  {
   "id": "N74S4-ONE-CHANNEL-READ-ALLOC",
@@ -40526,7 +40496,7 @@
   "id": "N74S4-OWNED-SCAN",
   "name": "#74 S4: a Session does not note the artifact of a sink.CAPTURE_WRITTEN",
   "file": "python/ezsdr/session.py",
-  "old": "self._artifacts.add(_identity(payload[\"artifact\"]))",
+  "old": "self._artifacts[_identity(payload[\"artifact\"])] = self._bare_output((event.get(\"source\") or {}).get(\"output\"))",
   "new": "pass",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_pieces_of_a_capture_in_memory_are_read_once_and_of_a_file_again"
  },
@@ -40534,8 +40504,8 @@
   "id": "N74S4-UNOWNED",
   "name": "#74 S4: Session.pieces reads an artifact the Session was not told of",
   "file": "python/ezsdr/session.py",
-  "old": "        if _identity(artifact) not in self._artifacts:",
-  "new": "        if False:",
+  "old": "if bare is None:",
+  "new": "if False:",
   "python": "test_capture_memory.Pieces.test_ea_17_an_artifact_no_run_of_the_session_owns_is_refused_before_a_read"
  },
  {
@@ -40566,7 +40536,7 @@
   "id": "N74S4-CHILD-OWNED",
   "name": "#74 S4: a Session does not note the artifacts of a child Run it started",
   "file": "python/ezsdr/session.py",
-  "old": "self._artifacts.update(_identity(artifact) for artifact in listed)",
+  "old": "self._artifacts.update({_identity(artifact): False for artifact in listed})",
   "new": "pass",
   "python": "test_easy_api.EasyApi.test_ea_17_a_child_runs_artifact_is_read_by_the_session_and_by_its_result"
  },
@@ -40590,8 +40560,8 @@
   "id": "N74S4-SNAPSHOT-FEEDS",
   "name": "#74 S4: a recorder's width is read from the caller's profile, not the connected bindings",
   "file": "python/ezsdr/session.py",
-  "old": "self._bindings.get(recorder)",
-  "new": "self.profile[\"bindings\"].get(recorder)",
+  "old": "port = ((self._bindings.get(recorder) or {}).get(\"feed\") or {}).get(\"port\") or {}\n        contract",
+  "new": "port = ((self.profile[\"bindings\"].get(recorder) or {}).get(\"feed\") or {}).get(\"port\") or {}\n        contract",
   "python": "test_capture_memory.CaptureInMemory.test_ea_17_the_recorder_and_its_width_are_those_the_session_connected_with"
  },
  {
@@ -40753,9 +40723,9 @@
  {
   "id": "PB31a",
   "name": "KC-42: a mark lands on an artifact that opens after its instant (the span start is ignored)",
-  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "at.try_cmp(*start).is_ok_and(|o| o.is_ge())\n                                            &&",
-  "new": "",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "start <= tick && tick < end",
+  "new": "tick < end",
   "crate": "ezsdr-kernel",
   "test_bin": "executor_data_thread",
   "filter": "rs_30_a_miss_stamped_at_the_pass_instant_marks_only_the_artifacts_open_then_and_the_run_continues"
@@ -40763,9 +40733,9 @@
  {
   "id": "PB31b",
   "name": "KC-42: a mark lands on an artifact that ended before its instant (the span end is ignored)",
-  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-  "old": "&& at.try_cmp(*end).is_ok_and(|o| o.is_lt())",
-  "new": "",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "start <= tick && tick < end",
+  "new": "start <= tick",
   "crate": "ezsdr-kernel",
   "test_bin": "executor_data_thread",
   "filter": "rs_30_a_miss_stamped_at_the_pass_instant_marks_only_the_artifacts_open_then_and_the_run_continues"
@@ -43387,8 +43357,8 @@
   "id": "PD2-P5",
   "name": "EA-17e: Rx.result judges the capture after read, not before",
   "file": "python/ezsdr/session.py",
-  "old": "        _whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        return self._read_capture(artifact)",
-  "new": "        data = self._read_capture(artifact)\n        _whole_capture(artifact)\n        return data",
+  "old": "_whole_capture(artifact)  # before `read`: a capture in memory is read once, and `pieces` still needs it\n        return self._read_capture(artifact, self._bare_output(handle.recorder))",
+  "new": "data = self._read_capture(artifact, self._bare_output(handle.recorder))\n        _whole_capture(artifact)\n        return data",
   "python": "test_capture_memory.WholeCapture.test_ea_17_the_omitted_clause_is_judged_before_any_read"
  },
  {
@@ -43708,8 +43678,8 @@
   "crate": "ezsdr-kernel",
   "test_bin": "generated_waveforms",
   "filter": "rs_44b_the_kernel_sets_the_size_and_dispatches_the_bytes",
-  "old": "untimed: admitted.untimed, waveform: admitted.waveform });",
-  "new": "untimed: admitted.untimed, waveform: None });"
+  "old": "untimed: admitted.untimed, waveform: admitted.waveform };",
+  "new": "untimed: admitted.untimed, waveform: None };"
  },
  {
   "id": "PE-19",
@@ -46007,8 +45977,8 @@
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "connect_inputs_framing",
-  "old": "let inputs = match split_inputs(sizes, &body) { Ok(inputs) => inputs, Err(refused) => return *refused, }; let dir = match self.session_dir() { Ok(dir) => dir, Err(error) => return fail(session_dir_error_kind(&error), format!(\"EA-8: {error}\")), };",
-  "new": "let dir = match self.session_dir() { Ok(dir) => dir, Err(error) => return fail(session_dir_error_kind(&error), format!(\"EA-8: {error}\")), }; let inputs = match split_inputs(sizes, &body) { Ok(inputs) => inputs, Err(refused) => return *refused, };"
+  "old": "let inputs = match split_inputs(sizes, &body) { Ok(inputs) => inputs, Err(refused) => return *refused, }; let named",
+  "new": "let _ = self.session_dir(); let inputs = match split_inputs(sizes, &body) { Ok(inputs) => inputs, Err(refused) => return *refused, }; let named"
  },
  {
   "id": "P10F2-3",
@@ -46234,8 +46204,8 @@
   "id": "P10F4-6",
   "name": "EA-17f: the timeout does not carry the partial artifact",
   "file": "python/ezsdr/session.py",
-  "old": "                artifact,\n            )",
-  "new": "                None,\n            )",
+  "old": "{kept}\", artifact)",
+  "new": "{kept}\", None)",
   "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_had_started_returns_the_partial_in_the_exception"
  },
  {
@@ -46264,11 +46234,11 @@
  },
  {
   "id": "P10F4-10",
-  "name": "EA-17f: pieces of a timeout of an unstarted request is not empty",
+  "name": "EA-17f: pieces of a timed-out unstarted request returns [] instead of raising",
   "file": "python/ezsdr/session.py",
-  "old": "        return [] if artifact is None else self._pieces(artifact)",
-  "new": "        return self._pieces(artifact)",
-  "python": "test_cancel.Pieces.test_out_pieces_an_unstarted_timeout_cancels_once_returns_empty_and_kills_the_handle"
+  "old": "if timed_out:\n            raise _timed_out(handle, timeout, artifact)\n        return self._pieces(artifact,",
+  "new": "if timed_out and artifact is None:\n            return []\n        return self._pieces(artifact,",
+  "python": "test_cancel.Pieces.test_out_pieces_an_unstarted_timeout_cancels_once_raises_and_kills_the_handle"
  },
  {
   "id": "P10F4-11",
@@ -46362,8 +46332,8 @@
   "id": "P10F4-24",
   "name": "EA-17b: a radio output's capture reads status before the memory check",
   "file": "python/ezsdr/session.py",
-  "old": "elif self._rx is None:\n            self._timeout(int(n), timeout)",
-  "new": "else:\n            self._timeout(int(n), timeout)",
+  "old": "elif self._rx is None:\n            self._timeout(n, timeout)",
+  "new": "else:\n            self._timeout(n, timeout)",
   "python": "test_cancel.OutputWidth.test_ea_17b_a_radio_output_capture_over_the_memory_sends_not_even_status"
  },
  {
@@ -46386,8 +46356,8 @@
   "id": "P10F4-27",
   "name": "EA-16: Output.capture waits inside aligned",
   "file": "python/ezsdr/session.py",
-  "old": "self._session._refuse_inside_aligned(\"capture\")\n        if timeout is not None:",
-  "new": "if timeout is not None:",
+  "old": "self._session._refuse_inside_aligned(\"capture\")\n        n = _samples",
+  "new": "n = _samples",
   "python": "test_cancel.Pieces.test_out_request_inside_aligned_takes_the_instant_and_every_call_that_waits_is_refused_before_any_frame"
  },
  {
@@ -53892,8 +53862,8 @@
   "id": "I148-17",
   "name": "UR-26: a Stop received after the loss is still applied",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "if streams.lost_at.is_some() {",
-  "new": "if false {",
+  "old": "if streams.lost_at.is_some() {\n                        continue;",
+  "new": "if false {\n                        continue;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_d2_a_stop_received_after"
@@ -54348,7 +54318,7 @@
   "id": "I145-23",
   "name": "#145 (UR-14, UR-26): uhd-control's loop books an Action it takes after a loss",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "                if !self.core.is_lost() {\n                    self.book(dispatched);\n                }",
+  "old": "                if !self.core.is_lost() {\n                    self.book(dispatched);\n                } else if matches!(dispatched.action, Action::UpdateParameter { .. }) {\n                    self.refuse_lost(dispatched.id);\n                }",
   "new": "                self.book(dispatched);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -57251,9 +57221,9 @@
   {
     "id": "K2-6",
     "name": "KC-42: a mark at the instant a span ends lands in it",
-    "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
-    "old": "at.try_cmp(*end).is_ok_and(|o| o.is_lt())",
-    "new": "at.try_cmp(*end).is_ok_and(|o| o.is_le())",
+    "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+    "old": "start <= tick && tick < end",
+    "new": "start <= tick && tick <= end",
     "crate": "ezsdr-kernel",
     "test_bin": "coordinator",
     "filter": "rs_30_a_mark_in_a_later_span_marks_only_the_capture_that_holds_it"
@@ -65006,5 +64976,608 @@
   "crate": "ezsdr-kernel",
   "test_bin": "processor_deadline_miss",
   "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
+ },
+  {"id": "PY-B5", "name": "EA-10a: channels out of ascending order are taken", "file": "crates/ezsdr-server/src/initial.rs", "old": "if order.iter().enumerate().all(|(place, &i)| place == i) {", "new": "if true {", "crate": "ezsdr-server", "test_bin": "protocol", "filter": "ea_10a_channels_out_of_order_are_refused_before_a_directory_or_a_device"},
+  {"id": "PY-B10-LIST", "name": "EA-17: a stream asked for with a list loses its channel axis", "file": "python/ezsdr/session.py", "old": "return rows[0] if bare and channels == 1 else rows", "new": "return rows[0] if channels == 1 else rows", "python": "test_easy_api.ClientSays.test_ea_17_a_list_gives_rows_and_a_bare_channel_gives_one"},
+  {"id": "PY-B20", "name": "EA-16: a call after Ctrl-C does not say why", "file": "python/ezsdr/_client.py", "old": "self._interrupted = isinstance(error, KeyboardInterrupt)", "new": "self._interrupted = False", "python": "test_easy_api.ClientSays.test_ea_16_a_call_after_ctrl_c_says_so"},
+  {"id": "PY-D7", "name": "EA-16: an assignment without effect is taken", "file": "python/ezsdr/session.py", "old": "        known = _SPELLINGS.get(name, name)\n", "new": "        return object.__setattr__(self, name, value)\n        known = _SPELLINGS.get(name, name)\n", "python": "test_easy_api.ClientSays.test_ea_16_an_assignment_without_effect_raises"},
+  {"id": "PY-D8-COUNT", "name": "EA-16: a fraction of a sample is cut", "file": "python/ezsdr/session.py", "old": "and value == int(value))", "new": "and True)", "python": "test_easy_api.ClientSays.test_ea_16_a_sample_count_is_a_whole_number"},
+  {"id": "PY-D8-STR", "name": "EA-16: wait_for takes a bare string", "file": "python/ezsdr/session.py", "old": "if isinstance(kinds, (str, bytes)):", "new": "if False:", "python": "test_easy_api.ClientSays.test_ea_16_wait_for_takes_a_list_of_registered_kinds_and_skips_no_event"},
+  {"id": "PY-D8-KIND", "name": "EA-16: wait_for takes an unregistered kind", "file": "python/ezsdr/session.py", "old": "if kind not in self._event_kinds:", "new": "if False:", "python": "test_easy_api.ClientSays.test_ea_16_wait_for_takes_a_list_of_registered_kinds_and_skips_no_event"},
+  {"id": "PY-D8-SKIP", "name": "EA-16: wait_for starts past the other kind's events", "file": "python/ezsdr/session.py", "old": "start = min((self._waited.get(kind, 0) for kind in kinds), default=0)", "new": "start = max(self._waited.values(), default=0)", "python": "test_easy_api.ClientSays.test_ea_16_wait_for_takes_a_list_of_registered_kinds_and_skips_no_event"},
+  {"id": "PY-D8-ALIGNED", "name": "EA-16: stop and set act inside aligned", "file": "python/ezsdr/session.py", "old": "if self._aligned is not None:\n            raise Error(f\"EA-16: {call} acts at the call", "new": "if False:\n            raise Error(f\"EA-16: {call} acts at the call", "python": "test_easy_api.ClientSays.test_ea_16_stop_and_set_are_refused_inside_aligned"},
+  {"id": "PY-D21", "name": "EA-10: a refused connect does not say why", "file": "python/ezsdr/session.py", "old": "message = f\"the connection was refused: {reason}\" if reason else error.message", "new": "message = error.message", "python": "test_easy_api.ClientSays.test_ea_10_a_refused_connect_says_why"},
+  {"id": "PY-D8-PASSED", "name": "EA-16: wait_for advances only the kind it returned", "file": "python/ezsdr/session.py", "old": "                for kind in kinds:\n                    self._waited[kind] = max(", "new": "                for kind in [] if index is None else [event[\"kind\"]]:\n                    self._waited[kind] = max(", "python": "test_easy_api.ClientSays.test_ea_16_wait_for_does_not_read_again_what_it_has_passed"},
+  {"id": "PY-B10-HOME", "name": "EA-10a: a bare name's shape is looked for under the radio the client wrote", "file": "python/ezsdr/session.py", "old": "if channel in table.get(direction, {})), target)", "new": "if False), target)", "python": "test_easy_api.ClientSays.test_ea_16_names_of_another_radio_connect_and_give_their_shape"},
+  {"id": "PY-B19-RUN", "name": "HD-17: the mem: URI names no particular Run", "file": "crates/ezsdr-sink-capture/src/store.rs", "old": "run.as_str(), self.output.as_str(), self.action.0)", "new": "\"r\", self.output.as_str(), self.action.0)", "crate": "ezsdr-server", "test_bin": "protocol", "filter": "ea_15_the_session_end_keeps_the_record_and_releases_the_store"},
+ {
+  "id": "OM-01",
+  "name": "RS-30: a bucket with both ends in the artifact counts one too few",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "(true, true) => b.count,",
+  "new": "(true, true) => b.count - 1,",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_below_the_cap_the_marks_equal_the_reference"
+ },
+ {
+  "id": "OM-02",
+  "name": "RS-30: a bucket with one end in the artifact counts all its instants",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "=> b.count - 1,",
+  "new": "=> b.count,",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_a_bucket_with_one_end_in_counts_one_less_and_of_two_straddling_ones_the_latest_is_named"
+ },
+ {
+  "id": "OM-03",
+  "name": "RS-30: a bucket around the artifact counts one of its ends",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "b.count - 2\n",
+  "new": "b.count - 1\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_two_histories_past_a_cap_of_two"
+ },
+ {
+  "id": "OM-04",
+  "name": "RS-30: a bucket around the artifact counts nothing",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "b.count - 2\n",
+  "new": "0\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_two_histories_past_a_cap_of_two"
+ },
+ {
+  "id": "OM-05",
+  "name": "RS-30: a bucket around an empty span counts",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "if start < end && first.0 < start",
+  "new": "if first.0 < start",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_an_instant_on_start_is_in_and_one_on_end_out_and_an_empty_span_takes_none"
+ },
+ {
+  "id": "OM-06",
+  "name": "RS-30: the mark names the latest instant in the artifact",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "e.order < held.order",
+  "new": "e.order > held.order",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_below_the_cap_the_marks_equal_the_reference"
+ },
+ {
+  "id": "OM-07",
+  "name": "RS-30: with no instant certain the mark names the earliest bucket start",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "b.first.order > held.order",
+  "new": "b.first.order < held.order",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_a_bucket_with_one_end_in_counts_one_less_and_of_two_straddling_ones_the_latest_is_named"
+ },
+ {
+  "id": "OM-08",
+  "name": "RS-30: an unconvertible instant is preferred to a convertible one",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "End { order: (at.is_none(),",
+  "new": "End { order: (at.is_some(),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_below_the_cap_the_marks_equal_the_reference"
+ },
+ {
+  "id": "OM-09",
+  "name": "RS-30: `more` on a single event",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "if sum > listed {",
+  "new": "if sum > 0 {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_below_the_cap_the_marks_equal_the_reference"
+ },
+ {
+  "id": "OM-10",
+  "name": "RS-30: `more` on the first entry of the kind",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "marks.iter_mut().rev().find(",
+  "new": "marks.iter_mut().find(",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_more_is_on_the_last_entry_of_the_kind_and_the_json_omits_it_when_false"
+ },
+ {
+  "id": "OM-11",
+  "name": "RS-30: `more` is written when false",
+  "file": "crates/ezsdr-kernel/src/manifest.rs",
+  "old": "#[serde(default, skip_serializing_if = \"std::ops::Not::not\")]\n    pub more",
+  "new": "#[serde(default)]\n    pub more",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_more_is_on_the_last_entry_of_the_kind_and_the_json_omits_it_when_false"
+ },
+ {
+  "id": "OM-12",
+  "name": "RS-30: a 65th unregistered kind keeps its own name",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "< UNFORESEEN_KINDS",
+  "new": "<= UNFORESEEN_KINDS",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_past_sixty_four_unforeseen_kinds_the_rest_share_one_name"
+ },
+ {
+  "id": "OM-13",
+  "name": "RS-30: a registered kind is folded with the unregistered ones",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "if !foreseen && kind",
+  "new": "if kind",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_past_sixty_four_unforeseen_kinds_the_rest_share_one_name"
+ },
+ {
+  "id": "OM-14",
+  "name": "RS-30: a rebuild leaves the whole cap, so the next insertion rebuilds again",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "(cap / 2).max(1)",
+  "new": "cap.max(1)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_a_rebuild_leaves_at_most_half_the_cap"
+ },
+ {
+  "id": "OM-15",
+  "name": "RS-30: a merged bucket takes the arriving first tick",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "first: held.first.min(b.first)",
+  "new": "first: b.first",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_the_order_of_arrival_does_not_matter_and_the_ends_of_i64_fit"
+ },
+ {
+  "id": "OM-16",
+  "name": "RS-30: a merged bucket counts one for the merged one",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "last: held.last.max(b.last), count: held.count + b.count",
+  "new": "last: held.last.max(b.last), count: held.count + 1",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_above_the_cap_nothing_is_lost_and_an_excess_needs_a_wide_bucket"
+ },
+ {
+  "id": "OM-17",
+  "name": "RS-30: a bucket with an unconvertible end is not visited",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "overlapping.iter().chain(apart)",
+  "new": "overlapping.iter().chain(&apart[..0])",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_below_the_cap_the_marks_equal_the_reference"
+ },
+ {
+  "id": "OM-18",
+  "name": "RS-30: the search drops the bucket that ends on the span's start",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "at.0 < start));",
+  "new": "at.0 <= start));",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::omitted_marks::tests::rs_30_below_the_cap_the_marks_equal_the_reference"
+ },
+ {
+  "id": "OM-19",
+  "name": "RS-30: an omitted body leaves no mark",
+  "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
+  "old": "self.omitted.insert(&event.kind, self.policy.table.contains_key(&event.kind), event.time);",
+  "new": "let _ = &self.omitted;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_31_an_omitted_mark_artifact_still_marks"
+ },
+ {
+  "id": "OM-20",
+  "name": "RS-30: an omitted body of any reaction marks",
+  "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
+  "old": "if reaction == Reaction::MarkArtifact {\n                    self.omitted.insert",
+  "new": "if true {\n                    self.omitted.insert",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_30_an_omitted_event_of_another_reaction_leaves_nothing"
+ },
+ {
+  "id": "OM-21",
+  "name": "RS-30: every kind is taken as registered",
+  "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
+  "old": "self.policy.table.contains_key(&event.kind), event.time",
+  "new": "true, event.time",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_30_omitted_kinds_nobody_registered_past_sixty_four_share_one_mark"
+ },
+ {
+  "id": "OM-22",
+  "name": "RS-30: the Manifest takes the artifacts again after marking them",
+  "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
+  "old": "            artifacts,\n            sections",
+  "new": "            artifacts: self.shared.artifacts.lock().clone(),\n            sections",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_30_a_sink_that_returns_after_the_artifacts_are_taken_leaves_none_unmarked"
+ },
+ {
+  "id": "OM-23",
+  "name": "RS-30: an instant outside the artifact is named though a certain one lies inside",
+  "file": "crates/ezsdr-kernel/src/coordinator/omitted_marks.rs",
+  "old": "earliest.or(before)",
+  "new": "before.or(earliest)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "rs_30_above_the_cap_nothing_is_lost_and_an_excess_needs_a_wide_bucket"
+ },
+ {
+  "id": "A17-01",
+  "name": "SB-6: nearest takes a value the one declared value is not",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "same(value, x)? & within(x",
+  "new": "within(x",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_06_constraint_match_table"
+ },
+ {
+  "id": "A17-02",
+  "name": "SB-6: nearest takes a value outside the declared range",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "within(value, Some(cmin), Some(cmax))? & satisfies_by",
+  "new": "satisfies_by",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_06_constraint_match_table"
+ },
+ {
+  "id": "A17-03",
+  "name": "SB-6: nearest takes a value outside the declared set's ends",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "&& above && below",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_06_constraint_match_table"
+ },
+ {
+  "id": "A17-04",
+  "name": "SB-6: a range with its bounds in the wrong order is met",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "above && below && ordered",
+  "new": "above && below",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_06_constraint_match_table"
+ },
+ {
+  "id": "A17-05",
+  "name": "SB-6: nearest is asked of a key that is no number",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "if matches!(c, Constraint::Nearest { .. }) && !matches!",
+  "new": "if false && !matches!",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_06_nearest_on_a_key_that_is_no_number_is_key_shape"
+ },
+ {
+  "id": "A17-06",
+  "name": "MA-12: an applied value of nearest must be the value asked",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "if let Constraint::Nearest { min, max, .. } = c {",
+  "new": "if let (Constraint::Nearest { min, max, .. }, false) = (c, true) {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "ma_12_a_rematch_of_nearest_reads_the_bounds_and_not_the_value"
+ },
+ {
+  "id": "A17-07",
+  "name": "RM-8: a range chooses the least of several values",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "if first < last {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_range_filters_and_never_chooses"
+ },
+ {
+  "id": "A17-08",
+  "name": "RM-8: bounds that hold no value are not refused",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": ".filter(|(first, last)| first <= last)",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_nearest_takes_the_grid_value_within_the_bounds_nearest_to_the_asked_one"
+ },
+ {
+  "id": "A17-09",
+  "name": "RM-8: nearest takes a value outside the grid's range",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "if snapped.is_none() && !(grid.min()..=grid.max()).contains(&asked) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_nearest_takes_the_grid_value_within_the_bounds_nearest_to_the_asked_one"
+ },
+ {
+  "id": "A17-10",
+  "name": "RM-8: nearest ignores the bounds",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "snapped.unwrap_or(asked).clamp(first, last)",
+  "new": "snapped.unwrap_or(asked)",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_nearest_takes_the_grid_value_within_the_bounds_nearest_to_the_asked_one"
+ },
+ {
+  "id": "A17-11",
+  "name": "RM-8: a whole-hertz tie of nearest goes up",
+  "file": "crates/ezsdr-radio/src/device.rs",
+  "old": "if inside > low + 0.5 =>",
+  "new": "if inside >= low + 0.5 =>",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_nearest_takes_the_grid_value_within_the_bounds_nearest_to_the_asked_one"
+ },
+ {
+  "id": "A17-12",
+  "name": "RM-4: a stream's bounds need not be integers",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "if matches!(constraint, Constraint::Nearest { .. } | Constraint::Range { .. }) && constraint",
+  "new": "if false && constraint",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_08_a_stream_s_bounds_are_integers"
+ },
+ {
+  "id": "A17-33",
+  "name": "MA-12: a nearest on a key no Provider may coerce is re-matched against the value asked",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "if let Constraint::Nearest { min, max, .. } = c {",
+  "new": "if let (Constraint::Nearest { min, max, .. }, true) = (c, tolerant) {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "ma_12_a_rematch_of_nearest_reads_the_bounds_and_not_the_value"
+ },
+ {
+  "id": "A11-1",
+  "name": "a refusal is applied without folding what is finished",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "        self.fold(inst, finished);\n        self.pending.retain(|p| !(p.id == id && p.inst == inst));",
+  "new": "        let _ = finished;\n        self.pending.retain(|p| !(p.id == id && p.inst == inst));",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::configuration::tests::kc_27_the_boundary_cases_of_the_configuration"
+ },
+ {
+  "id": "A11-2",
+  "name": "a refusal by another instance restores",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "self.pending.retain(|p| !(p.id == id && p.inst == inst));",
+  "new": "self.pending.retain(|p| p.id != id);",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::configuration::tests::kc_27_the_configuration_follows_a_reference_model"
+ },
+ {
+  "id": "A11-3",
+  "name": "a refusal removes the newest value of the key, not its own",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "self.pending.retain(|p| !(p.id == id && p.inst == inst));",
+  "new": "if let Some(key) = self.pending.iter().find(|p| p.id == id && p.inst == inst).map(|p| p.key.clone()) {\n            if let Some(i) = self.pending.iter().rposition(|p| p.key == key) {\n                self.pending.remove(i);\n            }\n        }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::configuration::tests::kc_27_the_boundary_cases_of_the_configuration"
+ },
+ {
+  "id": "A11-4",
+  "name": "an Action counts as finished one recv late",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "p.nth <= done",
+  "new": "p.nth < done",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::configuration::tests::kc_27_the_boundary_cases_of_the_configuration"
+ },
+ {
+  "id": "A11-5",
+  "name": "the oldest pending value of a key wins",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "for p in &self.pending {",
+  "new": "for p in self.pending.iter().rev() {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::configuration::tests::kc_27_the_boundary_cases_of_the_configuration"
+ },
+ {
+  "id": "A11-6",
+  "name": "dispatch records an update after its push without holding the lock over both",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "            let mut configuration = shared.configuration.lock();\n            let pushed = queue.push(dispatched);\n            #[cfg(feature = \"testing\")]\n            if let Some(hook) = hook {\n                hook(shared.configuration.is_held());\n            }\n",
+  "new": "            let pushed = queue.push(dispatched);\n            #[cfg(feature = \"testing\")]\n            if let Some(hook) = hook {\n                hook(shared.configuration.is_held());\n            }\n            let mut configuration = shared.configuration.lock();\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_25_a_refusal_cannot_precede_its_record"
+ },
+ {
+  "id": "A11-7",
+  "name": "the refusal event is sent before the value is restored",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "        self.configuration.lock().refuse(action, self.inst, || self.queue.finished());\n        self.inner.emit_refusal(action, event)\n",
+  "new": "        let sent = self.inner.emit_refusal(action, event);\n        self.configuration.lock().refuse(action, self.inst, || self.queue.finished());\n        sent\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "coordinator::configuration::tests::kc_27_the_value_is_restored_before_the_event_is_sent"
+ },
+ {
+  "id": "A11-8",
+  "name": "a refusal restores nothing",
+  "file": "crates/ezsdr-kernel/src/coordinator/configuration.rs",
+  "old": "        self.configuration.lock().refuse(action, self.inst, || self.queue.finished());\n",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_27_a_refused_update_leaves_the_configuration"
+ },
+ {
+  "id": "A11-9",
+  "name": "a view's emit_refusal skips the root check",
+  "file": "crates/ezsdr-kernel/src/event.rs",
+  "old": "        self.check_root(&event)?;\n        self.collector.emit_refusal(action, event)",
+  "new": "        self.collector.emit_refusal(action, event)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "run_session",
+  "filter": "rs_32_a_view_refuses_an_answer_outside_its_root"
+ },
+ {
+  "id": "A11-10",
+  "name": "a view forwards a refusal as a plain control event",
+  "file": "crates/ezsdr-kernel/src/event.rs",
+  "old": "self.collector.emit_refusal(action, event)",
+  "new": "{\n            let _ = action;\n            self.collector.emit_control(event)\n        }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "event::tests::rs_34b_a_view_forwards_an_answer_with_its_action_and_a_control_event_without"
+ },
+ {
+  "id": "A11-11",
+  "name": "the Mock emits a refusal as an answer",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Some(action) => events.emit_refusal(action, event),",
+  "new": "Some(action) => events.emit_answer(action, event),",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "cancellation_tests::mr_28_a_refusal_naming_its_action_is_a_refusal"
+ },
+ {
+  "id": "A11-12",
+  "name": "the UHD Provider emits a refusal as an answer",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "Some(action) => self.events.emit_refusal(action, event),",
+  "new": "Some(action) => self.events.emit_answer(action, event),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "provider::core::tests::ur_30_a_refusal_naming_its_action_is_a_refusal"
+ },
+ {
+  "id": "A11-14",
+  "name": "the Mock drops an update after a loss with no refusal",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if matches!(dispatched.action, Action::UpdateParameter { .. }) {",
+  "new": "if matches!(dispatched.action, Action::UpdateParameter { .. }) && reason != DEVICE_LOST {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_20_an_action_after_the_losing_step_is_refused"
+ },
+ {
+  "id": "A11-15",
+  "name": "the Mock drops an update after a failed stage with no refusal",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if matches!(dispatched.action, Action::UpdateParameter { .. }) {",
+  "new": "if matches!(dispatched.action, Action::UpdateParameter { .. }) && reason != STAGE_FAILED {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "mr_44_an_update_after_a_failed_stage_is_refused"
+ },
+ {
+  "id": "A11-16",
+  "name": "uhd-control's loop drops an update after a loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": " else if matches!(dispatched.action, Action::UpdateParameter { .. }) {\n                    self.refuse_lost(dispatched.id);\n                }",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_an_update_taken_after_a_loss_is_refused"
+ },
+ {
+  "id": "A11-17",
+  "name": "a Session entry is judged without the updates in flight",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "let mut configuration = run.shared.configuration.lock().shown();",
+  "new": "let mut configuration = run.shared.configuration.lock().settled.clone();",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_27_a_session_value_is_judged_with_an_update_in_flight"
+ },
+ {
+  "id": "A11-19",
+  "name": "a Module's Action is judged without the updates in flight",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "let configuration = shared.configuration.lock().shown();",
+  "new": "let configuration = shared.configuration.lock().settled.clone();",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_27_a_later_check_judges_the_value_shown"
+ },
+ {
+  "id": "A11-20",
+  "name": "a value is staged on a device lost since the loop looked",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "                if streams.lost_at.is_some() {\n                    drop(streams);\n                    return self.refuse_lost(id);\n                }\n",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_29_an_update_that_crosses_the_loss_is_not_staged"
+ },
+ {
+  "id": "A11-22",
+  "name": "effective() shows only settled values",
+  "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
+  "old": "self.shared.configuration.lock().shown()",
+  "new": "self.shared.configuration.lock().settled.clone()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_25_an_admitted_update_changes_the_configuration"
+ },
+ {
+  "id": "A11-23",
+  "name": "D20: a refused start or repeat leaves the values already taken",
+  "file": "python/ezsdr/session.py",
+  "old": "                        self._session._set(self._radio, key, before[key])",
+  "new": "                        pass",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_refused_value_stops_the_start_and_puts_back_the_ones_already_taken"
+ },
+ {
+  "id": "A11-24",
+  "name": "D20: only the values after the first are set back",
+  "file": "python/ezsdr/session.py",
+  "old": "for key in reversed(sent):",
+  "new": "for key in sent[1:]:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_refused_start_or_repeat_puts_the_values_back"
+ },
+ {
+  "id": "A11-25",
+  "name": "D20: only a refusal sets the values back, not a bad `at`",
+  "file": "python/ezsdr/session.py",
+  "old": "        except Exception:  # a refusal, or an `at` that is no TimePoint",
+  "new": "        except Rejected:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_refused_start_or_repeat_puts_the_values_back"
+ },
+ {
+  "id": "A11-26",
+  "name": "D20: a refused set-back hides the first refusal",
+  "file": "python/ezsdr/session.py",
+  "old": "with suppress(Error):",
+  "new": "with suppress():",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_set_back_that_is_refused_hides_neither_the_first_refusal_nor_the_other_values"
+ },
+ {
+  "id": "A11-27",
+  "name": "D20: the values are set back in the order sent",
+  "file": "python/ezsdr/session.py",
+  "old": "for key in reversed(sent):",
+  "new": "for key in list(sent):",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_set_back_that_is_refused_hides_neither_the_first_refusal_nor_the_other_values"
  }
 ]

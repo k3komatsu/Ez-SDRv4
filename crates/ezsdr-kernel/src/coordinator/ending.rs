@@ -9,7 +9,9 @@ use crate::spec::{Ident, Namespace};
 use crate::time::ScheduleHandle;
 
 use super::RunHandle;
+use super::omitted_marks::{Span, applies};
 use super::state::{Inst, Locked, Shared, contain, contain_all, lock, manifest_failure, try_slot};
+use crate::manifest::ArtifactRef;
 
 impl RunHandle {
     pub(super) fn settle(&mut self) {
@@ -140,7 +142,11 @@ impl RunHandle {
         let relations = self.relations(&mut manifest_failures);
         // RS-34a: the list and the counters are one snapshot, the cut step 6 made or, failing that, this one; read whole, so no two locks are held together.
         super::stepping::seal(&self.shared, termination_at);
-        record_marks(&self.shared);
+        // RS-30: the artifacts are taken once, so a Sink that returns one late is not written unmarked.
+        let mut artifacts = self.shared.artifacts.lock().clone();
+        record_marks(&self.shared, &mut artifacts);
+        #[cfg(feature = "testing")]
+        super::start_probe::reach_marked(&self.shared);
         let events = {
             let delivered = self.shared.delivered.lock();
             EventsSection { counters: delivered.rows.clone(), delivered: delivered.events.clone(), delivered_per_source_kind: delivered.bound.as_ref().map(|bound| bound.limit()) }
@@ -179,7 +185,7 @@ impl RunHandle {
                 also: self.shared.also.lock().clone(),
                 undelivered: self.shared.undelivered.lock().clone(),
             },
-            artifacts: self.shared.artifacts.lock().clone(),
+            artifacts,
             sections: Vec::new(),
             hash: None,
         };
@@ -471,33 +477,28 @@ impl CleanupOps for Ops {
     }
 }
 
-/// RS-30: every mark the sealed list delivered, recorded on the artifacts whose span holds its instant (KC-42). Called after the Run's cut, so a mark a drain or a cut delivered last is among them.
-fn record_marks(shared: &Shared) {
+/// RS-30: every mark the sealed list delivered, and what the omitted events leave, recorded on the artifacts whose span holds its instant (KC-42). Called after the Run's cut, so a mark a drain or a cut delivered last is among them.
+fn record_marks(shared: &Shared, artifacts: &mut BTreeMap<Ident, Vec<ArtifactRef>>) {
     let marks = shared.marks.lock().clone();
-    let mut artifacts = shared.artifacts.lock();
+    let omitted = std::mem::take(&mut shared.delivered.lock().omitted);
+    let convert = |time| shared.ctx.clocks.convert(time, shared.primary).ok().and_then(|to| Some((to.floor().ticks_in(shared.primary).ok()?, to.remainder())));
+    // Converted once, not per artifact.
+    let marks: Vec<_> = marks.into_iter().map(|(kind, time)| (kind, time, convert(time))).collect();
+    let mut spans = Vec::new();
     for artifact in artifacts.values_mut().flatten() {
-        let span = artifact.continuity.first().zip(artifact.continuity.last()).map(|(first, last)| {
-            let start = shared.ctx.clocks.convert(first.first, shared.primary).map(|point| point.floor());
-            let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary);
-            start.and_then(|start| end.map(|end| (start, end)))
+        let span: Span = artifact.continuity.first().zip(artifact.continuity.last()).and_then(|(first, last)| {
+            let start = shared.ctx.clocks.convert(first.first, shared.primary).ok()?.floor();
+            let end = super::state::ceil_convert(&shared.ctx.clocks, last.end, shared.primary).ok()?;
+            Some((start.ticks_in(shared.primary).ok()?, end.ticks_in(shared.primary).ok()?))
         });
-        for (kind, time) in &marks {
-            let applies = match &span {
-                None => true,
-                Some(Err(_)) => true,
-                Some(Ok((start, end))) => match shared.ctx.clocks.convert(*time, shared.primary) {
-                    Ok(at) => {
-                        let at = at.floor();
-                        at.try_cmp(*start).is_ok_and(|o| o.is_ge()) && at.try_cmp(*end).is_ok_and(|o| o.is_lt())
-                    }
-                    Err(_) => true,
-                },
-            };
-            if applies {
+        for (kind, time, at) in &marks {
+            if applies(span, *at) {
                 crate::manifest::mark_open_artifacts(std::slice::from_mut(artifact), kind.clone(), *time);
             }
         }
+        spans.push(span);
     }
+    omitted.mark(convert, spans.into_iter().zip(artifacts.values_mut().flatten().map(|artifact| &mut artifact.marks)));
 }
 
 /// Stops one consumer and keeps the artifacts it finished, whether or not the stop itself succeeded (MA-26, KC-41). One that panics returns none.

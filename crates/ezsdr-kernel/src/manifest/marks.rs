@@ -12,6 +12,6 @@ pub fn mark_open_artifacts(open: &mut [ArtifactRef], kind: EventKind, time: Time
     // Every artifact open at that moment, with no exception: MA-26 makes `partial`
     // the ordinary state of an artifact still open on an abort.
     for a in open.iter_mut() {
-        a.marks.push(ArtifactMark { kind: kind.clone(), time });
+        a.marks.push(ArtifactMark { kind: kind.clone(), time, more: false });
     }
 }

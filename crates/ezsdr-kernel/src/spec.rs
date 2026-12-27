@@ -259,9 +259,11 @@ impl fmt::Display for Constraint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Constraint::Eq { value } => write!(f, "{value}"),
+            Constraint::Nearest { value, min: None, max: None } => write!(f, "nearest to {value}"),
+            Constraint::Nearest { value, min, max } => write!(f, "nearest to {value}, {}", Constraint::Range { min: min.clone(), max: max.clone() }),
             Constraint::Range { min: Some(min), max: Some(max) } => write!(f, "between {min} and {max}"),
-            Constraint::Range { min: Some(value), max: None } | Constraint::Min { value } => write!(f, "at least {value}"),
-            Constraint::Range { min: None, max: Some(value) } | Constraint::Max { value } => write!(f, "at most {value}"),
+            Constraint::Range { min: Some(value), max: None } => write!(f, "at least {value}"),
+            Constraint::Range { min: None, max: Some(value) } => write!(f, "at most {value}"),
             Constraint::Range { min: None, max: None } => f.write_str("any value"),
             Constraint::Present {} => f.write_str("present"),
             Constraint::Set { values } => write!(f, "one of {}", values.iter().map(Scalar::to_string).collect::<Vec<_>>().join(", ")),
@@ -355,7 +357,7 @@ impl TryFrom<f64> for Value {
 
 /// Equality crosses `Int` and `Num` exactly: two scalars are one value iff they are
 /// numerically equal, the `Equal` case of the one order [`cmp_int_num`] defines, so
-/// `PartialEq`, SB-6's `Eq`, `Set`, `Range`, `Min`, `Max` and SC-2's "identical" all
+/// `PartialEq`, SB-6's `Eq`, `Nearest`, `Set`, `Range` and SC-2's "identical" all
 /// decide by one relation and cannot disagree (finding D24, D50). `1` and `1.0` are
 /// one value and share one canonical form and one hash under OV-15a.
 ///
@@ -412,7 +414,7 @@ impl Scalar {
 
 /// Orders an integer against a float without rounding either.
 ///
-/// This is the **one** relation SB-6 names: `Eq`, `Set`, `Range`, `Min`, `Max` and
+/// This is the **one** relation SB-6 names: `Eq`, `Nearest`, `Set`, `Range` and
 /// SC-2's "identical" all decide by it, and `PartialEq` agrees with it by
 /// construction. Deciding equality by the canonical form instead was wrong in the
 /// direction that matters most: above 2^53 a float's canonical text is the shortest
@@ -456,7 +458,17 @@ pub enum Constraint {
         /// The value.
         value: Scalar,
     },
-    /// Within these bounds, either of which may be absent.
+    /// Of the values the resource can take within the bounds, the one nearest to
+    /// `value`, the lower of two equally near. The one kind that asks a Provider to choose.
+    Nearest {
+        /// The value to come nearest to, a number.
+        value: Scalar,
+        /// Lower bound, inclusive.
+        min: Option<Scalar>,
+        /// Upper bound, inclusive.
+        max: Option<Scalar>,
+    },
+    /// Within these bounds, either of which may be absent. It only filters.
     Range {
         /// Lower bound, inclusive.
         min: Option<Scalar>,
@@ -468,16 +480,6 @@ pub enum Constraint {
         /// The permitted values.
         values: Vec<Scalar>,
     },
-    /// At least this value.
-    Min {
-        /// The lower bound.
-        value: Scalar,
-    },
-    /// At most this value.
-    Max {
-        /// The upper bound.
-        value: Scalar,
-    },
     /// The key is declared at all.
     Present {},
 }
@@ -486,9 +488,8 @@ impl Constraint {
     /// Every scalar this constraint mentions (SB-5).
     pub fn values(&self) -> Vec<&Scalar> {
         match self {
-            Constraint::Eq { value } | Constraint::Min { value } | Constraint::Max { value } => {
-                vec![value]
-            }
+            Constraint::Eq { value } => vec![value],
+            Constraint::Nearest { value, min, max } => std::iter::once(value).chain(min).chain(max).collect(),
             Constraint::Range { min, max } => min.iter().chain(max.iter()).collect(),
             Constraint::Set { values } => values.iter().collect(),
             Constraint::Present {} => Vec::new(),

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use ezsdr_kernel::event::{Action, Event, EventKind, EventSink, EventSource, Severity};
+use ezsdr_kernel::event::{Action, ActionId, Event, EventKind, EventSink, EventSource, Severity};
 use ezsdr_kernel::id::{ClockDomainId, ResourceId};
 use ezsdr_kernel::module_api::{
     ActionReceiver, Authority, AuthorityDescriptor, CoerceReport, Dispatched, Endpoint, ModuleError, ModuleRef, Pacing, PrepareContext, Provider, ProviderInstance, StopMode,
@@ -322,6 +322,7 @@ struct ThreadedCtx {
     action_delay: Option<std::time::Duration>,
     never_finishing: bool,
     hold_after_take: Option<Arc<(Mutex<bool>, Condvar)>>,
+    refuses_updates: bool,
 }
 
 impl ThreadedCtx {
@@ -335,6 +336,18 @@ impl ThreadedCtx {
 
     fn emit(&self, kind: &str, severity: Severity, payload: serde_json::Value) {
         let _ = self.events.emit_control(Event { source: self.source.clone(), time: self.now(), severity, kind: EventKind::parse(kind).expect("a valid test kind"), payload });
+    }
+
+    fn refuse(&self, id: ActionId) {
+        let event = Event {
+            source: self.source.clone(),
+            time: self.now(),
+            severity: Severity::Info,
+            kind: EventKind::parse("test.custom").expect("a valid test kind"),
+            payload: serde_json::json!({ "action": id.0 }),
+        };
+        self.events.emit_refusal(id, event).expect("test: a refusal is emitted");
+        self.record(format!("refused:{}", id.0));
     }
 
     /// Carries out one Action before the next `recv()` (MA-14b).
@@ -390,6 +403,7 @@ pub struct ThreadedProvider {
     stop_tail: u32,
     never_finishing: bool,
     hold_after_take: Option<Arc<(Mutex<bool>, Condvar)>>,
+    refuses_updates: bool,
     declare_tx: bool,
     tx_clock: Option<SampleClockHandle>,
     stop_gate: Option<Arc<(Mutex<bool>, Condvar)>>,
@@ -421,6 +435,7 @@ impl ThreadedProvider {
             stop_tail: 0,
             never_finishing: false,
             hold_after_take: None,
+            refuses_updates: false,
             declare_tx: false,
             tx_clock: None,
             stop_gate: None,
@@ -486,6 +501,12 @@ impl ThreadedProvider {
     /// Publishes `n` more blocks inside `stop`.
     pub fn with_stop_tail(mut self, n: u32) -> Self {
         self.stop_tail = n;
+        self
+    }
+
+    /// Refuses every `UpdateParameter` it takes, with `emit_refusal` under its id (MA-14).
+    pub fn refusing_updates(mut self) -> Self {
+        self.refuses_updates = true;
         self
     }
 
@@ -602,6 +623,7 @@ impl Provider for ThreadedProvider {
             action_delay: self.action_delay,
             never_finishing: self.never_finishing,
             hold_after_take: self.hold_after_take.clone(),
+            refuses_updates: self.refuses_updates,
         }));
         self.inner.prepare(f, ctx)
     }
@@ -641,7 +663,10 @@ impl Provider for ThreadedProvider {
             let mut took_one = deaf;
             while !flag.load(Ordering::Acquire) {
                 if !(ctx.never_finishing && took_one) {
-                    while let Some(Dispatched { action, .. }) = ctx.actions.recv() {
+                    while let Some(Dispatched { id, action, .. }) = ctx.actions.recv() {
+                        if ctx.refuses_updates && matches!(action, Action::UpdateParameter { .. }) {
+                            ctx.refuse(id);
+                        }
                         ctx.handle(action);
                         took_one = true;
                         if ctx.never_finishing {

@@ -3835,7 +3835,9 @@ fn rm_21_every_value_the_coercion_applies_is_staged() {
     for (description, mut staging) in [ubx(0), (ideal.clone(), Staging::new(ideal_config, &ideal))] {
         for name in ["radio.rx.c0.frequency_hz", "radio.tx.c0.frequency_hz", "radio.rx.c0.gain_db", "radio.tx.c0.gain_db"] {
             for x in [-0.0, 0.1 + 0.2, 7.25, 31.5, 31.500000000001, 10_000_000.3, 1_234_567_891.7, 2.4e9 + 0.3] {
-                for constraint in [Constraint::Eq { value: scalar(x) }, Constraint::Min { value: scalar(x) }, Constraint::Max { value: scalar(x) }] {
+                for constraint in
+                    [Constraint::Eq { value: scalar(x) }, Constraint::Nearest { value: scalar(x), min: None, max: None }, Constraint::Range { min: Some(scalar(x)), max: Some(scalar(x)) }]
+                {
                     let request = Requested { resource: ResourceId::parse("dev").unwrap(), constraints: [(key(name), constraint.clone())].into_iter().collect() };
                     let report = description.coerce(&request.resource, &request).unwrap();
                     let Some(applied) = report.applied.get(&key(name)) else { continue };

@@ -383,6 +383,11 @@ pub struct SteppedProvider {
     pub stop_sequence: Vec<(Option<ActionId>, Emission)>,
     /// After taking a generated burst with `recv`, tells the test and holds it, un-booked, until the gate opens (RS-44b: the count falls at the pop).
     pub hold_pop: Option<(Mutex<std::sync::mpsc::Sender<()>>, Gate)>,
+    /// An `UpdateParameter` of one of these values is refused as it is taken, with `emit_refusal` under its id (MA-14).
+    pub refuses: Vec<Value>,
+    /// An `UpdateParameter` of this value is held unfinished, with no further `recv()`, until the gate opens (MA-14b).
+    pub holds: Option<(Value, Gate)>,
+    held: Mutex<Option<Dispatched>>,
 }
 
 /// An instance's event view and root, left by [`SteppedProvider::exposing_sink`].
@@ -480,7 +485,20 @@ impl SteppedProvider {
             after_release: None,
             stop_sequence: Vec::new(),
             hold_pop: None,
+            refuses: Vec::new(),
+            holds: None,
+            held: Mutex::new(None),
         }
+    }
+
+    pub fn refusing(mut self, values: &[Value]) -> SteppedProvider {
+        self.refuses = values.to_vec();
+        self
+    }
+
+    pub fn holding(mut self, value: Value, gate: Gate) -> SteppedProvider {
+        self.holds = Some((value, gate));
+        self
     }
 
     /// After it takes a generated burst with `recv`, sends `()` on `popped` and holds the burst, un-booked, until `gate` opens (RS-44b).
@@ -734,12 +752,27 @@ impl SteppedProvider {
     fn drain_actions(&self, until: TimePoint) -> bool {
         let mut pending = Vec::new();
         if let Some(actions) = &self.actions {
-            while let Some(received) = actions.recv() {
+            let held = self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let mut next = held.or_else(|| actions.recv());
+            while let Some(received) = next.take() {
+                if let Action::UpdateParameter { value, .. } = &received.action {
+                    if self.holds.as_ref().is_some_and(|(held, gate)| held == value && !*gate.0.lock().unwrap_or_else(|e| e.into_inner())) {
+                        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(received);
+                        break;
+                    }
+                    if self.refuses.contains(value) {
+                        let answer =
+                            Emission { suffix: None, kind: "test.custom".to_owned(), severity: Severity::Info, time: None, payload: serde_json::json!({ "action": received.id.0 }), hot: false };
+                        let event = self.emission_event(&answer, until).expect("test: a refusal's source is a node of the instance");
+                        self.events.as_ref().expect("prepared").emit_refusal(received.id, event).expect("test: a refusal is emitted");
+                    }
+                }
                 if let (Some((popped, gate)), Some(_)) = (&self.hold_pop, &received.waveform) {
                     let _ = popped.lock().unwrap_or_else(|e| e.into_inner()).send(());
                     start_window::wait(gate);
                 }
                 pending.push(received);
+                next = actions.recv();
             }
         }
         let progressed = !pending.is_empty();
@@ -1103,6 +1136,10 @@ pub struct RecordingSink {
     actions: Option<Arc<dyn ActionReceiver>>,
     /// Every step waits on this gate first, so a test holds the thread that steps the Sink (the data thread, device-paced) before its drain.
     pub step_gate: Option<Gate>,
+    /// `stop` waits on this gate first, so a test holds its artifacts back past the cleanup deadline.
+    pub stop_gate: Option<Gate>,
+    /// Where `prepare` leaves this Sink's `ctx.events` and source, for a test to emit through.
+    pub exposed: Option<SinkSlot>,
     /// Books wakes through `ctx.time` (#135).
     pub booker: Option<WakeBooker>,
 }
@@ -1132,6 +1169,8 @@ impl RecordingSink {
             deaf: false,
             view_checks: false,
             step_gate: None,
+            stop_gate: None,
+            exposed: None,
             clock_spans: None,
             clock_maps: None,
             clocks: None,
@@ -1189,6 +1228,12 @@ impl RecordingSink {
         self
     }
 
+    /// Holds `stop` until `gate` opens.
+    pub fn wedging_stop(mut self, gate: Gate) -> RecordingSink {
+        self.stop_gate = Some(gate);
+        self
+    }
+
     /// Sets the primary-root continuity spans returned by `stop`.
     pub fn returning_spans(mut self, spans: &[(i64, i64)]) -> RecordingSink {
         self.spans = spans.to_vec();
@@ -1234,6 +1279,9 @@ impl Sink for RecordingSink {
         }
         self.clocks = Some(ctx.clocks.clone());
         self.probe.record(format!("source:{}:{}", self.name, ctx.source));
+        if let Some(slot) = &self.exposed {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((ctx.events.clone(), ctx.source.clone()));
+        }
         if self.view_checks {
             check_event_view(&self.probe, &self.name, &ctx);
         }
@@ -1303,6 +1351,9 @@ impl Sink for RecordingSink {
 
     fn stop(&mut self, mode: StopMode) -> StopOutcome {
         self.record(format!("stop:{mode:?}"));
+        if let Some(gate) = &self.stop_gate {
+            super::start_window::wait(gate);
+        }
         let mut failure = None;
         if self.fail_stop {
             failure = Some(ModuleError::rejected("test: sink stop failed"));

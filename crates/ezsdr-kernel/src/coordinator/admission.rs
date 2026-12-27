@@ -39,7 +39,7 @@ pub(super) fn admit(shared: &Shared, action: Action, origin: Origin) -> Result<A
 
 /// `admit` for an Action submitted with the bytes of a generated waveform (RS-44b).
 pub(super) fn admit_generated(shared: &Shared, action: Action, origin: Origin, carried: Option<Carried>) -> Result<AdmittedAction, Vec<Violation>> {
-    let configuration = shared.configuration.lock().clone();
+    let configuration = shared.configuration.lock().shown();
     admit_with(shared, PendingAction::Action(action), origin, &configuration, false, carried)
 }
 
@@ -313,14 +313,32 @@ pub(super) fn dispatch_with(shared: &Shared, admitted: AdmittedAction, id: Actio
             bound.register(id);
         }
     }
-    if let Action::UpdateParameter { key, value, .. } = &admitted.action {
-        shared.configuration.lock().entry(admitted.fragment).or_default().insert(key.clone(), value.clone());
-    }
+    // KC-25: the record is made with the push, under one hold of the configuration lock, so no refusal can precede it: a Provider may take and refuse the Action the moment it is queued.
+    let update = match &admitted.action {
+        Action::UpdateParameter { key, value, .. } => Some((admitted.fragment, key.clone(), value.clone())),
+        _ => None,
+    };
     // RS-44c: a generated burst is counted when it is dispatched, whether or not a Provider transmits it.
     if admitted.waveform.is_some() {
         shared.generated_admitted.fetch_add(1, Ordering::SeqCst);
     }
-    let pushed = shared.queue(admitted.inst).push(crate::module_api::Dispatched { id, action: admitted.action, node: admitted.node, untimed: admitted.untimed, waveform: admitted.waveform });
+    let queue = shared.queue(admitted.inst);
+    let dispatched = crate::module_api::Dispatched { id, action: admitted.action, node: admitted.node, untimed: admitted.untimed, waveform: admitted.waveform };
+    let pushed = match update {
+        None => queue.push(dispatched),
+        Some((fragment, key, value)) => {
+            #[cfg(feature = "testing")]
+            let hook = shared.update_pushed_hook.lock().clone();
+            let mut configuration = shared.configuration.lock();
+            let pushed = queue.push(dispatched);
+            #[cfg(feature = "testing")]
+            if let Some(hook) = hook {
+                hook(shared.configuration.is_held());
+            }
+            configuration.dispatched(id, admitted.inst, pushed, fragment, key, value, || queue.finished());
+            pushed
+        }
+    };
     (id, (admitted.inst, pushed))
 }
 

@@ -26,7 +26,7 @@ AHEAD = 0.2  # seconds: the capture is booked this far ahead, so that its reques
 def main(quick=False, runs_dir=None, figures=True):
     prof, _ = profile("gaps", runs_dir)
     rate = float(os.environ.get("EZSDR_RATE", "100e6")) if on_hardware() else None
-    stream = ezsdr.Stream([0], sample_rate=rate, gain={0: rx_gain_db()})
+    stream = ezsdr.Stream(0, sample_rate=rate, gain={0: rx_gain_db()})
     with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: stream}) as sdr:
         fs = float(sdr.rx.sample_rate)
         n = round(fs) if on_hardware() else 100_000  # in simulation: 200 ms to 300 ms after the start, across the overrun at 250 ms

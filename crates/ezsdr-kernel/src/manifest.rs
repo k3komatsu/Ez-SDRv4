@@ -92,6 +92,9 @@ pub struct ArtifactMark {
     pub kind: EventKind,
     /// When (RS-30).
     pub time: TimePoint,
+    /// Other events of this kind fell in the artifact and are not listed (RS-30); written only when true, on the artifact's last mark of the kind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// The `run` section of the envelope (RS-38).

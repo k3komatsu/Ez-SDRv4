@@ -294,8 +294,8 @@
   "id": "P05",
   "name": "EA-16 wait_for returns one event twice",
   "file": "python/ezsdr/session.py",
-  "old": "        self._waited = result[\"index\"] + 1\n",
-  "new": "",
+  "old": "passed = start if index is None else index + 1\n",
+  "new": "passed = start\n",
   "python": "test_easy_api.EasyApi.test_ea_16_events_and_wait_for"
  },
  {
@@ -310,8 +310,8 @@
   "id": "P07",
   "name": "EA-16 a capture timeout is not raised",
   "file": "python/ezsdr/session.py",
-  "old": "        if timed_out:\n            raise CaptureTimeout(",
-  "new": "        if timed_out and False:\n            raise CaptureTimeout(",
+  "old": "if timed_out:\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)",
+  "new": "if timed_out and False:\n            raise _timed_out(handle, timeout, artifact)\n        _width(artifact)",
   "python": "test_easy_api.EasyApi.test_ea_16_errors"
  },
  {
@@ -568,8 +568,8 @@
   "id": "P18",
   "name": "EA-17 the deadline restarts per skipped event",
   "file": "python/ezsdr/session.py",
-  "old": "            wait = {\"until\": result[\"horizon\"]}\n",
-  "new": "",
+  "old": "wait = {\"until\": result[\"horizon\"]}\n            start = result[\"index\"] + 1\n",
+  "new": "start = result[\"index\"] + 1\n",
   "python": "test_easy_api.EasyApi.test_ea_17_a_capture_keeps_its_first_deadline"
  },
  {

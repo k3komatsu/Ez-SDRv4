@@ -525,6 +525,8 @@ fn v58_11_a_session_asks_a_nearby_rate_at_connect_and_updates_a_nearby_frequency
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let frequency = 0.1 * 6.0 * 1e9;
     assert!(frequency != 6e8);
+    // The radio takes a value on a stopped stream only; a refused one would leave the configuration (KC-27).
+    run.submit(SessionAction::Stop { target: Some(resource("radio")) }, None).unwrap();
     let entry =
         run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.frequency_hz").unwrap(), value: Value::num(frequency).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, .. } if coercions.is_empty() && warnings.is_empty()), "{:?}", entry.outcome);
@@ -884,8 +886,8 @@ fn v58_16_an_allowed_value_for_a_streaming_stream_is_refused_by_the_provider_and
     let entry = run.submit(SessionAction::SetParameter { target: resource("radio"), key: Key::parse("radio.rx.c0.antenna").unwrap(), value: Value::from("TX/RX"), at: None }, None).unwrap();
     let Outcome::Admitted { dispatched, .. } = &entry.outcome else { panic!("an allowed value was rejected by the Kernel: {:?}", entry.outcome) };
     let id = serde_json::to_value(dispatched[0]).unwrap();
-    // KC-27: the admitted configuration holds the value the Provider refused.
-    assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("radio.rx.c0.antenna").unwrap()], Value::from("TX/RX"));
+    // KC-27: a refused value leaves the configuration.
+    assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("radio.rx.c0.antenna").unwrap()], Value::from("RX2"));
     let manifest = end_session(run, clock, T0 + 5_000_000);
     let refused: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
     assert_eq!(refused.len(), 1);

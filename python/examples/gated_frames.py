@@ -6,7 +6,7 @@
 A transmitter repeats a long waveform: a 3 000-sample chirp (a frame) and then silence. A squelch component between the radio and the recorder passes the 2 000-sample
 blocks that hold signal and leaves the others out, so the recorder hears the frames in runs with the silence missing between them. The receiver keeps ``DEPTH`` requests of
 ``N`` samples waiting and, each time the oldest one ends or times out, adds one: a request that waits for a frame longer than ``TIMEOUT`` is cancelled (``sdr.output(...).pieces``
-returns what it had, possibly nothing, and the request is gone), the next one is served from where the last one ended. A frame is longer than one capture, so it is found by joining
+raises ``CaptureTimeout``, whose ``artifact`` holds what it had, possibly nothing, and the request is gone), the next one is served from where the last one ended. A frame is longer than one capture, so it is found by joining
 a piece to the one before it whenever its SampleClock time is the other's end, and by correlating the joined run with the frame.
 
 This example needs the example embedding server (README): the shipped server has no squelch to run. It runs in simulation only: with ``EZSDR_PROFILE`` set it refuses, as it transmits. Needs numpy.
@@ -44,9 +44,17 @@ def join(pieces, runs):
     for piece in pieces:
         domain, start = piece.start["domain"], piece.start["ticks"]
         if runs and runs[-1][0] == domain and runs[-1][1] + sum(len(s) for s in runs[-1][2]) == start:
-            runs[-1][2].append(piece.samples)
+            runs[-1][2].append(piece.samples[0])  # (channels, n): the squelch's output has one channel
         else:
-            runs.append([domain, start, [piece.samples]])
+            runs.append([domain, start, [piece.samples[0]]])
+
+
+def pieces_of(sdr, out, handle):
+    """What the request recorded, whether it filled or timed out: ``[]`` when it had not started."""
+    try:
+        return out.pieces(handle, TIMEOUT)
+    except ezsdr.CaptureTimeout as e:
+        return [] if e.artifact is None else sdr.pieces(e.artifact)
 
 
 def frames_in(run):
@@ -81,18 +89,18 @@ def main(quick=False, runs_dir=None, figures=True):
         requests += DEPTH
         while requests < rounds:
             handle = waiting.popleft()
-            pieces = out.pieces(handle, TIMEOUT)
-            if sum(len(p.samples) for p in pieces) < N:
+            pieces = pieces_of(sdr, out, handle)
+            if sum(p.samples.shape[-1] for p in pieces) < N:
                 short += 1  # it timed out: cancelled (nothing, or what it had recorded)
             join(pieces, runs)
             waiting.append(out.request(N))  # one ends or times out, one is added
             requests += 1
         for handle in waiting:  # the requests still waiting are part of the observation
-            pieces = out.pieces(handle, TIMEOUT)
-            short += sum(len(p.samples) for p in pieces) < N
+            pieces = pieces_of(sdr, out, handle)
+            short += sum(p.samples.shape[-1] for p in pieces) < N
             join(pieces, runs)
         # A request booked for later that you stop waiting for is cancelled before it starts: nothing comes back, and the Manifest records the refusal as a Warning.
-        print(f"a request booked 1 s ahead, given up after {TIMEOUT} s: {out.pieces(out.request(N, at=sdr.after(1.0)), TIMEOUT)}")
+        print(f"a request booked 1 s ahead, given up after {TIMEOUT} s: {pieces_of(sdr, out, out.request(N, at=sdr.after(1.0)))}")
     found = []
     for run in runs:
         for offset, spans in frames_in(run):

@@ -265,6 +265,8 @@ pub enum Response {
         envelopes: BTreeMap<String, serde_json::Value>,
         /// The capacity of the Session's capture memory in bytes that is in force (EA-10).
         capture_memory_bytes: u64,
+        /// The event kinds the Run registers, the ones `wait_for` can name (EA-10).
+        event_kinds: Vec<EventKind>,
     },
     /// The logged entry, admitted or rejected (EA-11).
     Submitted {

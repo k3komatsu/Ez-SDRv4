@@ -92,7 +92,8 @@ fn ea_13_a_large_file_is_streamed_through_a_fixed_buffer() {
     assert!(matches!(&handled.body, Body::File { len, .. } if *len == size));
     let mut sink = Counting::default();
     write_reply(&mut sink, &handled).unwrap();
-    let grown = vm_hwm() - before;
+    // Linux adds up per-CPU counts roughly for VmHWM, so a later reading can be a little below an earlier one.
+    let grown = vm_hwm().saturating_sub(before);
     assert_eq!(sink.body, size, "the client receives every byte");
     assert!(grown < 64 << 20, "the peak resident size grew by {grown} bytes while a 3 GiB body was written");
 }

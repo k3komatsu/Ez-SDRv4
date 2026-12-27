@@ -156,6 +156,44 @@ fn connect_does_not_change_the_response_shape() {
     let mut server = greeted(&temp.0);
     let reply = ok(connect_spec(&mut server, Some(json!({ "version": 1 })), Vec::new(), Vec::new()));
     let keys: std::collections::BTreeSet<String> = serde_json::to_value(reply).unwrap().as_object().unwrap().keys().cloned().collect();
-    let expected = ["op", "capture_memory_bytes", "channels", "dir", "effective", "envelopes", "now", "profile", "root_epoch", "root_rate", "run", "start_instant", "streams"];
+    let expected = ["op", "capture_memory_bytes", "channels", "dir", "effective", "envelopes", "event_kinds", "now", "profile", "root_epoch", "root_rate", "run", "start_instant", "streams"];
     assert_eq!(keys, expected.iter().map(|key| key.to_string()).collect());
+}
+
+#[test]
+fn ea_10a_channels_out_of_order_are_refused_before_a_directory_or_a_device() {
+    for (what, initial, wanted) in [
+        (
+            "numbers, rx",
+            init_of("radio", vec![stream_of(0, vec![ChannelRef::Number(1), ChannelRef::Number(0)])], vec![]),
+            ["rx stream 0 lists its channels as [1, 0], but", "write [0, 1].", "index the result (y[[1, 0]])"],
+        ),
+        (
+            "names, rx",
+            init_of("radio", vec![stream_of(0, vec![name_ref("side"), name_ref("loop-rx")])], vec![]),
+            ["as ['side', 'loop-rx'] (channel numbers [1, 0])", "write ['loop-rx', 'side'].", "reorder the rx list"],
+        ),
+        (
+            "mixed, tx",
+            init_of("radio", vec![], vec![stream_of(0, vec![ChannelRef::Number(1), name_ref("loop-tx")])]),
+            ["tx stream 0 lists its channels as [1, 'loop-tx']", "write ['loop-tx', 1].", "index the waveform (x[[1, 0]])"],
+        ),
+    ] {
+        let temp = TempDir::new("order");
+        let runs = temp.0.join("runs");
+        let (config, opens) = spec_run::tracked(&runs);
+        let mut server = Server::new(config);
+        ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+        // A real radio's profile: a Mock opens no device, so its count would stay 0 whenever the refusal came.
+        let mut profile = uhd_profile(&temp.0);
+        profile["bindings"]["radio"]["selector"]["rx"] = json!(["0:A:ubx:0#loop-rx", "0:B:ubx:0#side"]);
+        profile["bindings"]["radio"]["selector"]["tx"] = json!(["0:A:ubx:0#loop-tx", "0:B:ubx:0"]);
+        let error = connect_refused(&mut server, profile, initial);
+        assert_eq!(error.kind, ErrorKind::Refused, "{what}");
+        for part in wanted {
+            assert!(error.message.contains(part), "{what}: {}", error.message);
+        }
+        assert_eq!(opens.count(), 0, "{what}: no device was opened");
+        assert!(runs_is_empty(&runs), "{what}: no Session directory was made");
+    }
 }

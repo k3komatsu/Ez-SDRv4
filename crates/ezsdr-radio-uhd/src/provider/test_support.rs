@@ -263,7 +263,7 @@ fn core_on(
     )
 }
 
-/// What `TapSink` records per control emission: the kind, and the Action when it went through `emit_answer`.
+/// What `TapSink` records per control emission: the kind, and the Action when it went through `emit_answer` or, with the kind marked `refusal:`, `emit_refusal`.
 pub(super) type TapRoutes = Arc<Mutex<Vec<(String, Option<ActionId>)>>>;
 
 /// A sink that records every emission at the `EventSink` boundary into one shared log, then
@@ -300,6 +300,15 @@ impl EventSink for TapSink {
     fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
         self.tap(&event, Some(action));
         self.inner.emit_answer(action, event)
+    }
+
+    fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.tap(&event, Some(action));
+        let mut routes = self.routes.lock().unwrap();
+        let last = routes.last_mut().expect("tapped above");
+        last.0 = format!("refusal:{}", last.0);
+        drop(routes);
+        self.inner.emit_refusal(action, event)
     }
 }
 

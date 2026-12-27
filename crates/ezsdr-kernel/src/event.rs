@@ -69,6 +69,11 @@ impl EventKind {
     /// RS-33's fallback row reports every unforeseen kind under this one.
     pub const UNFORESEEN: &'static str = "ezsdr.unforeseen";
 
+    /// [`Self::UNFORESEEN`] as a kind.
+    pub(crate) fn unforeseen() -> EventKind {
+        EventKind(EventKind::UNFORESEEN.to_owned())
+    }
+
     /// Parses a kind: at least two `.`-separated segments, each
     /// `[A-Za-z][A-Za-z0-9_]*`, such as the Kernel's `ezsdr.EVENTS_DROPPED` and a
     /// Vocabulary's `test.custom` (RS-27).
@@ -486,6 +491,10 @@ pub trait EventSink: Send + Sync {
     /// schedule dispatched. Required, with no default, so a wrapper cannot silently
     /// lose the route.
     fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError>;
+    /// [`emit_answer`](Self::emit_answer) for an event that refuses the Action at receipt (MA-14): an
+    /// `UpdateParameter` this instance has not finished with also leaves the Run's configuration,
+    /// before the event can be seen (KC-27, RS-32). Required, with no default, as `emit_answer`.
+    fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError>;
 }
 
 /// One body drained from the collector with its counter row and, for an answer, its
@@ -1151,6 +1160,11 @@ impl EventSink for SinkView {
         self.check_root(&event)?;
         self.collector.emit_answer(action, event)
     }
+
+    fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.check_root(&event)?;
+        self.collector.emit_refusal(action, event)
+    }
 }
 
 impl SinkView {
@@ -1187,6 +1201,11 @@ impl EventSink for EventCollector {
     }
 
     fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        self.enqueue(Some(action), event)
+    }
+
+    /// The collector has no configuration: the coordinator's `ActionView` restores before it forwards here.
+    fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError> {
         self.enqueue(Some(action), event)
     }
 }
@@ -1911,8 +1930,13 @@ mod tests {
         let view = c.view(a.clone());
         view.emit_answer(ActionId(3), control_event(&a, &k, 0, 1)).expect("emits");
         view.emit_control(control_event(&a, &k, 0, 2)).expect("emits");
+        view.emit_refusal(ActionId(4), control_event(&a, &k, 0, 3)).expect("emits");
         let drained = c.drain_tagged(t(1)).bodies;
-        assert_eq!(drained.iter().map(|b| b.answer).collect::<Vec<_>>(), [Some((ActionId(3), c.kind_index[&k])), None], "the view keeps the answer's tag, and tags a control event with none");
+        assert_eq!(
+            drained.iter().map(|b| b.answer).collect::<Vec<_>>(),
+            [Some((ActionId(3), c.kind_index[&k])), None, Some((ActionId(4), c.kind_index[&k]))],
+            "the view keeps the answer's tag, and tags a control event with none"
+        );
     }
 
     #[test]

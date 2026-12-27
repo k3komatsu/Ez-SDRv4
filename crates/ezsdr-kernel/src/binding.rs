@@ -225,8 +225,8 @@ pub(crate) const MAX_EVENTS_BOUND: u64 = 100_000;
 /// `Eq(v)` by `One(v)`, by a `Range` containing `v`, or by an `AnyOf` containing
 /// `v`. `Range{min,max}` by a `One` inside it, by an overlapping `Range`, or by an
 /// `AnyOf` with a member inside it. `Set(s)` by any capability value whose possible
-/// values intersect `s`. `Min` and `Max` by the corresponding bound. `Present` by
-/// the key being declared at all.
+/// values intersect `s`. `Nearest` by a capability whose ends hold `value` and that
+/// has a value within the bounds. `Present` by the key being declared at all.
 ///
 /// The matcher is generic: no Kernel item names a radio, a channel, a sample rate,
 /// a gain or a frequency (SB-8).
@@ -236,11 +236,15 @@ pub fn satisfies(c: &Constraint, cap: &CapabilityValue) -> Result<bool, SpecErro
     satisfies_by(c, cap, Scalar::partial_cmp)
 }
 
-/// Whether the value a Module applied meets a constraint of the Spec (SB-6a): the table of [`satisfies`] over `One(applied)`, with two `Num`s that are `close` one value. Used where an applied value meets the request (MA-12's re-match) and nowhere that two Modules' declarations meet or a capability is matched.
+/// Whether the value a Module applied meets a constraint of the Spec (SB-6a): the table of [`satisfies`] over `One(applied)`, with two `Num`s that are `close` one value when `tolerant` (a coercible key). Used where an applied value meets the request (MA-12's re-match) and nowhere that two Modules' declarations meet or a capability is matched.
 ///
 /// Rule: SB-6a, MA-12.
-pub(crate) fn satisfies_applied(c: &Constraint, applied: &Scalar) -> Result<bool, SpecError> {
-    satisfies_by(c, &CapabilityValue::One { value: applied.clone() }, Scalar::cmp_applied)
+pub(crate) fn satisfies_applied(c: &Constraint, applied: &Scalar, tolerant: bool) -> Result<bool, SpecError> {
+    // An applied value of `nearest` need not be `value`, whatever the key: it has to lie within the bounds.
+    if let Constraint::Nearest { min, max, .. } = c {
+        return satisfies_applied(&Constraint::Range { min: min.clone(), max: max.clone() }, applied, tolerant);
+    }
+    satisfies_by(c, &CapabilityValue::One { value: applied.clone() }, if tolerant { Scalar::cmp_applied } else { Scalar::partial_cmp })
 }
 
 pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Scalar, &Scalar) -> Option<std::cmp::Ordering>) -> Result<bool, SpecError> {
@@ -257,17 +261,10 @@ pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Sca
     // because a capability declared in the wrong kind is malformed rather than unequal.
     let same = |a: &Scalar, b: &Scalar| -> Result<bool, SpecError> { Ok(cmp(a, b)? == Equal) };
     let within = |v: &Scalar, lo: Option<&Scalar>, hi: Option<&Scalar>| -> Result<bool, SpecError> {
-        if let Some(lo) = lo {
-            if cmp(v, lo)? == Less {
-                return Ok(false);
-            }
-        }
-        if let Some(hi) = hi {
-            if cmp(v, hi)? == Greater {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        // Both bounds are read, so a second one in the wrong kind is told.
+        let above = lo.map(|lo| cmp(v, lo)).transpose()? != Some(Less);
+        let below = hi.map(|hi| cmp(v, hi)).transpose()? != Some(Greater);
+        Ok(above && below)
     };
     Ok(match (c, cap) {
         (Constraint::Present {}, _) => true,
@@ -275,6 +272,17 @@ pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Sca
         (Constraint::Eq { value: v }, CapabilityValue::One { value: x }) => same(v, x)?,
         (Constraint::Eq { value: v }, CapabilityValue::Range { min, max }) => within(v, Some(min), Some(max))?,
         (Constraint::Eq { value: v }, CapabilityValue::AnyOf { values: xs }) => any_evaluating_all(xs.iter(), |x| same(v, x))?,
+
+        // `nearest`: `value` lies within what is declared and some declared value lies within the bounds. Which one is the Provider's to say.
+        (Constraint::Nearest { value, min, max }, CapabilityValue::One { value: x }) => same(value, x)? & within(x, min.as_ref(), max.as_ref())?,
+        (Constraint::Nearest { value, min, max }, CapabilityValue::Range { min: cmin, max: cmax }) => {
+            within(value, Some(cmin), Some(cmax))? & satisfies_by(&Constraint::Range { min: min.clone(), max: max.clone() }, cap, order)?
+        }
+        (Constraint::Nearest { value, min, max }, CapabilityValue::AnyOf { values: xs }) => {
+            let above = any_evaluating_all(xs.iter(), |x| Ok(cmp(x, value)? != Greater))?;
+            let below = any_evaluating_all(xs.iter(), |x| Ok(cmp(x, value)? != Less))?;
+            any_evaluating_all(xs.iter(), |x| within(x, min.as_ref(), max.as_ref()))? && above && below
+        }
 
         (Constraint::Range { min, max }, CapabilityValue::One { value: x }) => within(x, min.as_ref(), max.as_ref())?,
         (Constraint::Range { min, max }, CapabilityValue::Range { min: cmin, max: cmax }) => {
@@ -288,21 +296,18 @@ pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Sca
                 Some(hi) => cmp(cmin, hi)? != Greater,
                 None => true,
             };
-            above && below
+            // Bounds in the wrong order hold no value.
+            let ordered = match (min, max) {
+                (Some(lo), Some(hi)) => cmp(lo, hi)? != Greater,
+                _ => true,
+            };
+            above && below && ordered
         }
         (Constraint::Range { min, max }, CapabilityValue::AnyOf { values: xs }) => any_evaluating_all(xs.iter(), |x| within(x, min.as_ref(), max.as_ref()))?,
 
         (Constraint::Set { values: s }, CapabilityValue::One { value: x }) => any_evaluating_all(s.iter(), |v| same(v, x))?,
         (Constraint::Set { values: s }, CapabilityValue::Range { min, max }) => any_evaluating_all(s.iter(), |v| within(v, Some(min), Some(max)))?,
         (Constraint::Set { values: s }, CapabilityValue::AnyOf { values: xs }) => any_evaluating_all(s.iter(), |v| any_evaluating_all(xs.iter(), |x| same(v, x)))?,
-
-        // Min and Max are satisfied by the corresponding bound of the capability.
-        (Constraint::Min { value: v }, CapabilityValue::One { value: x }) => cmp(x, v)? != Less,
-        (Constraint::Min { value: v }, CapabilityValue::Range { max, .. }) => cmp(max, v)? != Less,
-        (Constraint::Min { value: v }, CapabilityValue::AnyOf { values: xs }) => any_evaluating_all(xs.iter(), |x| Ok(cmp(x, v)? != Less))?,
-        (Constraint::Max { value: v }, CapabilityValue::One { value: x }) => cmp(x, v)? != Greater,
-        (Constraint::Max { value: v }, CapabilityValue::Range { min, .. }) => cmp(min, v)? != Greater,
-        (Constraint::Max { value: v }, CapabilityValue::AnyOf { values: xs }) => any_evaluating_all(xs.iter(), |x| Ok(cmp(x, v)? != Greater))?,
     })
 }
 
@@ -311,9 +316,14 @@ pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Sca
 /// declaration, which does not cover its own spelling, that is the only key a reader
 /// could act on (SB-2a).
 pub(crate) fn check_constraint_kind(decl: &KeyDecl, key: &Key, c: &Constraint) -> Result<(), SpecError> {
+    let refuse = |expected: String, found: String| Err(SpecError::KeyShape { key: key.to_string(), expected, found });
+    // `nearest` is an order of numbers; a string or a flag has none to come near.
+    if matches!(c, Constraint::Nearest { .. }) && !matches!(decl.kind, crate::spec::ValueKind::Int | crate::spec::ValueKind::Num) {
+        return refuse("a number for `nearest`".to_owned(), format!("{:?}", decl.kind));
+    }
     for v in c.values() {
         if !crate::spec::kind_accepts(decl.kind, v.kind()) {
-            return Err(SpecError::KeyShape { key: key.to_string(), expected: format!("{:?}", decl.kind), found: format!("{:?}", v.kind()) });
+            return refuse(format!("{:?}", decl.kind), format!("{:?}", v.kind()));
         }
     }
     Ok(())
@@ -550,8 +560,9 @@ mod tests {
             (Constraint::Range { min: None, max: Some(int.clone()) }, "at most 1"),
             (Constraint::Range { min: None, max: None }, "any value"),
             (Constraint::Set { values: vec![int.clone(), Scalar::from(true)] }, "one of 1, true"),
-            (Constraint::Min { value: int.clone() }, "at least 1"),
-            (Constraint::Max { value: int }, "at most 1"),
+            (Constraint::Nearest { value: int.clone(), min: None, max: None }, "nearest to 1"),
+            (Constraint::Nearest { value: int.clone(), min: Some(Scalar::from(0_i64)), max: None }, "nearest to 1, at least 0"),
+            (Constraint::Nearest { value: int, min: Some(Scalar::from(0_i64)), max: Some(Scalar::from(2_i64)) }, "nearest to 1, between 0 and 2"),
         ] {
             assert_eq!(constraint.to_string(), text);
         }

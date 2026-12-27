@@ -683,10 +683,10 @@ fn rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value() {
         let report = ask(refused);
         assert!(report.rejected.len() == 1 && report.rejected[0].reason.contains("whole hertz"), "{refused}: {report:?}");
     }
-    // Bounds and `Set` (RM-8): a bound within the tolerance of a grid value names it. `Min` of a value one ulp above 200e6/3 is 200e6/3 (not 100 MS/s); `Max` of one ulp below 200e6/11 is 200e6/11 (not 200e6/12); a range with both ends one ulp from the same value, from either side, is it.
+    // Bounds and `Set` (RM-8): a bound within the tolerance of a grid value names it. A lower bound one ulp above 200e6/3 is 200e6/3 (not 100 MS/s); an upper bound one ulp below 200e6/11 is 200e6/11 (not 200e6/12); a range with both ends one ulp from the same value, from either side, is it.
     let key_rate = "radio.rx.s0.sample_rate_hz";
-    exact(&[(key_rate, Constraint::Min { value: num(1.0 / (3.0 / 200e6)) })], key_rate, 200e6 / 3.0);
-    exact(&[(key_rate, Constraint::Max { value: num(1.0 / (11.0 / 200e6)) })], key_rate, 200e6 / 11.0);
+    exact(&[(key_rate, Constraint::Range { min: Some(num(1.0 / (3.0 / 200e6))), max: Some(num(90e6)) })], key_rate, 200e6 / 3.0);
+    exact(&[(key_rate, Constraint::Range { min: Some(num(17e6)), max: Some(num(1.0 / (11.0 / 200e6))) })], key_rate, 200e6 / 11.0);
     for n in [3.0, 11.0] {
         let v = num(1.0 / (n / 200e6));
         exact(&[(key_rate, Constraint::Range { min: Some(v.clone()), max: Some(v) })], key_rate, 200e6 / n);
@@ -704,8 +704,8 @@ fn rm_08_coerce_takes_a_value_within_the_tolerance_for_its_grid_value() {
     assert_eq!(applied(&report, "radio.rx.c0.frequency_hz").to_bits(), 999_999_999_999.0f64.to_bits());
     assert_eq!(frequency(&[1_000_000_000_001]).rejected.len(), 1, "an integer outside the range is no member");
     // 1e-9 off a bound keeps the grid's own answer.
-    exact(&[(key_rate, Constraint::Min { value: num(200e6 / 11.0 * (1.0 + 1e-9)) })], key_rate, 20e6);
-    exact(&[(key_rate, Constraint::Max { value: num(200e6 / 11.0 * (1.0 - 1e-9)) })], key_rate, 200e6 / 12.0);
+    exact(&[(key_rate, Constraint::Range { min: Some(num(200e6 / 11.0 * (1.0 + 1e-9))), max: Some(num(21e6)) })], key_rate, 20e6);
+    exact(&[(key_rate, Constraint::Range { min: Some(num(16e6)), max: Some(num(200e6 / 11.0 * (1.0 - 1e-9))) })], key_rate, 200e6 / 12.0);
 }
 
 #[test]
@@ -1175,11 +1175,11 @@ fn rm_8_a_transmit_rate_below_one_msps_is_rejected_on_x3xx() {
     let report = coerce(&[(tx, eq_num(1_000_001.0))]);
     assert_eq!(value_of(&report, tx), Value::from(num(1_000_000.0)));
     assert_eq!(report.coercions.len(), 1);
-    // `Min` resolves to the smallest grid value at or above the bound (not an error); `Max` below the grid is rejected.
-    let report = coerce(&[(tx, Constraint::Min { value: num(300_000.0) })]);
+    // A range takes the one grid value within it (the grid starts at 1 MS/s); a range below the grid is rejected.
+    let report = coerce(&[(tx, Constraint::Range { min: Some(num(300_000.0)), max: Some(num(1_000_000.0)) })]);
     assert_eq!(value_of(&report, tx), Value::from(num(1_000_000.0)));
     assert!(report.coercions.is_empty());
-    let report = coerce(&[(tx, Constraint::Max { value: num(500_000.0) })]);
+    let report = coerce(&[(tx, Constraint::Range { min: None, max: Some(num(500_000.0)) })]);
     assert!(rejection(&report, tx).reason.starts_with("RM-8: no grid value satisfies"));
     // Receive keeps the whole device grid.
     let rx = "radio.rx.s0.sample_rate_hz";
@@ -1575,16 +1575,21 @@ fn rm_08_a_channel_s_stream_is_selected_by_every_constraint() {
     let int = |value: i64| Scalar::from(value);
     let range = |min: Option<i64>, max: Option<i64>| Constraint::Range { min: min.map(int), max: max.map(int) };
     let set = |values: &[i64]| Constraint::Set { values: values.iter().copied().map(int).collect() };
+    let nearest = |value: i64, min: Option<i64>, max: Option<i64>| Constraint::Nearest { value: int(value), min: min.map(int), max: max.map(int) };
     for (constraint, want) in [
-        (Constraint::Min { value: int(2) }, Some(2)),
-        (Constraint::Min { value: int(3) }, None),
-        (Constraint::Max { value: int(5) }, Some(2)),
-        (Constraint::Max { value: int(-1) }, Some(-1)),
-        (Constraint::Max { value: int(-2) }, None),
-        (range(None, Some(2)), Some(-1)),
-        (range(Some(0), Some(2)), Some(0)),
+        (nearest(2, None, None), Some(2)),
+        (nearest(0, Some(1), None), Some(1)),
+        (nearest(2, None, Some(0)), Some(0)),
+        (nearest(3, None, None), None),
+        (nearest(-2, None, None), None),
+        (nearest(0, Some(3), None), None),
+        (range(None, Some(-1)), Some(-1)),
+        (range(None, Some(2)), None),
+        (range(Some(0), Some(2)), None),
         (range(Some(2), Some(2)), Some(2)),
-        (range(Some(1), None), Some(1)),
+        (range(Some(2), None), Some(2)),
+        (range(Some(1), None), None),
+        (range(Some(2), Some(1)), None),
         (range(Some(3), None), None),
         (range(None, Some(-2)), None),
         (set(&[0]), Some(0)),
@@ -1654,5 +1659,113 @@ fn rm_29_the_ideal_gain_is_minus_200_to_200_db_inclusive() {
     for (gain, admitted) in [(-200.0, true), (-10.0, true), (200.0, true), (-200.5, false), (200.5, false)] {
         let report = ideal.coerce(&id, &request(&[("radio.rx.c0.gain_db", eq_num(gain))])).unwrap();
         assert_eq!(report.rejected.is_empty(), admitted, "{gain}: {report:?}");
+    }
+}
+
+fn near(value: f64, min: Option<f64>, max: Option<f64>) -> Constraint {
+    Constraint::Nearest { value: num(value), min: min.map(num), max: max.map(num) }
+}
+
+fn between(min: Option<f64>, max: Option<f64>) -> Constraint {
+    Constraint::Range { min: min.map(num), max: max.map(num) }
+}
+
+/// One key's coercion on `description`: the applied number, or the refusal's text. Never a coercion report.
+fn chosen(description: &Description, key_name: &str, constraint: Constraint) -> Result<f64, String> {
+    let report = description.coerce(&ResourceId::parse("dev").unwrap(), &request(&[(key_name, constraint)])).unwrap();
+    assert!(report.coercions.is_empty(), "rounding that was asked for is no coercion: {report:?}");
+    match report.rejected.first() {
+        Some(refused) => {
+            assert!(!report.applied.contains_key(&key(key_name)));
+            Err(refused.reason.clone())
+        }
+        None => Ok(match report.applied[&key(key_name)].as_scalar().unwrap() {
+            Scalar::Int(x) => *x as f64,
+            Scalar::Num(x) => x.get(),
+            other => panic!("{other:?}"),
+        }),
+    }
+}
+
+#[test]
+fn rm_08_nearest_takes_the_grid_value_within_the_bounds_nearest_to_the_asked_one() {
+    let mut grid = owner_description();
+    grid.rates = Grid::Values(vec![1e6, 2e6, 3e6, 5e6]);
+    let rate = |constraint| chosen(&grid, "radio.rx.s0.sample_rate_hz", constraint);
+    for (constraint, want) in [
+        (near(1.9e6, None, None), 2e6),
+        (near(2.1e6, None, None), 2e6),
+        (near(2.5e6, None, None), 2e6),
+        (near(4e6, None, None), 3e6),
+        // The bounds exclude the nearest value.
+        (near(2.1e6, Some(2.5e6), None), 3e6),
+        (near(4.9e6, None, Some(4e6)), 3e6),
+        (near(1e6, Some(2.5e6), Some(5e6)), 3e6),
+        (near(5e6, Some(1.5e6), Some(2.5e6)), 2e6),
+        // A tie within bounds that keep both goes to the lower, and to the upper when the lower is excluded.
+        (near(2.5e6, Some(2e6), Some(3e6)), 2e6),
+        (near(2.5e6, Some(2.1e6), None), 3e6),
+        // A bound a hair off a grid value names it (SB-6a).
+        (near(1e6, Some(3e6 * (1.0 + 1e-13)), None), 3e6),
+    ] {
+        assert_eq!(rate(constraint.clone()), Ok(want), "{constraint}");
+    }
+    let none = rate(near(3e6, Some(3.5e6), Some(4.5e6))).unwrap_err();
+    assert_eq!(none, "RM-8: no grid value satisfies nearest to 3000000.0, between 3500000.0 and 4500000.0");
+    assert!(rate(near(2e6, Some(3e6), Some(2e6))).unwrap_err().starts_with("RM-8: no grid value satisfies"), "bounds in the wrong order");
+    for outside in [0.5e6, 6e6] {
+        assert_eq!(rate(near(outside, None, None)).unwrap_err(), format!("RM-8: {outside} is outside 1000000..5000000"));
+        assert!(rate(near(outside, Some(1e6), Some(5e6))).unwrap_err().contains("is outside"), "bounds do not admit a value outside the range");
+    }
+    assert!(rate(Constraint::Nearest { value: Scalar::from("fast"), min: None, max: None }).unwrap_err().starts_with("RM-4: "));
+    assert!(rate(Constraint::Nearest { value: num(2e6), min: Some(Scalar::from("low")), max: None }).unwrap_err().starts_with("RM-4: "));
+    // `ideal`'s whole-hertz grid rounds what `eq` refuses, the lower of two equally near.
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000);
+    for (asked, want) in [(1_000_000.5, 1e6), (1_000_000.6, 1_000_001.0), (1_000_000.4, 1e6)] {
+        assert_eq!(chosen(&ideal, "radio.rx.s0.sample_rate_hz", near(asked, None, None)), Ok(want), "{asked}");
+    }
+    // Around zero and past 2^52, where half a hertz is lost to rounding.
+    grid.rates = Grid::Integer { lo: -1, hi: 1 << 53 };
+    let odd = (1_i64 << 52) + 1;
+    for (value, want) in [(num(0.4), 0.0), (num(-0.4), 0.0), (num(-0.499_999_999_999_999_94), 0.0), (num(-0.5), -1.0), (Scalar::from(odd), odd as f64)] {
+        let got = chosen(&grid, "radio.rx.s0.sample_rate_hz", Constraint::Nearest { value: value.clone(), min: None, max: None }).unwrap();
+        assert_eq!(got.to_bits(), f64::to_bits(want), "{value}: {got}");
+    }
+    // Frequency and gain: the step grids.
+    let owner = owner_description();
+    assert_eq!(chosen(&owner, "radio.rx.c0.gain_db", near(20.25, None, None)), Ok(20.0));
+    assert_eq!(chosen(&owner, "radio.rx.c0.gain_db", near(20.25, Some(20.1), None)), Ok(20.5));
+    assert_eq!(chosen(&owner, "radio.rx.c0.frequency_hz", near(2.45e9, None, Some(2.4e9))), Ok(2.4e9));
+}
+
+#[test]
+fn rm_08_range_filters_and_never_chooses() {
+    let mut grid = owner_description();
+    grid.rates = Grid::Values(vec![1e6, 2e6, 3e6, 5e6]);
+    let rate = |constraint| chosen(&grid, "radio.rx.s0.sample_rate_hz", constraint);
+    assert_eq!(rate(between(Some(2.5e6), Some(4e6))), Ok(3e6));
+    assert_eq!(rate(between(Some(4e6), None)), Ok(5e6));
+    assert_eq!(rate(between(None, Some(1e6))), Ok(1e6));
+    assert_eq!(rate(between(Some(2e6), Some(3e6))).unwrap_err(), "RM-8: `range` only filters, and the device can take several values there, 2000000 to 3000000: ask `nearest` to choose one");
+    for several in [between(Some(2e6), None), between(None, Some(5e6)), between(None, None)] {
+        assert!(rate(several.clone()).unwrap_err().contains("`nearest`"), "{several}");
+    }
+    for empty in [between(Some(3.5e6), Some(4e6)), between(Some(3e6), Some(2e6)), between(Some(9e6), None)] {
+        assert!(rate(empty.clone()).unwrap_err().starts_with("RM-8: no grid value satisfies"), "{empty}");
+    }
+    // A continuous grid holds one value only when the bounds meet.
+    let ideal = Description::new(&Layout::Ideal { rx: 1, tx: 1 }, 2_000);
+    assert_eq!(chosen(&ideal, "radio.rx.c0.gain_db", between(Some(3.0), Some(3.0))), Ok(3.0));
+    assert!(chosen(&ideal, "radio.rx.c0.gain_db", between(Some(3.0), Some(3.5))).unwrap_err().contains("`nearest`"));
+    // A key the device declares with one value.
+    assert!(owner_description().coerce(&ResourceId::parse("dev").unwrap(), &request(&[("radio.full_duplex", Constraint::Present {})])).unwrap().rejected.is_empty());
+}
+
+#[test]
+fn rm_08_a_stream_s_bounds_are_integers() {
+    let description = owner_description();
+    for constraint in [near(0.5, None, None), between(Some(0.0), Some(0.0)), Constraint::Nearest { value: Scalar::Int(0), min: Some(num(0.0)), max: None }] {
+        let report = description.coerce(&ResourceId::parse("dev").unwrap(), &request(&[("radio.rx.c0.stream", constraint.clone())])).unwrap();
+        assert_eq!(rejection(&report, "radio.rx.c0.stream").reason, "RM-4: a channel's stream must be an integer", "{constraint}");
     }
 }

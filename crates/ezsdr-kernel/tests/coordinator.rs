@@ -21,7 +21,7 @@ use support::start_window::{
 };
 use support::{
     BookOn, Emission, FakeHostClock, FinishChecked, Probe, ProbeExecutor, RecordingSink, ScalarOnlyCheck, SimAuthority, SteppedProvider, TestLimitsCheck, TestLinkModule, TestProvider, WakeBooker,
-    mref, ns, run_checks, run_kinds, run_registry, run_registry_classed, run_registry_non_namespace_provider,
+    mref, ns, run_checks, run_kinds, run_registry, run_registry_classed, run_registry_non_namespace_provider, with_events_bound,
 };
 
 #[allow(dead_code)]
@@ -970,7 +970,8 @@ fn two_span_provider(probe: &Probe, estimate: Option<ezsdr_kernel::time::ClockEs
 
 #[test]
 fn rs_30_a_mark_in_a_later_span_marks_only_the_capture_that_holds_it() {
-    for estimate in [Some(estimate()), None] {
+    // With N = 1 the second event is omitted: B says `more`, and C gets its one mark all the same.
+    for (estimate, n) in [(Some(estimate()), 1_000), (None, 1_000), (Some(estimate()), 1), (None, 1)] {
         let (mut spec, profile) = output_docs();
         spec["policies"] = serde_json::json!({ "failure": { "test.custom": "mark_artifact" } });
         let probe = Probe::new();
@@ -982,7 +983,7 @@ fn rs_30_a_mark_in_a_later_span_marks_only_the_capture_that_holds_it() {
         // Clock 0 is X, clock 1 is Y, in the order the registry declared them.
         assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_clock_maps(&[&[(0, 0, 20)], &[(0, 10, 20), (1, 0, 10)], &[(1, 0, 10)]])));
         assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
-        let mut run = start_spec_run(&spec, &profile, assembly).unwrap();
+        let mut run = start_spec_run(&spec, &support::with_events_bound(profile, n), assembly).unwrap();
         let (x, y) = end_x_register_y(&clocks, root, estimate);
         assert_eq!((record_of(&clocks, "radio/rx").domain, clocks.sample_clock_record(x).map(|r| r.ended_at.is_some())), (y, Some(true)), "{estimate:?} premise: X ended, Y is the latest");
         let _ = run.advance_to(TimePoint::new(root, 1_600));
@@ -995,7 +996,9 @@ fn rs_30_a_mark_in_a_later_span_marks_only_the_capture_that_holds_it() {
             ticks
         };
         assert_eq!(marks_of(0), Vec::<i64>::new(), "{estimate:?} A: X's end is exclusive");
-        assert_eq!(marks_of(1), vec![1_000, 1_600], "{estimate:?} B: it holds both");
+        assert_eq!(marks_of(1), if n == 1 { vec![1_000] } else { vec![1_000, 1_600] }, "{estimate:?} B: it holds both");
+        assert_eq!(artifacts[1].marks.iter().map(|mark| mark.more).collect::<Vec<_>>(), if n == 1 { vec![true] } else { vec![false, false] }, "{estimate:?} B");
+        assert!(!artifacts[2].marks[0].more, "{estimate:?} C holds one");
         assert_eq!(marks_of(2), vec![1_600], "{estimate:?} C: Y only");
     }
 }
@@ -1285,7 +1288,7 @@ fn kc_07_a_validate_refusal_reads_as_a_sentence() {
         let run = start_spec_run(&spec, &profile, with_provider(assembly, "radio", "radio")).expect("entry creates a Run");
         failure(&run.finish_checked()).to_owned()
     };
-    let rejected = reason_of("test.count", serde_json::json!({ "kind": "min", "value": 9 }));
+    let rejected = reason_of("test.count", serde_json::json!({ "kind": "range", "min": 9 }));
     assert!(rejected.starts_with("KC-7: not admitted: radio test.count (at least 9): SB-7: "), "{rejected}");
     let violated = reason_of("test.grid", serde_json::json!({ "kind": "eq", "value": 40.0 }));
     assert!(violated.starts_with("KC-7: not admitted: test.limits: test.grid = 40.0: "), "{violated}");
@@ -1763,13 +1766,22 @@ fn kc_21_an_action_is_seen_at_its_admission_instant() {
 #[test]
 fn kc_25_an_admitted_update_changes_the_configuration() {
     let probe = Probe::new();
-    let mut run = session_with_provider(Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe)));
+    let slot: support::SinkSlot = Default::default();
+    let mut run = session_with_provider(Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).exposing_sink(slot.clone())));
     let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(3.0).unwrap(), at: None }, None).unwrap();
     // Item 3: one `SetParameter` compiles to exactly one request, so the entry
     // dispatches once; a compile that produced two requests would make this two.
     assert!(matches!(entry.outcome, Outcome::Admitted { dispatched, .. } if dispatched.len() == 1));
     assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("test.gain").unwrap()], Value::num(3.0).unwrap());
     assert!(probe.lines().iter().any(|line| line == "p:update:test.gain=3.0"));
+    // The Provider called `recv()` again, so the value counts as taken: a late refusal is only an event.
+    let Outcome::Admitted { dispatched, .. } =
+        &run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(4.0).unwrap(), at: None }, None).unwrap().outcome
+    else {
+        panic!()
+    };
+    refuse_through(&slot, dispatched[0]);
+    assert_eq!(run.effective()[&Ident::parse("radio").unwrap()][&Key::parse("test.gain").unwrap()], Value::num(4.0).unwrap());
     let _ = run.finish_checked();
 }
 
@@ -5824,9 +5836,11 @@ fn kc_24a_sweep_an_orderly_run_makes_no_supplied_call_under_a_lock() {
     let clock = WatchedClock::new(rig.host.clone(), log.clone());
     rig.assembly.authority = Box::new(WatchedAuthority::new(rig.assembly.authority, log.clone()));
     rig.assembly.host_clock = Arc::new(clock);
-    rig.assembly
-        .providers
-        .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 10, 1).registering_at_arm("radio/rx")));
+    // The Module's update is refused (value 2.0), so the sweep also covers `emit_refusal`.
+    rig.assembly.providers.insert(
+        Ident::parse("radio").unwrap(),
+        Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 10, 1).registering_at_arm("radio/rx").refusing(&[Value::num(2.0).unwrap()])),
+    );
     let slot: Arc<Mutex<Option<Arc<dyn ActionSubmitter>>>> = Arc::new(Mutex::new(None));
     // #135: the Executor also books three wakes through the coordinator's hold and cancels the second, so the sweep sees the wrapper's `schedule` and `cancel` too.
     let booker = WakeBooker::new("x", &probe, BookOn::FirstStep, &[1_000, 2_000, 3_000]).cancelling(1);
@@ -5880,9 +5894,10 @@ fn kc_24a_sweep_an_abort_run_makes_no_supplied_call_under_a_lock() {
     let clock = WatchedClock::new(rig.host.clone(), log.clone());
     rig.assembly.authority = Box::new(WatchedAuthority::new(rig.assembly.authority, log.clone()));
     rig.assembly.host_clock = Arc::new(clock);
-    rig.assembly
-        .providers
-        .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 10, 1).registering_at_arm("radio/rx")));
+    rig.assembly.providers.insert(
+        Ident::parse("radio").unwrap(),
+        Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 10, 1).registering_at_arm("radio/rx").refusing(&[Value::num(2.0).unwrap()])),
+    );
     let slot: Arc<Mutex<Option<Arc<dyn ActionSubmitter>>>> = Arc::new(Mutex::new(None));
     rig.assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).sharing_submitter(slot.clone()).submitting(sweep_module_update())));
     let run = start_spec_run(&spec, &profile, rig.assembly).expect("the fixture Run starts");
@@ -6323,7 +6338,7 @@ fn unrecorded_fields(text: &str) -> Vec<String> {
             let (name, ty) = line.trim_start_matches("pub(super) ").split_once(':')?;
             let ty = ty.trim();
             let holds_lock = ["Mutex<", "RwLock<", "Condvar"].iter().any(|lock| ty.contains(lock));
-            let known = ty.starts_with("Locked<") || (NON_LOCK_FIELDS.iter().any(|prefix| ty.starts_with(prefix)) && !holds_lock) || RAW_MUTEX_FIELDS.contains(&name);
+            let known = ty.starts_with("Locked<") || ty.starts_with("Arc<Locked<") || (NON_LOCK_FIELDS.iter().any(|prefix| ty.starts_with(prefix)) && !holds_lock) || RAW_MUTEX_FIELDS.contains(&name);
             (!known).then(|| name.to_owned())
         })
         .collect()
@@ -6721,23 +6736,153 @@ fn kc_32_the_notice_reacts_and_is_the_cause_when_it_ends_the_run() {
     support::assert_row_identity(&manifest);
 }
 
-#[test]
-fn kc_31_an_omitted_mark_artifact_leaves_no_mark() {
-    // S7: five error bodies on the fallback row, whose reaction is `mark_artifact`, N = 2: the two delivered mark the open artifact; the three omitted do not.
-    let (spec, profile) = output_docs();
+/// A Spec Run with N = `n`: the Provider emits `errors` at tick 150 and the Sink returns one artifact per span, or one with no map.
+fn run_marking(n: u64, failure: serde_json::Value, errors: Vec<Emission>, spans: &[(i64, i64)]) -> Manifest {
+    let (mut spec, profile) = output_docs();
+    if !failure.is_null() {
+        spec["policies"] = serde_json::json!({ "failure": failure });
+    }
     let probe = Probe::new();
     let mut assembly = rig(Pacing::FreeRunning).assembly;
-    let errors = (1..=5).map(|i| vendor("vendor.err", Severity::Error).at_time(100 + i)).collect();
     assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).emitting_sequence(150, errors).with_wakeups(&[150])));
-    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_spans(&[(100, 200)])));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_spans(spans)));
     assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
-    let mut run = start_spec_run(&spec, &support::with_events_bound(profile, 2), assembly).unwrap();
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile, n), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 160)).unwrap();
+    run.finish_checked()
+}
+
+/// Each artifact's marks as `(kind, ticks, more)`, in the list's order.
+fn marks_of(manifest: &Manifest) -> Vec<Vec<(String, i64, bool)>> {
+    let marks =
+        |artifact: &ezsdr_kernel::manifest::ArtifactRef| artifact.marks.iter().map(|mark| (mark.kind.as_str().to_owned(), mark.time.ticks_in(mark.time.domain()).unwrap(), mark.more)).collect();
+    manifest.artifacts[&Ident::parse("rec").unwrap()].iter().map(marks).collect()
+}
+
+fn errors_at(ticks: &[i64]) -> Vec<Emission> {
+    ticks.iter().map(|tick| vendor("vendor.err", Severity::Error).at_time(*tick)).collect()
+}
+
+fn err(tick: i64, more: bool) -> (String, i64, bool) {
+    ("vendor.err".to_owned(), tick, more)
+}
+
+#[test]
+fn kc_31_an_omitted_mark_artifact_still_marks() {
+    // RS-30: N delivered marks and no `more`; one body more, `more` on the last.
+    let manifest = run_marking(2, serde_json::Value::Null, errors_at(&[101, 102]), &[(100, 200)]);
+    assert_eq!(marks_of(&manifest), [[err(101, false), err(102, false)]]);
+    let manifest = run_marking(2, serde_json::Value::Null, errors_at(&[101, 102, 103]), &[(100, 200)]);
+    assert_eq!(marks_of(&manifest), [[err(101, false), err(102, true)]]);
+    assert_eq!(tally(fallback_row(&manifest)), (3, 0, 1));
+}
+
+#[test]
+fn rs_30_an_artifact_wholly_past_the_bound_still_gets_one_mark_of_each_kind() {
+    let manifest = run_marking(2, serde_json::Value::Null, errors_at(&[101, 102, 310, 511, 510]), &[(100, 200), (300, 400), (500, 600), (700, 800)]);
+    assert_eq!(marks_of(&manifest), [vec![err(101, false), err(102, false)], vec![err(310, false)], vec![err(510, true)], vec![]]);
+    // An artifact with no map takes every mark, the omitted ones too.
+    let manifest = run_marking(2, serde_json::Value::Null, errors_at(&[101, 102, 310]), &[]);
+    assert_eq!(marks_of(&manifest), [[err(101, false), err(102, true)]]);
+}
+
+#[test]
+fn rs_30_an_omitted_event_of_another_reaction_leaves_nothing() {
+    let manifest = run_marking(1, serde_json::json!({ "test.custom": "continue" }), (1..=3).map(nth_custom).collect(), &[(100, 200)]);
+    assert_eq!(marks_of(&manifest), [[]]);
+    assert_eq!(tally(counter(&manifest, &support::node_source("radio"), "test.custom")), (3, 0, 2));
+}
+
+#[test]
+fn rs_30_omitted_kinds_nobody_registered_past_sixty_four_share_one_mark() {
+    // N = 1 on the shared fallback row: `vendor.k0` is delivered, k1..k66 omitted; k1..k64 keep their names.
+    let errors = (0..67).map(|i| vendor(&format!("vendor.k{i}"), Severity::Error).at_time(101)).collect();
+    let marks = marks_of(&run_marking(1, serde_json::Value::Null, errors, &[(100, 200)])).remove(0);
+    assert_eq!(marks.len(), 66, "{marks:?}");
+    let shared: Vec<_> = marks.iter().filter(|mark| mark.2 || mark.0 == "vendor.k65").collect();
+    assert_eq!(shared, [&(EventKind::UNFORESEEN.to_owned(), 101, true)]);
+}
+
+#[test]
+fn rs_30_one_more_on_the_last_entry_after_a_second_source_and_a_spared_answer() {
+    // N = 1: the radio's second body is omitted; a second source of the same kind and then the scheduled Action's answer are delivered after it.
+    let (mut spec, profile) = output_docs();
+    spec["policies"] = serde_json::json!({ "failure": { "test.custom": "mark_artifact" } });
+    add_schedule(&mut spec, "radio", 200, serde_json::json!({ "kind": "update_parameter", "target": serde_json::to_value(support::target("radio")).unwrap(), "key": "test.gain", "value": 7.0 }));
+    let emissions = vec![nth_custom(1), nth_custom(2), nth_custom(3).at_node("other")];
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(first_round_provider(emissions).answering(&[("test.custom", Severity::Info)]).declaring("radio/rx", 1, 1)));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_spans(&[])));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    let mut run = start_spec_run(&spec, &support::with_events_bound(profile, 1), assembly).unwrap();
+    let root = run.now().domain();
+    run.advance_to(TimePoint::new(root, 250)).unwrap();
+    let manifest = run.finish_checked();
+    assert_eq!(answers_to(&manifest, "test.custom", ActionId(1)), 1, "{:?}", manifest.events.delivered);
+    let more: Vec<bool> = manifest.artifacts[&Ident::parse("rec").unwrap()][0].marks.iter().filter(|mark| mark.kind.as_str() == "test.custom").map(|mark| mark.more).collect();
+    assert_eq!(more, [false, false, true], "{:?}", manifest.events.delivered);
+}
+
+#[test]
+fn rs_30_a_body_omitted_at_the_cut_is_counted_once() {
+    // N = 1: step 6 parks at the cut and is abandoned, and the assembly's cut delivers one body and omits one (that the resumed step 6 adds nothing is `rs_35_an_abandoned_step_6_resumed_after_the_assembly_s_cut_applies_no_reaction`).
+    let park = gate();
+    let _release = OpenOnDrop(park.clone());
+    let manifest = finish_with_emission_at_the_cut(1, Some(park), |sink, source, root| {
+        for tick in [160, 310] {
+            let event = Event { source: source.clone(), time: TimePoint::new(root, tick), severity: Severity::Warning, kind: EventKind::parse("test.custom").unwrap(), payload: serde_json::json!({}) };
+            sink.emit_control(event).expect("the view emits");
+        }
+    });
+    let custom = |tick| ("test.custom".to_owned(), tick, false);
+    let mut marks = marks_of(&manifest);
+    marks.iter_mut().for_each(|list| list.retain(|mark| mark.0 == "test.custom"));
+    assert_eq!(marks, [[custom(160)], [custom(310)]]);
+}
+
+#[test]
+fn rs_30_a_sink_that_returns_after_the_artifacts_are_taken_leaves_none_unmarked() {
+    let (spec, profile) = output_docs();
+    let probe = Probe::new();
+    let held = gate();
+    let _release = OpenOnDrop(held.clone());
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).emitting_sequence(150, errors_at(&[101, 102])).with_wakeups(&[150])));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe).returning_spans(&[(100, 200)]).wedging_stop(held.clone())));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    let returned = Arc::new(AtomicBool::new(false));
+    let hook = {
+        let (held, returned) = (held.clone(), returned.clone());
+        move |probe: &start_probe::Probe| {
+            let (held, returned, run) = (held.clone(), returned.clone(), probe.clone());
+            probe.on_marked(move || {
+                open(&held);
+                let begun = std::time::Instant::now();
+                while run.read().is_some_and(|reading| reading.artifacts_len == 0) && begun.elapsed() < std::time::Duration::from_secs(10) {
+                    std::thread::yield_now();
+                }
+                returned.store(run.read().is_some_and(|reading| reading.artifacts_len == 1), Ordering::SeqCst);
+            });
+        }
+    };
+    let started = start_on_worker(
+        &probe,
+        move |point, p| {
+            if point == start_probe::Point::Entered {
+                hook(p);
+            }
+        },
+        move || start_spec_run(&spec, &support::with_events_bound(profile, 1), assembly),
+    );
+    let mut run = started.finish();
     let root = run.now().domain();
     run.advance_to(TimePoint::new(root, 160)).unwrap();
     let manifest = run.finish_checked();
-    let marks = &manifest.artifacts[&Ident::parse("rec").unwrap()][0].marks;
-    assert_eq!(marks.iter().map(|mark| mark.time.ticks_in(root).unwrap()).collect::<Vec<_>>(), [101, 102]);
-    assert_eq!(tally(fallback_row(&manifest)), (5, 0, 3));
+    assert!(returned.load(Ordering::SeqCst), "the Sink returned while the assembly was between taking and writing");
+    let written = manifest.artifacts.values().flatten();
+    assert!(written.clone().all(|artifact| !artifact.marks.is_empty()), "{:?}", written.collect::<Vec<_>>());
 }
 
 #[test]
@@ -7318,14 +7463,18 @@ fn rs_35_an_abandoned_step_6_resumed_after_the_assembly_s_cut_applies_no_reactio
 
 /// A Spec Run whose artifact `rec` spans ticks 100..200 (and a second 300..400) and whose `test.custom` marks the artifact; the cut hook emits one such body stamped 160 in the primary root, after step 5 and before the cut drains it, and parks on `park` when given (RS-8a then abandons step 6 and the assembly makes the cut).
 fn finish_with_a_mark_at_the_cut(park: Option<support::start_window::Gate>) -> Manifest {
-    finish_with_emission_at_the_cut(park, |sink, source, root| {
+    finish_with_emission_at_the_cut(1_000, park, |sink, source, root| {
         let event = Event { source, time: TimePoint::new(root, 160), severity: Severity::Warning, kind: EventKind::parse("test.custom").unwrap(), payload: serde_json::json!({}) };
         sink.emit_control(event).expect("the view emits");
     })
 }
 
 /// [`finish_with_a_mark_at_the_cut`] with `emit` as what the cut hook emits through the Provider's view (its source, and the primary root).
-fn finish_with_emission_at_the_cut(park: Option<support::start_window::Gate>, emit: impl Fn(Arc<dyn ezsdr_kernel::event::EventSink>, EventSource, ClockDomainId) + Send + Sync + 'static) -> Manifest {
+fn finish_with_emission_at_the_cut(
+    n: u64,
+    park: Option<support::start_window::Gate>,
+    emit: impl Fn(Arc<dyn ezsdr_kernel::event::EventSink>, EventSource, ClockDomainId) + Send + Sync + 'static,
+) -> Manifest {
     let (mut spec, profile) = output_docs();
     spec["policies"] = serde_json::json!({ "failure": { "test.custom": "mark_artifact" } });
     let probe = Probe::new();
@@ -7357,7 +7506,7 @@ fn finish_with_emission_at_the_cut(park: Option<support::start_window::Gate>, em
                 (hook.take().expect("Entered is reached once"))(p);
             }
         },
-        move || start_spec_run(&spec, &profile, assembly),
+        move || start_spec_run(&spec, &support::with_events_bound(profile, n), assembly),
     );
     let mut run = started.finish();
     let _ = run.advance_to(TimePoint::new(root, 160));
@@ -7377,7 +7526,7 @@ fn assert_marked_only_the_first_artifact(manifest: &Manifest) {
 #[test]
 fn rs_30_the_cut_s_own_events_dropped_marks_the_artifact_open_at_its_instant() {
     // The cut drains a ring the hook overfilled, so the cut itself delivers an `EVENTS_DROPPED` (reaction `mark_artifact`, RS-28) stamped with its instant, 160: the artifact spanning 100..200 holds that mark, the one spanning 300..400 does not.
-    let manifest = finish_with_emission_at_the_cut(None, |sink, source, _| {
+    let manifest = finish_with_emission_at_the_cut(1_000, None, |sink, source, _| {
         let noise = sink.resolve(&source, &EventKind::parse("test.custom").unwrap()).expect("resolves");
         for _ in 0..=ezsdr_kernel::coordinator::EVENT_RING_DEPTH {
             sink.emit(noise, TimePoint::new(ClockDomainId::HOST_MONOTONIC, 777), Severity::Info, &[]).expect("emits");
@@ -8423,4 +8572,272 @@ fn kc_45_components_are_what_was_reported() {
     never["resources"]["radio"]["requires"]["test.count"]["value"] = serde_json::json!(3);
     assert!(never["graph"]["components"]["c1"]["impl"]["hash"].is_string(), "the Spec writes a hash");
     assert_eq!(names(&run(&never, TestProvider::new("radio", 2))), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------- a refused update leaves the configuration (KC-27)
+
+/// Refuses `id` through an exposed `ctx.events`, as its Module would.
+fn refuse_through(slot: &support::SinkSlot, id: ActionId) {
+    let (events, source) = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("prepared");
+    let event = Event {
+        source,
+        time: TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0),
+        severity: Severity::Info,
+        kind: EventKind::parse("test.custom").unwrap(),
+        payload: serde_json::json!({ "action": id.0 }),
+    };
+    events.emit_refusal(id, event).expect("test: a refusal is emitted");
+}
+
+/// A radio that can be asked for `test.gain` at connect.
+fn gain_radio() -> TestProvider {
+    let gain = |x| Scalar::Num(ezsdr_kernel::spec::Finite::new(x).unwrap());
+    TestProvider::new("radio", 2).with_declared("test.gain", ezsdr_kernel::spec::CapabilityValue::Range { min: gain(0.0), max: gain(100.0) })
+}
+
+fn num(x: f64) -> Value {
+    Value::num(x).unwrap()
+}
+
+fn radio_value(run: &ezsdr_kernel::coordinator::RunHandle, key: &str) -> Option<Value> {
+    run.effective()[&Ident::parse("radio").unwrap()].get(&Key::parse(key).unwrap()).cloned()
+}
+
+fn set(run: &mut ezsdr_kernel::coordinator::RunHandle, key: &str, value: f64) -> Outcome {
+    run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key).unwrap(), value: num(value), at: None }, None).unwrap().outcome
+}
+
+fn update(key: &str, value: f64, class: UpdateClass) -> Action {
+    Action::UpdateParameter { target: support::target("radio"), key: Key::parse(key).unwrap(), value: num(value), class, at: None }
+}
+
+fn gain_requested(gain: f64) -> ezsdr_kernel::session::InitialRequests {
+    [(Ident::parse("radio").unwrap(), [(Key::parse("test.gain").unwrap(), Scalar::Num(ezsdr_kernel::spec::Finite::new(gain).unwrap()))].into_iter().collect())].into_iter().collect()
+}
+
+#[test]
+fn kc_27_a_refused_update_leaves_the_configuration() {
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", gain_radio(), &probe).refusing(&[num(3.0)])));
+    let mut run = connect(&profile_one(), &gain_requested(1.0), assembly).unwrap();
+    assert_eq!(radio_value(&run, "test.gain"), Some(num(1.0)), "premise: v0");
+    let outcome = set(&mut run, "test.gain", 3.0);
+    assert!(matches!(outcome, Outcome::Admitted { .. }), "the Kernel admitted it: {outcome:?}");
+    assert_eq!(radio_value(&run, "test.gain"), Some(num(1.0)));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_27_a_refused_first_value_leaves_no_key() {
+    let probe = Probe::new();
+    let mut run = session_with_provider(Box::new(SteppedProvider::new("p", gain_radio(), &probe).refusing(&[num(3.0)])));
+    assert_eq!(radio_value(&run, "test.gain"), None, "premise: no value");
+    set(&mut run, "test.gain", 3.0);
+    assert_eq!(radio_value(&run, "test.gain"), None);
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_27_two_updates_in_flight() {
+    // A schedule books two updates of one key and one of another at T0, one batch.
+    let entry = |key: &str, value: f64| {
+        serde_json::json!({ "at": { "clock": "radio", "offset_ticks": 0 },
+            "action": { "kind": "update_parameter", "target": serde_json::to_value(support::target("radio")).unwrap(), "key": key, "value": value } })
+    };
+    let cases: [(&[f64], f64); 4] = [(&[2.0], 3.0), (&[3.0], 2.0), (&[2.0, 3.0], 1.0), (&[], 3.0)];
+    for (refused, want) in cases {
+        let mut spec = spec_one();
+        spec["resources"]["radio"]["requires"]["test.gain"] = serde_json::json!({ "kind": "eq", "value": 1.0 });
+        spec["schedule"] = serde_json::json!([entry("test.gain", 2.0), entry("test.gain", 3.0), entry("test.grid", 4.0)]);
+        let probe = Probe::new();
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.registry = run_registry_classed();
+        let refused: Vec<Value> = refused.iter().map(|x| num(*x)).collect();
+        assembly
+            .providers
+            .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", gain_radio(), &probe).declaring("radio/rx", 10, 1).registering_at_arm("radio/rx").refusing(&refused)));
+        let run = start_spec_run(&spec, &profile_one(), assembly).expect("the fixture Run starts");
+        assert_eq!((radio_value(&run, "test.gain"), radio_value(&run, "test.grid")), (Some(num(want)), Some(num(4.0))), "refused {refused:?}: {:?} {:?}", run.state(), probe.lines());
+        let _ = run.finish_checked();
+    }
+}
+
+/// A Session with a fed Sink and an Island on `exec`: a Module's updates reach a Provider that may hold one unfinished, which a Session's call would wait for.
+fn held_session(probe: &Probe, provider: SteppedProvider, executor: ProbeExecutor, sink_slot: &support::SinkSlot, mut assembly: Assembly) -> ezsdr_kernel::coordinator::RunHandle {
+    let mut sink = RecordingSink::new("rec", probe);
+    sink.exposed = Some(sink_slot.clone());
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(sink));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(probe)));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(executor));
+    connect_session_spec(&island_profile(), &gain_requested(1.0), Some(&serde_json::json!({ "version": 1, "graph": c1_graph() })), assembly).expect("the session_spec parses")
+}
+
+fn step_on(run: &mut ezsdr_kernel::coordinator::RunHandle, root: ClockDomainId, ticks: i64) {
+    run.advance_to(TimePoint::new(root, ticks)).expect("advances");
+}
+
+/// The id the Executor's submission was given.
+fn submitted_id(probe: &Probe) -> ActionId {
+    ActionId(probe.lines().iter().find_map(|line| line.strip_prefix("x:submit:ok:").and_then(|n| n.parse().ok())).expect("the Module update was admitted"))
+}
+
+#[test]
+fn kc_27_a_refusal_by_another_instance_changes_nothing() {
+    let probe = Probe::new();
+    let Rig { root, assembly, .. } = rig(Pacing::FreeRunning);
+    let hold = gate();
+    let slot: support::SinkSlot = Default::default();
+    let provider = SteppedProvider::new("p", gain_radio(), &probe).holding(num(2.0), hold.clone());
+    let executor = ProbeExecutor::new("x", &probe).submitting(update("test.gain", 2.0, UpdateClass::HardwareTimed));
+    let mut run = held_session(&probe, provider, executor, &slot, assembly);
+    step_on(&mut run, root, 10);
+    assert_eq!(radio_value(&run, "test.gain"), Some(num(2.0)), "premise: the update is shown while the Provider holds it");
+    refuse_through(&slot, submitted_id(&probe));
+    assert_eq!(radio_value(&run, "test.gain"), Some(num(2.0)), "a Sink is not the update's target");
+    // Left held: the update is never finished, stays shown, and the Run ends normally.
+    step_on(&mut run, root, 20);
+    assert!(run.events(0).iter().any(|event| event.kind.as_str() == "test.custom"), "its event is delivered all the same: {:?}", run.events(0));
+    assert_eq!(radio_value(&run, "test.gain"), Some(num(2.0)));
+    let manifest = run.finish_checked();
+    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} });
+}
+
+/// Refuses `test.gain` of 10 or more together with `test.grid` of 10 or more, and records the effective `test.gain` it was shown with each proposal.
+struct Tie(ezsdr_kernel::spec::Namespace, Arc<Mutex<Vec<Option<Value>>>>);
+
+impl ezsdr_kernel::binding::AdmissionCheck for Tie {
+    fn section(&self) -> &ezsdr_kernel::spec::Namespace {
+        &self.0
+    }
+    fn stages(&self) -> &[ezsdr_kernel::binding::CheckStage] {
+        &[ezsdr_kernel::binding::CheckStage::Runtime]
+    }
+    fn check(
+        &self,
+        _section: &serde_json::Value,
+        effective: &BTreeMap<Ident, BTreeMap<Key, Value>>,
+        proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>,
+        _stage: ezsdr_kernel::binding::CheckStage,
+    ) -> Vec<ezsdr_kernel::binding::Violation> {
+        let of = |map: &BTreeMap<Ident, BTreeMap<Key, Value>>, key: &str| map.values().find_map(|values| values.get(&Key::parse(key).unwrap()).cloned());
+        let large = |value: Option<Value>| matches!(value, Some(Value::Scalar(Scalar::Num(x))) if x.get() >= 10.0);
+        let held = of(effective, "test.gain");
+        self.1.lock().unwrap().push(held.clone());
+        (of(proposed, "test.grid").is_some() && large(of(proposed, "test.grid")) && large(held))
+            .then(|| ezsdr_kernel::binding::Violation { check: ns("test.tie"), key: None, requested: None, reason: "test.tie: gain and grid".to_owned() })
+            .into_iter()
+            .collect()
+    }
+}
+
+type Seen = Arc<Mutex<Vec<Option<Value>>>>;
+
+/// A Run's parts with `Tie` registered, its root and what `Tie` was shown.
+fn tied() -> (ClockDomainId, Assembly, Seen) {
+    let Rig { root, mut assembly, .. } = rig(Pacing::FreeRunning);
+    let seen: Seen = Default::default();
+    assembly.registry = run_registry_classed();
+    assembly.checks.register(Arc::new(Tie(ns("test.tie"), seen.clone())));
+    (root, assembly, seen)
+}
+
+#[test]
+fn kc_27_a_later_check_judges_the_value_shown() {
+    for refused in [true, false] {
+        let (_, mut assembly, seen) = tied();
+        let mut profile = profile_one();
+        profile["environment"] = serde_json::json!({ "test.tie": {} });
+        let probe = Probe::new();
+        let provider = SteppedProvider::new("p", gain_radio(), &probe);
+        assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(if refused { provider.refusing(&[num(12.0)]) } else { provider }));
+        let mut run = connect(&profile, &gain_requested(1.0), assembly).unwrap();
+        set(&mut run, "test.gain", 12.0);
+        // Taken or refused, and nothing dispatched since.
+        let outcome = set(&mut run, "test.grid", 12.0);
+        assert_eq!(matches!(outcome, Outcome::Admitted { .. }), refused, "refused {refused}: {outcome:?}");
+        assert_eq!(seen.lock().unwrap().last().unwrap(), &Some(num(if refused { 1.0 } else { 12.0 })), "what the check was offered");
+        let _ = run.finish_checked();
+    }
+    // The same value sent by a Module is judged through another copy of the configuration.
+    let (root, mut assembly, seen) = tied();
+    let probe = Probe::new();
+    let mut island = island_profile();
+    island["environment"] = serde_json::json!({ "test.tie": {} });
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", gain_radio(), &probe)));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe)));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting_at(100, update("test.grid", 12.0, UpdateClass::Cold))));
+    let mut run = connect_session_spec(&island, &gain_requested(1.0), Some(&serde_json::json!({ "version": 1, "graph": c1_graph() })), assembly).unwrap();
+    set(&mut run, "test.gain", 12.0);
+    step_on(&mut run, root, 200);
+    assert!(probe.lines().iter().any(|line| line.starts_with("x:submit:err:test.tie")), "{:?}", probe.lines());
+    assert_eq!(seen.lock().unwrap().last().unwrap(), &Some(num(12.0)));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_27_a_session_value_is_judged_with_an_update_in_flight() {
+    let (root, mut assembly, seen) = tied();
+    let probe = Probe::new();
+    let hold = gate();
+    let provider = SteppedProvider::new("p", gain_radio(), &probe).holding(num(12.0), hold.clone()).refusing(&[num(12.0)]);
+    let executor = ProbeExecutor::new("x", &probe).submitting(update("test.gain", 12.0, UpdateClass::HardwareTimed));
+    let mut island = island_profile();
+    island["environment"] = serde_json::json!({ "test.tie": {} });
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
+    assembly.sinks.insert(Ident::parse("rec").unwrap(), Box::new(RecordingSink::new("rec", &probe)));
+    assembly.links.insert(mref("ezsdr.test.link"), Box::new(TestLinkModule::new(&probe)));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(executor));
+    let mut run = connect_session_spec(&island, &gain_requested(1.0), Some(&serde_json::json!({ "version": 1, "graph": c1_graph() })), assembly).unwrap();
+    step_on(&mut run, root, 10);
+    // The Ceiling: judged with the value still in flight.
+    let outcome = set(&mut run, "test.grid", 12.0);
+    assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
+    assert_eq!(seen.lock().unwrap().last().unwrap(), &Some(num(12.0)));
+    open(&hold);
+    step_on(&mut run, root, 20);
+    assert!(run.events(0).iter().any(|event| event.kind.as_str() == "test.custom"), "the refusal was made");
+    let outcome = set(&mut run, "test.grid", 12.0);
+    assert!(matches!(outcome, Outcome::Admitted { .. }), "{outcome:?}");
+    assert_eq!(seen.lock().unwrap().last().unwrap(), &Some(num(1.0)));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_25_a_refusal_cannot_precede_its_record() {
+    let probe = Probe::new();
+    let hook: Arc<Mutex<Option<start_probe::Probe>>> = Default::default();
+    let found = hook.clone();
+    let installed = start_probe::install(move |_, probe| *found.lock().unwrap() = Some(probe.clone()));
+    let mut run = session_with_provider(Box::new(SteppedProvider::new("p", gain_radio(), &probe)));
+    drop(installed);
+    let held: Arc<Mutex<Vec<bool>>> = Default::default();
+    let record = held.clone();
+    hook.lock().unwrap().clone().expect("a start point was reached").on_update_pushed(move |held| record.lock().unwrap().push(held));
+    set(&mut run, "test.gain", 3.0);
+    assert_eq!(*held.lock().unwrap(), [true], "the configuration lock is held from the push to the record");
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_27_a_refusal_whose_event_is_cut_still_restores() {
+    // A Module's id is not answerable (RS-34b), so at a bound of 1 the second refusal's event is omitted.
+    let (spec, profile) = executor_docs();
+    let mut spec = spec;
+    spec["resources"]["radio"]["requires"]["test.gain"] = serde_json::json!({ "kind": "eq", "value": 1.0 });
+    let profile = with_events_bound(profile, 1);
+    let probe = Probe::new();
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", gain_radio(), &probe).refusing(&[num(2.0), num(3.0)])));
+    assembly.executors.insert(
+        Ident::parse("exec").unwrap(),
+        Box::new(ProbeExecutor::new("x", &probe).submitting(update("test.gain", 2.0, UpdateClass::HardwareTimed)).then_submitting(update("test.gain", 3.0, UpdateClass::HardwareTimed))),
+    );
+    let run = start_spec_run(&spec, &profile, assembly).expect("the fixture Run starts");
+    assert_eq!(radio_value(&run, "test.gain"), Some(num(1.0)), "{:?}", probe.lines());
+    let manifest = run.finish_checked();
+    let row = manifest.events.counters.iter().find(|row| row.kind.as_str() == "test.custom" && row.count == 2).expect("both refusals were counted");
+    assert_eq!(row.omitted, 1, "premise: one body was cut; {row:?}");
 }

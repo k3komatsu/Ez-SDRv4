@@ -29,7 +29,7 @@ def main(quick=False, runs_dir=None, figures=True):
     x = (0.5 * np.exp(1j * np.pi * k * k / L)).astype(np.complex64)
     prof, expect = profile("timed_loopback", runs_dir)
     peaks, captures = [], []
-    with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream([0], gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream([0], gain={0: tx_gain_db()})}) as sdr:
+    with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream(0, gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream(0, gain={0: tx_gain_db()})}) as sdr:
         rate = float(sdr.rx.sample_rate)
         for _ in range(reps):
             t = sdr.after(0.05)  # an instant ahead of the Run's clock: the same TimePoint books the burst and the capture

@@ -35,7 +35,7 @@ def session(finished: dict) -> ezsdr.Session:
     connection = Mock()
     connection.abandoned = False
     connection.call.return_value = ({"manifest": finished, "path": "/r/manifest.json"}, b"")
-    connected = {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": AT, "now": AT, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "effective": {}}
+    connected = {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": AT, "now": AT, "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "event_kinds": [], "effective": {}}
     return ezsdr.Session(connection, connected)
 
 

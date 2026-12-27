@@ -38,6 +38,7 @@ pub(crate) fn expand(
             let by_name = if direction == "rx" { &table.rx } else { &table.tx };
             for (stream, number) in streams.iter().zip(&numbers) {
                 let channels = channels_of(stream, count, &mut in_stream, by_name)?;
+                ascending(direction, stream, *number, &channels)?;
                 if let Some(name) = &stream.name {
                     (if direction == "rx" { &mut given.rx } else { &mut given.tx }).insert(name.clone(), *number);
                 }
@@ -128,6 +129,34 @@ fn channels_of(stream: &StreamInit, count: u32, seen: &mut BTreeSet<u32>, by_nam
         channels.push(number);
     }
     Ok(channels)
+}
+
+/// A stream's rows are in ascending channel number (RM-3), so a list written in another order is refused, not reordered (EA-10a).
+fn ascending(direction: &str, stream: &StreamInit, number: u32, channels: &[u32]) -> Result<(), String> {
+    let mut order: Vec<usize> = (0..channels.len()).collect();
+    order.sort_by_key(|&i| channels[i]);
+    if order.iter().enumerate().all(|(place, &i)| place == i) {
+        return Ok(());
+    }
+    let written = |i: usize| match &stream.channels[i] {
+        ChannelRef::Number(number) => number.to_string(),
+        ChannelRef::Name(name) => format!("'{name}'"),
+    };
+    let list = |items: Vec<String>| format!("[{}]", items.join(", "));
+    let label = stream.name.as_ref().map_or_else(|| number.to_string(), |name| format!("'{name}'"));
+    let given = list((0..channels.len()).map(written).collect());
+    let numbers = if stream.channels.iter().any(|c| matches!(c, ChannelRef::Name(_))) { format!(" (channel numbers {channels:?})") } else { String::new() };
+    let sorted = list(order.iter().map(|&i| written(i)).collect());
+    let other = if direction == "rx" {
+        // Row `k` of what was written is row `asked[k]` of the result.
+        format!("index the result (y[{:?}])", (0..channels.len()).map(|k| order.iter().position(|&i| i == k).expect("a permutation")).collect::<Vec<_>>())
+    } else {
+        format!("index the waveform (x[{order:?}])")
+    };
+    Err(format!(
+        "EA-10: {direction} stream {label} lists its channels as {given}{numbers}, but a stream's rows are always in ascending channel number: write {sorted}. \
+         For another row order, {other} or reorder the {direction} list of the profile's selector, which numbers the channels"
+    ))
 }
 
 /// The channel a value's key names, which must be one of its stream's and valued once: a key is
