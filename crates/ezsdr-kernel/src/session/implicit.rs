@@ -64,7 +64,15 @@ pub fn implicit_spec(
         // would put a Kernel-owned vocabulary word where RS-12 asks only for "one
         // resource per binding with empty `requires`" (finding D21).
         if module.roles.contains(&Role::Provider) {
-            let provider = providers.get(name).ok_or_else(|| missing("Provider instance", name))?;
+            // KC-4: bindings of one description name one instance, whose one object is handed over under any of their names.
+            let provider = match providers.get(name) {
+                Some(provider) => provider,
+                None => {
+                    let own = crate::plan::binding_description(registry, binding)?;
+                    let mut same = profile.bindings.iter().filter(|(_, other)| crate::plan::binding_description(registry, other).is_ok_and(|description| description == own));
+                    same.find_map(|(other, _)| providers.get(other)).ok_or_else(|| missing("Provider instance", name))?
+                }
+            };
             let requires = initial.get(name).into_iter().flatten().map(|(key, value)| (key.clone(), Constraint::Eq { value: value.clone() })).collect();
             spec.resources.insert(name.clone(), ResourceReq { kind: provider.instance().tree.kind.clone(), requires });
         }

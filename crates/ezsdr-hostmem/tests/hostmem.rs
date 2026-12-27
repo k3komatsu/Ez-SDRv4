@@ -49,6 +49,16 @@ fn hd_02_a_released_slot_is_reused_and_a_held_one_is_not() {
 }
 
 #[test]
+fn hd_02_a_short_block_in_a_reused_slot_shows_no_old_bytes() {
+    let mut pool = HostPool::new(32);
+    let long = hosted_block(0, 4, 1, pool.fill(32, |bytes| bytes.fill(1)));
+    drop(long);
+    let short = hosted_block(4, 1, 1, pool.fill(8, |bytes| bytes.fill(2)));
+    assert_eq!(pool.slots(), 1, "the slot is reused");
+    assert_eq!(short.host_bytes(), Some(&[2u8; 8][..]), "SC-8: the block's own bytes, none of the slot's earlier ones");
+}
+
+#[test]
 fn hd_03_layout_round_trip() {
     let (channels, len) = (3_u16, 3_usize);
     let mut pool = HostPool::new(channels as usize * len * CF32_BYTES);
@@ -117,14 +127,14 @@ fn hd_03_interleave_equals_the_per_sample_definition() {
 /// `usize` is refused, not wrapped into a pass or a panic.
 #[test]
 fn hd_03_the_bound_is_exact_and_an_overflowing_one_is_refused() {
-    let (len, bps, to) = (4_usize, 4_usize, 2_usize);
-    for channels in 1_u16..=2 {
-        let needed = ((channels as usize - 1) * len + to) * bps;
-        let at = |n: usize| SampleBlock::new_host(header(0, len as u32, channels), HOST_MEMORY, vec![0u8; n].into(), 0).unwrap();
-        assert_eq!(interleave(&at(needed), bps, 0, to).len(), to * channels as usize * bps, "{channels} channels");
-        assert!(interleave(&at(needed - 1), bps, 0, to).is_empty(), "{channels} channels");
+    // A block holds `channels · len · producer` bytes (SC-8); the consumer asks for `bps` wide samples up to `to`, which ends at byte `((channels - 1) · len + to) · bps`.
+    for (channels, len, producer, bps, to, fits) in [(1_u16, 8_u32, 1_u32, 4_usize, 2_usize, true), (1, 7, 1, 4, 2, false), (2, 4, 3, 4, 2, true), (2, 5, 2, 3, 2, false)] {
+        let bytes = vec![0u8; channels as usize * len as usize * producer as usize];
+        let block = SampleBlock::new_host(header(0, len, channels), HOST_MEMORY, bytes.into(), producer).unwrap();
+        let expected = if fits { to * channels as usize * bps } else { 0 };
+        assert_eq!(interleave(&block, bps, 0, to).len(), expected, "{channels} channels, {len} samples of {producer} bytes read as {bps}");
     }
-    let one = SampleBlock::new_host(header(0, 2, 1), HOST_MEMORY, vec![1u8; 16].into(), 0).unwrap();
+    let one = SampleBlock::new_host(header(0, 2, 1), HOST_MEMORY, vec![1u8; 16].into(), 8).unwrap();
     for huge in [1_usize << 63, (1 << 63) + 1] {
         assert!(interleave(&one, huge, 0, 2).is_empty(), "bytes_per_sample {huge}");
         assert!(interleave(&one, huge, 1, 2).is_empty(), "bytes_per_sample {huge}");
@@ -140,7 +150,8 @@ fn hd_03_the_bound_is_exact_and_an_overflowing_one_is_refused() {
 #[test]
 fn hd_03_a_buffer_short_for_the_consumers_contract_reads_empty() {
     let bytes: Arc<[u8]> = vec![0u8; CF32_BYTES].into();
-    let short = SampleBlock::new_host(header(0, 1, 2), HOST_MEMORY, bytes, 0).unwrap();
+    let short = SampleBlock::new_host(header(0, 1, 2), HOST_MEMORY, bytes, 4).unwrap();
+    assert_eq!(short.host_bytes().map(<[u8]>::len), Some(CF32_BYTES));
     assert!(interleave(&short, CF32_BYTES, 0, 1).is_empty());
 
     // The same block read at the width it was built for is not short.

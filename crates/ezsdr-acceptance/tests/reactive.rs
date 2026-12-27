@@ -76,6 +76,8 @@ struct Ping<'a> {
     failure: Option<serde_json::Value>,
     /// Wraps the recorder Sink so that the mode of every `stop` it gets is kept in `SINK_STOPS`.
     spy_sink: bool,
+    /// Edits the Spec before the Run.
+    spec_edit: Option<fn(&mut serde_json::Value)>,
 }
 
 impl Default for Ping<'_> {
@@ -93,6 +95,7 @@ impl Default for Ping<'_> {
             implementation: None,
             failure: None,
             spy_sink: false,
+            spec_edit: None,
         }
     }
 }
@@ -110,6 +113,9 @@ fn ping_pong(temp: &rig::TempDir, ping: Ping<'_>) -> (Manifest, Vec<(f32, f32)>)
         let mut entry = spec["schedule"][0].clone();
         entry["at"]["offset_ticks"] = json!(offset);
         spec["schedule"].as_array_mut().unwrap().push(entry);
+    }
+    if let Some(edit) = ping.spec_edit {
+        edit(&mut spec);
     }
     let environment = couplings(ping.pinger, ping.responder, ping.noise_dbfs, ping.seed);
     let profile = rig::ping_pong_profile("x3xx", ping.pinger, ping.responder, ping.jitter, &temp.0, environment);
@@ -277,6 +283,25 @@ fn v58_09_a_pong_short_of_the_lead_is_late_as_on_hardware() {
     // on time where 3 953 µs is not (Review F, P2-8).
     let (rounded, _) = late("drop_and_flag", 3_953_500, "v58-09-edge-rounded");
     assert_eq!(bursts(&rounded, "dev_b").iter().map(decision).collect::<Vec<_>>(), vec![(TX_AT_T0 + 14_000, None, None, 500, 1)]);
+}
+
+/// The responder names the PONG by hash, and the radio still judges what the Spec declared of it (pre-freeze D18; RM-13).
+#[test]
+fn a_component_s_burst_is_refused_by_what_its_declared_input_states() {
+    let two_channels: fn(&mut serde_json::Value) = |spec| {
+        spec["resources"]["b"]["requires"]["radio.tx.c1.stream"] = json!({ "kind": "eq", "value": 0 });
+        spec["inputs"][0]["channels"] = json!(1);
+    };
+    let sc16: fn(&mut serde_json::Value) = |spec| spec["inputs"][0]["contract"] = json!("ezsdr.stream.sc16");
+    for (edit, reason, temp) in [
+        (two_channels, "RM-13: the input's channel count is 1 and transmit stream s0's is 2", "d18-channels"),
+        (sc16, "RM-13: the input's contract is ezsdr.stream.sc16 and a transmit stream takes ezsdr.stream.cf32: convert it with waveform(samples(data, artifact))", "d18-contract"),
+    ] {
+        let (manifest, capture) = ping_pong(&rig::TempDir::new(temp), Ping { spec_edit: Some(edit), ..Ping::default() });
+        assert!(bursts(&manifest, "dev_b").is_empty(), "{reason}");
+        assert_eq!(section(&manifest, "dev_b", "ezsdr.radio.mock.rejected")[0]["reason"], json!(reason));
+        assert_eq!(heard(&capture), None, "{reason}");
+    }
 }
 
 #[test]

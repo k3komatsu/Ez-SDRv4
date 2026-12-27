@@ -189,6 +189,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         scheduled: Locked::new(Vec::new()),
         cleanup_failures: Locked::new(Vec::new()),
         store: Arc::new(Mutex::new(assembly.inputs.into_iter().map(|(hash, bytes)| (hash, Arc::from(bytes))).collect())),
+        declared: std::sync::OnceLock::new(),
         admission: Locked::serial(Which::Admission, ()),
         data: Locked::new(None),
         data_state: Locked::new(super::paced::DataState::Idle),
@@ -455,6 +456,8 @@ impl RunHandle {
         // unverified bytes and KC-28 never finds a mis-keyed entry under a waveform's hash.
         let inputs = &self.inputs;
         lock(&self.shared.store).retain(|hash, _| inputs.iter().any(|input| input.hash == *hash));
+        // Set once: `check_inputs` runs once, before any Module can submit.
+        let _ = self.shared.declared.set(inputs.clone());
         true
     }
 

@@ -462,6 +462,30 @@ fn sc_11_block_fanout_shares_reference() {
 }
 
 #[test]
+fn sc_08_host_bytes_end_where_the_block_does() {
+    // A pool's slot is longer than a short block: the bytes behind it are an earlier block's (pre-freeze A15).
+    let slot: std::sync::Arc<[u8]> = (1..=64u8).collect::<Vec<_>>().into();
+    let header = BlockHeader {
+        first_sample_time: TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0),
+        len: 2,
+        channels: 2,
+        direction: Direction::Rx,
+        valid: ChannelMask::full(2),
+        flags: BlockFlags::NONE,
+        lost: None,
+        contract: cf32(),
+    };
+    let block = SampleBlock::new_host(header.clone(), MemoryDomainId::local(0), slot.clone(), 8).unwrap();
+    assert_eq!(block.host_bytes(), Some(&slot[..32]));
+    assert_eq!(block.buffer().len_bytes, 32);
+    // Equality is of the block's bytes, not of what lies behind them or how much of it there is.
+    assert_eq!(block, SampleBlock::new_host(header.clone(), MemoryDomainId::local(0), slot[..32].into(), 8).unwrap());
+    let mut other = slot.to_vec();
+    other[63] = 0;
+    assert_eq!(block, SampleBlock::new_host(header, MemoryDomainId::local(0), other.into(), 8).unwrap());
+}
+
+#[test]
 fn sc_08_host_bytes_only_for_a_block_that_carries_them() {
     // SC-8 (KA-3): a block built with `new` carries no host bytes.
     let h = header(t(0), 10, 1);

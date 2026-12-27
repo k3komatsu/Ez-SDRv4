@@ -1383,6 +1383,71 @@ fn kc_04_one_object_serves_both_names() {
     }
 }
 
+/// SB-3, KC-4: `connect` derives its Spec from the group's one object, whichever of the group's names it is handed under (pre-freeze A36).
+#[test]
+fn kc_04_a_session_takes_one_object_for_two_bindings_of_one_description() {
+    let mut profile = profile_one();
+    profile["bindings"]["radio2"] = profile["bindings"]["radio"].clone();
+    // SB-34: two resources on one node need a shareable one.
+    let session = |name: &str, profile: &serde_json::Value| {
+        let mut assembly = rig(Pacing::FreeRunning).assembly;
+        assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(TestProvider::new("dev", 2).with_shareable_root()));
+        connect(profile, &Default::default(), assembly)
+    };
+    for name in ["radio", "radio2"] {
+        let run = session(name, &profile).expect("one object serves both names");
+        assert!(matches!(run.state(), RunState::Running {}), "{name}: {:?}", run.state());
+        let manifest = run.finish_checked();
+        assert_eq!(manifest.spec.body["resources"].as_object().unwrap().len(), 2, "both bindings are resources");
+    }
+    // Another description is another instance, which still needs its own object.
+    profile["bindings"]["radio2"]["selector"] = serde_json::json!({ "slot": "b" });
+    let refused = session("radio", &profile);
+    assert!(refused.err().expect("no object for radio2").to_string().contains("SB-22f: no Provider instance for binding radio2"));
+}
+
+/// SB-3, SB-6, RS-25a: two spellings of one selector value name one instance (pre-freeze A37).
+#[test]
+fn rs_25a_a_child_may_spell_a_selector_number_the_other_way() {
+    // (the parent's selector, the child's, whether they name one instance)
+    let cases = [
+        (r#"{ "n": 1 }"#, r#"{ "n": 1.0 }"#, true),
+        (r#"{ "n": 0 }"#, r#"{ "n": -0.0 }"#, true),
+        (r#"{ "n": [1.0, 2] }"#, r#"{ "n": [1, 2.0] }"#, true),
+        (r#"{ "n": { "k": 3.0 } }"#, r#"{ "n": { "k": 3 } }"#, true),
+        (r#"{ "n": 1 }"#, r#"{ "n": 1.5 }"#, false),
+        (r#"{ "n": 1 }"#, r#"{ "n": "1" }"#, false),
+        // Above 2^53 the comparison stays exact (SB-6).
+        (r#"{ "n": 9007199254740992 }"#, r#"{ "n": 9007199254740992.0 }"#, true),
+        (r#"{ "n": 9007199254740993 }"#, r#"{ "n": 9007199254740992.0 }"#, false),
+        (r#"{ "n": 1152921504606846976 }"#, r#"{ "n": 1152921504606846976.0 }"#, true),
+        (r#"{ "n": 9223372036854775807 }"#, r#"{ "n": 9223372036854775808.0 }"#, false),
+    ];
+    for (parents, childs, one) in cases {
+        let with = |selector: &str| {
+            let mut profile = profile_one();
+            profile["bindings"]["radio"]["selector"] = serde_json::from_str(selector).unwrap();
+            profile
+        };
+        let mut run = connect(&with(parents), &Default::default(), child_assembly()).expect("valid Session entry");
+        let (entry, _) = run.run_child(&spec_one(), &with(childs), child_assembly(), &mut drive_to(100)).unwrap();
+        assert_eq!(matches!(entry.outcome, Outcome::Admitted { .. }), one, "{parents} and {childs}: {:?}", entry.outcome);
+        assert!(one || format!("{:?}", entry.outcome).contains("RS-25a: radio binds an instance its parent does not"), "{parents} and {childs}: {:?}", entry.outcome);
+        let _ = run.finish_checked();
+    }
+}
+
+/// KC-4 groups by the same description, so `1` and `1.0` take one object.
+#[test]
+fn kc_04_two_spellings_of_a_selector_number_are_one_group() {
+    let (spec, mut profile) = pair_docs();
+    profile["bindings"]["a"]["selector"] = serde_json::json!({ "n": 1 });
+    profile["bindings"]["b"]["selector"] = serde_json::json!({ "n": 1.0 });
+    let run = start_spec_run(&spec, &profile, with_provider(rig(Pacing::FreeRunning).assembly, "a", "dev")).expect("entry creates a Run");
+    assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
+    let _ = run.finish_checked();
+}
+
 #[test]
 fn kc_04_an_object_under_no_resource_is_refused() {
     let mut assembly = with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio");
@@ -3710,6 +3775,18 @@ fn kd_01_every_lost_device_of_a_round_is_reported_and_the_first_failure_decides(
 
 // ---------------------------------------------------------------- Phase 5 amendments (KE)
 
+fn burst_at(root: ClockDomainId, burst: ezsdr_kernel::manifest::InputRef) -> Action {
+    Action::TxBurst {
+        target: support::target("radio/tx"),
+        waveform: burst.into(),
+        repeat: false,
+        at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, 10)),
+        requested_at: None,
+        late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
+        metadata: BTreeMap::new(),
+    }
+}
+
 /// A Spec Run whose test Executor submits one `TxBurst` of `burst` to `radio/tx` on its
 /// first step, with `listed` as the Spec's `inputs` and `stored` in `Assembly.inputs`.
 fn ke_run(listed: &[ezsdr_kernel::manifest::InputRef], burst: ezsdr_kernel::manifest::InputRef, stored: Option<Vec<u8>>) -> (Probe, ezsdr_kernel::manifest::Manifest) {
@@ -3722,18 +3799,7 @@ fn ke_run(listed: &[ezsdr_kernel::manifest::InputRef], burst: ezsdr_kernel::mani
     if let Some(bytes) = stored {
         assembly.inputs.insert(burst.hash.clone(), bytes);
     }
-    assembly.executors.insert(
-        Ident::parse("exec").unwrap(),
-        Box::new(ProbeExecutor::new("x", &probe).submitting(Action::TxBurst {
-            target: support::target("radio/tx"),
-            waveform: burst.into(),
-            repeat: false,
-            at: ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, 10)),
-            requested_at: None,
-            late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
-            metadata: BTreeMap::new(),
-        })),
-    );
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting(burst_at(root, burst))));
     let manifest = start_spec_run(&spec, &profile, assembly).expect("entry creates a Run").finish_checked();
     (probe, manifest)
 }
@@ -3887,6 +3953,68 @@ fn ke_02_a_module_burst_must_name_a_run_input() {
         assert!(probe.lines().contains(&refused), "{:?}", probe.lines());
         assert!(probe.with_prefix("p:burst_input:").is_empty());
     }
+}
+
+/// A Module reads a declared input's bytes by hash, so the reference it submits states neither member (pre-freeze D18).
+#[test]
+fn kc_24_a_module_burst_states_what_its_declared_input_states() {
+    let (bytes, bare) = input_ref();
+    let sc16 = ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.sc16").unwrap();
+    let stating = |id: &str, channels, contract: &Option<ezsdr_kernel::contract::DataContractId>| ezsdr_kernel::manifest::InputRef {
+        id: Ident::parse(id).unwrap(),
+        channels,
+        contract: contract.clone(),
+        ..bare.clone()
+    };
+    let cf32 = Some(support::cf32());
+    let sc16 = Some(sc16);
+    let cases = [
+        // (the declarations, what the burst states itself, what the Provider receives)
+        (vec![stating("a", Some(1), &sc16)], (None, &None), "1:ezsdr.stream.sc16"),
+        // Two declarations of one hash: each member is taken only where both state it.
+        (vec![stating("a", Some(1), &cf32), stating("b", Some(2), &cf32)], (None, &None), "none:ezsdr.stream.cf32"),
+        (vec![stating("a", Some(1), &cf32), stating("b", Some(1), &sc16)], (None, &None), "1:none"),
+        (vec![stating("a", Some(1), &cf32), stating("b", None, &None)], (None, &None), "none:none"),
+        // What the burst states itself stays.
+        (vec![stating("a", Some(1), &cf32)], (Some(2), &sc16), "2:ezsdr.stream.sc16"),
+        (vec![stating("a", Some(1), &cf32)], (Some(2), &None), "2:ezsdr.stream.cf32"),
+        (vec![stating("a", Some(1), &cf32)], (None, &sc16), "1:ezsdr.stream.sc16"),
+    ];
+    for (listed, (channels, contract), received) in cases {
+        let (probe, manifest) = ke_run(&listed, stating("burst", channels, contract), Some(bytes.clone()));
+        assert_eq!(probe.with_prefix("stated:p:"), vec![format!("stated:p:{received}")], "{listed:?}");
+        assert_eq!(manifest.spec.body["inputs"], serde_json::to_value(&listed).unwrap(), "the Spec's own references stay as written");
+    }
+}
+
+/// A child Run's component takes the child's declarations (RS-25a: a child is a Run like any other).
+#[test]
+fn kc_24_a_child_run_s_module_burst_takes_the_child_s_declarations() {
+    let (bytes, bare) = input_ref();
+    let (mut spec, profile) = executor_docs();
+    spec["inputs"] = serde_json::to_value([ezsdr_kernel::manifest::InputRef { channels: Some(1), ..bare.clone() }]).unwrap();
+    let probe = Probe::new();
+    let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
+    let mut assembly = rig(Pacing::FreeRunning).assembly;
+    let root = rig(Pacing::FreeRunning).root;
+    assembly.providers.insert(radio_id(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting(burst_at(root, bare.clone()))));
+    assembly.inputs.insert(bare.hash.clone(), bytes);
+    let (entry, _) = run.run_child(&spec, &profile, assembly, &mut drive_to(100)).unwrap();
+    assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{:?}", entry.outcome);
+    assert_eq!(probe.with_prefix("stated:p:"), vec!["stated:p:1:none".to_owned()]);
+    let _ = run.finish_checked();
+}
+
+/// A Session's own burst states what it did: bytes sent with an Action state neither (RS-44a).
+#[test]
+fn kc_24_a_session_burst_takes_nothing_from_a_declared_input() {
+    let body = vec![2u8; 80];
+    let declared = ezsdr_kernel::manifest::InputRef { channels: Some(1), contract: Some(support::cf32()), ..named_input("mono", &body) };
+    let (mut run, probe) = tx_session_declaring(std::slice::from_ref(&declared), &[("mono", body.clone())], &[]);
+    assert_eq!(transmit(&mut run, &probe, &body), "mono");
+    assert_eq!(probe.with_prefix("stated:p:"), vec!["stated:p:none:none".to_owned()]);
+    let _ = run.finish_checked();
 }
 
 // ---------------------------------------------------------------- Phase 6: KF-1…KF-3

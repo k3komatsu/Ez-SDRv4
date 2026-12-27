@@ -1603,8 +1603,8 @@
   "id": "J156",
   "name": "SB-3: a selector that fails to serialise becomes an empty binding description",
   "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "serde_json::to_string(&binding.selector).map_err(json)?,",
-  "new": "serde_json::to_string(&binding.selector).unwrap_or_default(),",
+  "old": "serde_json::to_string(&selector).map_err(json)?,",
+  "new": "serde_json::to_string(&selector).unwrap_or_default(),",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_03_two_instances_may_not_declare_one_node_path",
@@ -65819,5 +65819,165 @@
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_11_an_unexpected_action_is_rejected"
+ },
+ {
+  "id": "KS2-1",
+  "name": "KC-24: a Session burst takes the declared members too",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "if origin == Origin::Module && (artifact.channels.is_none()",
+  "new": "if true && (artifact.channels.is_none()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_session_burst_takes_nothing_from_a_declared_input"
+ },
+ {
+  "id": "KS2-2",
+  "name": "KC-24: the channel count a burst states is overwritten",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "artifact.channels = artifact.channels.or(declared.channels);",
+  "new": "artifact.channels = declared.channels;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_burst_states_what_its_declared_input_states"
+ },
+ {
+  "id": "KS2-3",
+  "name": "KC-24: the declared channel count is not taken",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "artifact.channels = artifact.channels.or(declared.channels);",
+  "new": "artifact.channels = artifact.channels;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_burst_states_what_its_declared_input_states"
+ },
+ {
+  "id": "KS2-4",
+  "name": "KC-24: the contract a burst states is overwritten",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "artifact.contract.take().or_else(|| declared.contract.clone())",
+  "new": "declared.contract.clone()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_burst_states_what_its_declared_input_states"
+ },
+ {
+  "id": "KS2-5",
+  "name": "KC-24: the declared contract is not taken",
+  "file": "crates/ezsdr-kernel/src/coordinator/admission.rs",
+  "old": "artifact.contract.take().or_else(|| declared.contract.clone())",
+  "new": "artifact.contract.take()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_burst_states_what_its_declared_input_states"
+ },
+ {
+  "id": "KS2-6",
+  "name": "KC-9: the first declaration stands where the declarations disagree",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "self.shared.declared.set(inputs.clone())",
+  "new": "self.shared.declared.set(self.shared.ctx.spec.inputs.clone())",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_24_a_module_burst_states_what_its_declared_input_states"
+ },
+ {
+  "id": "KS2-7",
+  "name": "KC-4: a Session looks a Provider up under its own name only",
+  "file": "crates/ezsdr-kernel/src/session/implicit.rs",
+  "old": "same.find_map(|(other, _)| providers.get(other))",
+  "new": "same.find_map(|_| providers.get(name))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_04_a_session_takes_one_object_for_two_bindings_of_one_description"
+ },
+ {
+  "id": "KS2-8",
+  "name": "KC-4: a Session takes the object of another description",
+  "file": "crates/ezsdr-kernel/src/session/implicit.rs",
+  "old": "is_ok_and(|description| description == own)",
+  "new": "is_ok()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_04_a_session_takes_one_object_for_two_bindings_of_one_description"
+ },
+ {
+  "id": "KS2-9",
+  "name": "SB-3: 1.0 and 1 name two instances",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "*scalar = int;",
+  "new": "let _ = int;",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_may_spell_a_selector_number_the_other_way"
+ },
+ {
+  "id": "KS2-10",
+  "name": "SB-3: a number that equals no int is truncated to one",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "if int == *scalar {",
+  "new": "if true {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_may_spell_a_selector_number_the_other_way"
+ },
+ {
+  "id": "KS2-11",
+  "name": "SB-3: the comparison goes through f64, so 2^63 is i64::MAX",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "if int == *scalar {",
+  "new": "if num.get() as i64 as f64 == num.get() {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_may_spell_a_selector_number_the_other_way"
+ },
+ {
+  "id": "KS2-12",
+  "name": "SB-3: a list keeps its spelling",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "Value::List(list) => list.iter_mut().for_each(one),",
+  "new": "Value::List(_) => {}",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_may_spell_a_selector_number_the_other_way"
+ },
+ {
+  "id": "KS2-13",
+  "name": "SB-3: a map keeps its spelling",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "Value::Map(map) => map.values_mut().for_each(one),",
+  "new": "Value::Map(_) => {}",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_25a_a_child_may_spell_a_selector_number_the_other_way"
+ },
+ {
+  "id": "KS2-14",
+  "name": "SC-8: host_bytes returns the whole buffer",
+  "file": "crates/ezsdr-kernel/src/stream/block.rs",
+  "old": "&self.0[..self.1]",
+  "new": "&self.0[..]",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_08_host_bytes_end_where_the_block_does"
+ },
+ {
+  "id": "KS2-15",
+  "name": "SC-8: the block is as long as one channel",
+  "file": "crates/ezsdr-kernel/src/stream/block.rs",
+  "old": "block.header.channels as usize * block.header.len as usize * bytes_per_sample as usize",
+  "new": "block.header.len as usize * bytes_per_sample as usize",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_08_host_bytes_end_where_the_block_does"
+ },
+ {
+  "id": "KS2-16",
+  "name": "SC-8: the reference still states the slot's length",
+  "file": "crates/ezsdr-kernel/src/stream/block.rs",
+  "old": "        block.buffer.len_bytes = own as u64;\n",
+  "new": "",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_08_host_bytes_end_where_the_block_does"
  }
 ]

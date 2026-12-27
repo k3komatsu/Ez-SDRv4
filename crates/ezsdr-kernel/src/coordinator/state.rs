@@ -302,6 +302,8 @@ pub(super) struct Shared {
     /// The Run's input store (KC-9, KC-28), here rather than in the `RunHandle` because
     /// admission reads it for a Module's burst too, from inside a round (KE-2).
     pub(super) store: Arc<Mutex<BTreeMap<crate::hash::ContentHash, Arc<[u8]>>>>,
+    /// KC-9's inputs as verified, before any ingest: what the Spec declares of each hash, which admission gives a Module's burst (KC-24 step 7).
+    pub(super) declared: OnceLock<Vec<crate::manifest::InputRef>>,
     /// Serializes admission with dispatch and with the freeze (KC-24a).
     pub(super) admission: Locked<()>,
     /// Serialises the performances of RS-6 step 1, the data thread's Provider stops of its early stop (KC-46b) and the control loop's withdrawal of its horizon (KC-24a). Taken before `admission`, and never by a Module's thread.

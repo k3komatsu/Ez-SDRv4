@@ -2,7 +2,7 @@
 //!
 //! Each scenario is a driver that returns an [`Outcome`]; a test runs it with and without the **pin**: a receiver `z` joined to the medium, coupled from every transmit channel under
 //! test and never stepped, whose floor stays `Unknown`, so nothing is retired from those channels. The pinned run is the in-process reference for what the receivers hear (CH-11:
-//! same build, same platform); the noiseless `ideal` scenarios also carry a golden hash taken on the tree before the change.
+//! same build, same platform); the noiseless `ideal` scenarios also carry a golden hash (retaken when a short block stopped showing the bytes behind it: the samples are the same).
 
 use super::*;
 
@@ -228,10 +228,10 @@ fn s4a(environment: &serde_json::Value, pin: bool, stop_off: i64) -> Outcome {
     finish(&radio, kept)
 }
 
-const GOLDEN_S1: &str = "sha256:78e40d5846498dbc232da35637613d728ed84f59edafb6460eeb9c7a64cf018d";
-const GOLDEN_S3: &str = "sha256:1d0f20a061bfb88bddec98c13730ad99f4eae3501e8f0799a87402c0c28527ea";
-const GOLDEN_S4A1: &str = "sha256:a09a659f70dcc450119aacbc0c5046131baa7d0414b6dc70ed617c8187911e7b";
-const GOLDEN_S4A2: &str = "sha256:fecc9009f7a8d795ed46f24be36c797e93a5e7fa6616d3b8c8214537bf5b76b6";
+const GOLDEN_S1: &str = "sha256:b4b454ae40ccad6f3dcde29565ceefb476e0fdd72f9d45b13e697e90e1cd4499";
+const GOLDEN_S3: &str = "sha256:374b7e304376a227bb977b1bcf3fd49cbf3218a9fb3df378776d3a0f4fee20d5";
+const GOLDEN_S4A1: &str = "sha256:614e4a7ac54227c8fd17091b70e418d42c291c63c87334aec2f702454182e2fc";
+const GOLDEN_S4A2: &str = "sha256:fce868b62594d4dd9e4529d3773bb904eefa9509ee05f4c7136289cf4de25738";
 
 fn nonzero(capture: &Capture) -> usize {
     capture.iter().flatten().filter(|(_, re, im)| *re != 0 || *im != 0).count()
@@ -252,7 +252,7 @@ fn assert_same_signal(unpinned: &Outcome, pinned: &Outcome) {
 #[test]
 fn i144_s1_many_short_bursts_loopback_keep_a_bounded_set() {
     let (unpinned, pinned) = (s1(&json!({}), false, None, 600), s1(&json!({}), true, None, 600));
-    assert_eq!(hash_of(&unpinned.capture[0]), GOLDEN_S1, "the capture the tree before the change produced");
+    assert_eq!(hash_of(&unpinned.capture[0]), GOLDEN_S1, "the golden capture");
     assert_same_signal(&unpinned, &pinned);
     assert_eq!(nonzero(&unpinned.capture[0]), 600 * 16, "every burst is heard");
     assert_eq!(section_of(&unpinned, 0, "rejected").as_array().unwrap().len(), 0);
@@ -1254,8 +1254,8 @@ fn s1a_d5b_each_reader_keeps_what_the_applied_delay_still_needs() {
     assert_eq!(run_floor(&tx_only), kept_for(16), "without the receive delay the floor retires it after the window alone");
 }
 
-const GOLDEN_T2B: &str = "sha256:8be0c2e7e55dfe6d60e8219463064486b3f8cbf5142230ac3b486907f7454307";
-const GOLDEN_T2: &str = "sha256:529d53155e062fc77ed26a4a270031721876a511a51a82dee15a170c88333185";
+const GOLDEN_T2B: &str = "sha256:a62c4a7634e231d0d3fb84315cdc8b000aed85ea90ad45574d4ba945950defb1";
+const GOLDEN_T2: &str = "sha256:68bfc3e6c7d55e6cdf2f6cb38806ec95a36f49da247e95619d872cdf4331d5c2";
 
 // ---- sub-step B: the timelines ----------------------------------------------------------------------------------------------------------------------------------
 
@@ -1447,11 +1447,11 @@ fn t2(profile: &str, cycles: usize) -> Outcome {
 }
 
 /// T2 (item 12, R20): `b` restarts its receive stream 200 times, each with a new gain and frequency. Its receive timelines fold at its stream's own cursor, so they hold a few changes at most,
-/// and what it hears is what it heard before the fold existed (a hash of the capture made on the tree before this change).
+/// and what it hears is what it heard before the fold existed (a golden hash of the capture).
 #[test]
 fn i144_t2_rx_timelines_fold_at_the_receivers_cursor() {
     let outcome = t2("ideal", 200);
-    assert_eq!(hash_of(&outcome.capture[0]), GOLDEN_T2, "the capture of the tree at 144-A (6e9495ad), before any fold");
+    assert_eq!(hash_of(&outcome.capture[0]), GOLDEN_T2, "the golden capture, as without any fold");
     assert_eq!(section_of(&outcome, 0, "rejected").as_array().unwrap().len(), 0, "{}", section_of(&outcome, 0, "rejected"));
     let most = outcome.changes.iter().map(|(_, rx)| *rx).max().unwrap();
     assert!(most <= 8, "what is in reach of the cursor is held, not the 400 changes a Run of 200 restarts appends: {most}");
@@ -1471,5 +1471,5 @@ fn i144_t2b_random_phase_channels_fold_and_reproduce() {
     let most = first.changes.iter().map(|(_, rx)| *rx).max().unwrap();
     assert!(most <= 12, "{most}");
     assert!(nonzero(&first.capture[0]) == 30 * 16, "every burst of the restarts is heard: {}", nonzero(&first.capture[0]));
-    assert_eq!(hash_of(&first.capture[0]), GOLDEN_T2B, "the capture of the tree at 144-A (6e9495ad), before any fold");
+    assert_eq!(hash_of(&first.capture[0]), GOLDEN_T2B, "the golden capture, as without any fold");
 }

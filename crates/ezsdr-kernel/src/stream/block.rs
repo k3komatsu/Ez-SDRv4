@@ -186,13 +186,21 @@ pub struct SampleBlock {
 }
 
 /// Host bytes a producer attached to a block; they live as long as the block does
-/// (SC-8, SC-9). Compared by content and printed by length only.
+/// (SC-8, SC-9). The block's own bytes are the first `.1`: a pool's buffer may be longer
+/// and hold an earlier block's samples behind them. Compared by content and printed by
+/// length only.
 #[derive(Clone)]
-struct HostBytes(std::sync::Arc<[u8]>);
+struct HostBytes(std::sync::Arc<[u8]>, usize);
+
+impl HostBytes {
+    fn own(&self) -> &[u8] {
+        &self.0[..self.1]
+    }
+}
 
 impl PartialEq for HostBytes {
     fn eq(&self, other: &Self) -> bool {
-        self.0[..] == other.0[..]
+        self.own() == other.own()
     }
 }
 
@@ -200,7 +208,7 @@ impl Eq for HostBytes {}
 
 impl fmt::Debug for HostBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "HostBytes({} bytes)", self.0.len())
+        write!(f, "HostBytes({} bytes)", self.1)
     }
 }
 
@@ -288,18 +296,21 @@ impl SampleBlock {
 
     /// Builds a block whose bytes are host memory the producer attaches, with every
     /// check of [`SampleBlock::new`]; the buffer reference names `memory_domain` with
-    /// the bytes' length (SC-8, SC-10a, KA-3).
+    /// the block's own length (SC-8, SC-10a, KA-3).
     pub fn new_host(header: BlockHeader, memory_domain: MemoryDomainId, bytes: std::sync::Arc<[u8]>, bytes_per_sample: u32) -> Result<SampleBlock, StreamError> {
         let buffer = BufferRef { memory_domain, handle: 0, len_bytes: bytes.len() as u64 };
         let mut block = SampleBlock::new(header, buffer, bytes_per_sample)?;
-        block.host = Some(HostBytes(bytes));
+        // SC-10a's product, which `new` checked against the bytes' length, so it neither overflows nor exceeds it.
+        let own = block.header.channels as usize * block.header.len as usize * bytes_per_sample as usize;
+        block.buffer.len_bytes = own as u64;
+        block.host = Some(HostBytes(bytes, own));
         Ok(block)
     }
 
-    /// The host bytes a producer attached with [`SampleBlock::new_host`], or `None`
-    /// (SC-8).
+    /// The block's bytes, the first `channels · len · bytes_per_sample` of what a producer
+    /// attached with [`SampleBlock::new_host`], or `None` (SC-8).
     pub fn host_bytes(&self) -> Option<&[u8]> {
-        self.host.as_ref().map(|h| &h.0[..])
+        self.host.as_ref().map(HostBytes::own)
     }
 
     /// The validated header, with `PARTIAL_CHANNELS` derived (SC-10).

@@ -111,7 +111,7 @@ fn s2_x1_an_x3xx_loopback_at_one_rate_is_unchanged() {
     let mut heard = 0;
     let capture = capture_of(&radio);
     // The bits of the S2-1 output (the hold): a same-rate path is a pass-through, so the Mock's kernel reads the same samples (the x3xx's LO phases are drawn from the seed, MR-34).
-    assert_eq!(super::segments::hash_of(&capture), "sha256:c3122438948a23feae720e006791703702eb49293976b47a4e6fe06c37f48b7d");
+    assert_eq!(super::segments::hash_of(&capture), "sha256:27cf8536ad94f0f74ad2ec02a16d71fbb6eac49fa6b881ac2e2bc402aa8b1900");
     for &(k, re, im) in &capture[0] {
         let (re, im) = (f32::from_bits(re), f32::from_bits(im));
         let index = k + shift - 45 - at;

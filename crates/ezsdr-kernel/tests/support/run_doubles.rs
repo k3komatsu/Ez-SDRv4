@@ -800,6 +800,9 @@ impl SteppedProvider {
             // The waveform the Kernel handed over, by its reference id (RS-44a).
             if let Action::TxBurst { waveform: WaveformRef::Input { artifact }, .. } = &action {
                 self.probe.record(format!("waveform:{}:{}", self.name, artifact.id));
+                let channels = artifact.channels.map_or_else(|| "none".to_owned(), |n| n.to_string());
+                let contract = artifact.contract.as_ref().map_or("none", |c| c.as_str());
+                self.probe.record(format!("stated:{}:{channels}:{contract}", self.name));
             }
             match action {
                 Action::UpdateParameter { key, value, .. } => {

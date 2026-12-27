@@ -424,6 +424,12 @@ impl TestProvider {
         self
     }
 
+    /// Declares the device itself shareable, so that two resources may bind it (SB-34).
+    pub fn with_shareable_root(mut self) -> TestProvider {
+        self.instance.tree.shareable = true;
+        self
+    }
+
     pub fn with_root_memory_domains(mut self, domains: Vec<MemoryDomainId>) -> TestProvider {
         self.instance.tree.memory_domains = domains;
         self

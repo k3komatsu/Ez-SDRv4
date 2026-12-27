@@ -179,6 +179,13 @@ pub(super) fn admit_with(
                     }
                     Some(_) => {}
                 }
+                // KC-24 step 7: a Module reads a declared input's bytes by hash, so its burst takes what the declarations state where it states nothing (RM-13 judges both).
+                if origin == Origin::Module && (artifact.channels.is_none() || artifact.contract.is_none()) {
+                    if let Some(declared) = shared.declared.get().and_then(|inputs| inputs.iter().find(|input| input.hash == artifact.hash)) {
+                        artifact.channels = artifact.channels.or(declared.channels);
+                        artifact.contract = artifact.contract.take().or_else(|| declared.contract.clone());
+                    }
+                }
             }
             // RS-44b: a generated waveform comes with its bytes and fits the in-flight bound; the Kernel writes its size and hash.
             WaveformRef::Generated { size_bytes, hash } => {

@@ -9,7 +9,7 @@ use crate::event::Target;
 use crate::id::{ModuleId, ResourceId};
 use crate::module_api::{AuthorityDescriptor, ExecutorDescriptor, ModuleRef, ModuleRegistry, ModuleReq, Provider, Role, Version};
 use crate::policy::EventKindRegistry;
-use crate::spec::{Constraint, ExperimentSpec, Ident, Key, KeyedEntry, Namespace, SpecError, Value};
+use crate::spec::{Constraint, ExperimentSpec, Ident, Key, KeyedEntry, Namespace, Scalar, SpecError, Value};
 
 /// What the compile pipeline needs beyond the two documents.
 ///
@@ -501,7 +501,24 @@ pub(crate) fn binding_description(registry: &ModuleRegistry, binding: &crate::bi
     // An unresolved requirement keeps what was written: `validate` refuses it.
     let version = registry.resolve(&binding.module).ok().map(|module| module.version).or(binding.module.version.map(|req| req.0));
     let profile = binding.profile.as_ref().map(|profile| &profile.name);
-    Ok((binding.module.id.clone(), version, format!("{}|{}", serde_json::to_string(&binding.selector).map_err(json)?, serde_json::to_string(&profile).map_err(json)?)))
+    // SB-6: a `num` that equals an `int` is that value, so both are spelled as the `int`.
+    let one = |scalar: &mut Scalar| {
+        if let Scalar::Num(num) = scalar {
+            let int = Scalar::Int(num.get() as i64);
+            if int == *scalar {
+                *scalar = int;
+            }
+        }
+    };
+    let mut selector = binding.selector.clone();
+    for value in selector.values_mut() {
+        match value {
+            Value::Scalar(scalar) => one(scalar),
+            Value::List(list) => list.iter_mut().for_each(one),
+            Value::Map(map) => map.values_mut().for_each(one),
+        }
+    }
+    Ok((binding.module.id.clone(), version, format!("{}|{}", serde_json::to_string(&selector).map_err(json)?, serde_json::to_string(&profile).map_err(json)?)))
 }
 
 /// SB-22e: the registered Module a binding names holds `role`. A version that is not

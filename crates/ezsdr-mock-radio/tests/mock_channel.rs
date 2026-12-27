@@ -304,7 +304,8 @@ impl Radio {
             let header = block.header().clone();
             let bytes = block.host_bytes().unwrap();
             let len = header.len as usize;
-            let channels = bytes.len() / (len * 8);
+            let channels = header.channels as usize;
+            assert_eq!(bytes.len(), channels * len * 8);
             out.resize_with(out.len().max(channels), Vec::new);
             for (channel, samples) in out.iter_mut().enumerate().take(channels) {
                 for index in 0..len {
