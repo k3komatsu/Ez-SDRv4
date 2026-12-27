@@ -20,7 +20,7 @@ use ezsdr_kernel::manifest::{ArtifactRef, InputRef, Manifest};
 use ezsdr_kernel::module_api::{ActionReceiver, ActionSubmitter, AttachedPort, Authority, Endpoint, ExecutionClass, Link, ModuleErrorKind, ModuleRegistry, PrepareContext, Provider, Role, Sink};
 use ezsdr_kernel::plan::Fragment;
 use ezsdr_kernel::policy::{EventKindRegistry, Policy};
-use ezsdr_kernel::run::{Lease, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::run::{RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Value};
 use ezsdr_kernel::stream::{BurstEnd, BurstRecord, DataLinkDecl, GapCause};
@@ -667,7 +667,7 @@ pub fn session_with(profile: &Json, device: Arc<dyn Device>, initial: &InitialRe
 
 /// A Session on a prepared Assembly.
 pub fn session_on(profile: &Json, initial: &InitialRequests, assembly: Assembly) -> Run {
-    let run = Run::connect(profile, initial, assembly, Lease::attached(), Declared::default()).unwrap();
+    let run = Run::connect(profile, initial, assembly, Declared::default()).unwrap();
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     run
 }

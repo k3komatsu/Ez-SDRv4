@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::{Duration as Wall, Instant};
 
 use ezsdr_kernel::manifest::Manifest;
-use ezsdr_kernel::run::Lease;
 use ezsdr_kernel::session::SessionAction;
 use ezsdr_kernel::spec::Scalar;
 use ezsdr_kernel::time::TimePoint;
@@ -351,7 +350,7 @@ pub fn b3_trial_with(device: Arc<dyn Device>, plan: &B3Plan, before_check: impl 
     let initial = b3_initial(&profile, plan, super::channel_hz(&*probe, ezsdr_radio_uhd::Dir::Tx, 0))?;
     let (bytes, _) = super::transmit_waveform(plan.waveform_samples);
     let assembly = super::assembly(&profile, probe.clone(), BTreeMap::new(), |radio| radio);
-    let mut run = Run::connect(&profile, &initial, assembly, Lease::attached(), Declared::default()).map_err(|error| error.to_string())?;
+    let mut run = Run::connect(&profile, &initial, assembly, Declared::default()).map_err(|error| error.to_string())?;
     if run.start_instant().is_none() {
         return Err(format!("the Session did not start: {:?}", run.state()));
     }

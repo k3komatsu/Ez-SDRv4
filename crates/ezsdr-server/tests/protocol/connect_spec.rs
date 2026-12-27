@@ -1,16 +1,16 @@
-//! `connect`'s `session_spec` and `inputs` (Phase 10 stage F2, spec 16 EA-4, EA-10, EA-10c): the request's own documents are parsed after the Lease check and before the Session
+//! `connect`'s `session_spec` and `inputs` (Phase 10 stage F2, spec 16 EA-4, EA-10, EA-10c): the request's own documents are parsed before the Session
 //! directory is made and any device opens; what the Kernel's validator refuses is a Run that ended with a Manifest.
 
 use super::*;
 
 /// A `connect` of the default profile on one radio's receive stream.
 fn connect_spec(server: &mut Server, session_spec: Option<serde_json::Value>, inputs: Vec<u64>, body: Vec<u8>) -> Handled {
-    handle(server, Request::Connect { profile: None, lease: None, initial: rx0(), session_spec, inputs, capture_memory_bytes: None }, body)
+    handle(server, Request::Connect { profile: None, initial: rx0(), session_spec, inputs, capture_memory_bytes: None }, body)
 }
 
 /// A `connect` on the UHD profile of a tracked opener, so that a device opened is counted.
-fn connect_uhd(server: &mut Server, dir: &Path, lease: Option<ezsdr_kernel::run::Lease>, session_spec: Option<serde_json::Value>, inputs: Vec<u64>, body: Vec<u8>) -> Handled {
-    handle(server, Request::Connect { profile: Some(uhd_profile(dir)), lease, initial: rx0(), session_spec, inputs, capture_memory_bytes: None }, body)
+fn connect_uhd(server: &mut Server, dir: &Path, session_spec: Option<serde_json::Value>, inputs: Vec<u64>, body: Vec<u8>) -> Handled {
+    handle(server, Request::Connect { profile: Some(uhd_profile(dir)), initial: rx0(), session_spec, inputs, capture_memory_bytes: None }, body)
 }
 
 /// Whether the runs directory holds nothing: no Session directory was made.
@@ -56,24 +56,12 @@ fn connect_with_a_broken_session_spec_is_refused_before_any_device_is_opened() {
         let (config, opens) = spec_run::tracked(&runs);
         let mut server = Server::new(config);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = connect_uhd(&mut server, &temp.0, None, Some(document), Vec::new(), Vec::new());
+        let handled = connect_uhd(&mut server, &temp.0, Some(document), Vec::new(), Vec::new());
         assert!(handled.exit, "{what}: a refused connect ends the server (EA-10c)");
         assert_eq!(err(handled).kind, ErrorKind::Refused, "{what}");
         assert_eq!(opens.count(), 0, "{what}: no device was opened");
         assert!(runs_is_empty(&runs), "{what}: no Session directory was made");
     }
-}
-
-#[test]
-fn a_bad_lease_is_answered_before_a_bad_session_spec() {
-    let temp = TempDir::new("lease-before-spec");
-    let lease = ezsdr_kernel::run::Lease::detached(5_000, false, "t", &ezsdr_kernel::run::SystemHostClock::new()).unwrap();
-    let mut server = greeted(&temp.0);
-    let handled = handle(&mut server, Request::Connect { profile: None, lease: Some(lease), initial: None, session_spec: Some(json!({})), inputs: vec![1], capture_memory_bytes: None }, Vec::new());
-    assert!(handled.exit);
-    let error = err(handled);
-    assert_eq!(error.kind, ErrorKind::Refused);
-    assert!(error.message.starts_with("EA-10: this server ends its Session"), "{}", error.message);
 }
 
 #[test]
@@ -92,7 +80,7 @@ fn connect_inputs_framing() {
         let (config, opens) = spec_run::tracked(&runs);
         let mut server = Server::new(config);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = connect_uhd(&mut server, &temp.0, None, Some(json!({ "version": 1 })), sizes, body);
+        let handled = connect_uhd(&mut server, &temp.0, Some(json!({ "version": 1 })), sizes, body);
         assert!(handled.exit, "{what}");
         let error = err(handled);
         assert_eq!(error.kind, ErrorKind::Protocol, "{what}: {}", error.message);

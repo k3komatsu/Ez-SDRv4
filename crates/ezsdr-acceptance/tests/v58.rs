@@ -538,7 +538,7 @@ fn v58_16_a_gain_at_the_envelope_edge_runs_on_a_stepped_grid_and_is_refused_wher
         let profile = rig::session_profile(profile_name, json!({ "id": "mock" }), &temp.0, envelope.clone());
         let assembly = rig::assemble(&profile, BTreeMap::new());
         let initial = asking("radio", &[("radio.tx.c0.stream", Scalar::Int(0)), ("radio.tx.c0.frequency_hz", finite(2.45e9)), ("radio.tx.c0.gain_db", finite(gain))]);
-        ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).expect("a Session's entry is valid")
+        ezsdr_kernel::coordinator::connect(&profile, &initial, assembly).expect("a Session's entry is valid")
     };
     let stepped = connect("x3xx", gain);
     assert!(matches!(stepped.state(), RunState::Running {}), "{:?}", stepped.state());
@@ -733,7 +733,7 @@ fn v58_16_a_value_outside_the_rf_envelope_is_refused_at_connect() {
     let connect = |frequency: f64| {
         let assembly = rig::assemble(&profile, BTreeMap::new());
         let initial = asking("radio", &[("radio.tx.c0.stream", Scalar::Int(0)), ("radio.tx.c0.frequency_hz", Scalar::Num(ezsdr_kernel::spec::Finite::new(frequency).unwrap()))]);
-        ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached())
+        ezsdr_kernel::coordinator::connect(&profile, &initial, assembly)
     };
     let refused = connect(2.6e9).expect("a refused Session is a failed Run");
     assert!(
@@ -754,7 +754,7 @@ fn v58_16_a_transmit_value_outside_the_rf_envelope_is_refused_on_an_empty_stream
     let profile = rig::session_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 2.4e9, "hi_hz": 2.5e9 }] } }));
     let assembly = rig::assemble(&profile, BTreeMap::new());
     let initial = asking("radio", &[("radio.tx.c0.stream", Scalar::Int(0)), ("radio.tx.c0.frequency_hz", Scalar::Num(ezsdr_kernel::spec::Finite::new(2.45e9).unwrap()))]);
-    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).expect("an initial frequency inside the band connects");
+    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly).expect("an initial frequency inside the band connects");
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let set = |run: &mut ezsdr_kernel::coordinator::RunHandle, frequency: f64| {
@@ -779,7 +779,7 @@ fn rm_21_a_session_radio_value_with_a_time_is_refused_by_the_radio() {
     let profile = rig::session_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
     let assembly = rig::assemble(&profile, BTreeMap::new());
     let initial = asking("radio", &[("radio.tx.c0.stream", Scalar::Int(0)), ("radio.tx.c0.frequency_hz", Scalar::Num(ezsdr_kernel::spec::Finite::new(2.45e9).unwrap()))]);
-    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).unwrap();
+    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly).unwrap();
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let mut set =
@@ -812,7 +812,7 @@ fn v58_16_a_runtime_refusal_records_what_the_action_asked_not_the_coerced_value(
             ("radio.tx.c0.gain_db", Scalar::Num(ezsdr_kernel::spec::Finite::new(0.0).unwrap())),
         ],
     );
-    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).expect("an initial gain inside the envelope connects");
+    let mut run = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly).expect("an initial gain inside the envelope connects");
     let clock = root(&run);
     run.advance_to(TimePoint::new(clock, T0 + 1_000_000)).unwrap();
     let gain = Key::parse("radio.tx.c0.gain_db").unwrap();
@@ -890,7 +890,7 @@ fn v58_16_a_rate_beyond_the_envelope_is_refused_at_connect_and_a_runtime_change_
     let assembly = rig::assemble(&profile, BTreeMap::new());
     let initial = asking("radio", &[("radio.rx.c0.stream", Scalar::Int(0)), ("radio.rx.s0.sample_rate_hz", Scalar::Num(ezsdr_kernel::spec::Finite::new(200.0e6).unwrap()))]);
     // The envelope is checked on the initial value, at validation (RM-32).
-    let coerced = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly, ezsdr_kernel::run::Lease::attached()).expect("connects");
+    let coerced = ezsdr_kernel::coordinator::connect(&profile, &initial, assembly).expect("connects");
     assert!(matches!(&coerced.state(), RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Validate, reason } } if reason.contains("RM-32")), "{:?}", coerced.state());
     let _ = finish_checked(coerced);
     let mut run = session_run(&temp, &profile);

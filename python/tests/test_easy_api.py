@@ -744,6 +744,10 @@ class EasyApi(unittest.TestCase):
             self.assertIn(event, sdr.events())
             self.assertIsNone(sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], timeout=0.01), "each event is returned once")
 
+    def test_ea_10_connect_takes_no_lease(self) -> None:
+        with self.assertRaisesRegex(TypeError, "unexpected keyword argument 'lease'"):
+            self.connect(lease={"mode": {"kind": "attached"}})
+
     def test_ea_16_errors(self) -> None:
         with self.assertRaises(ezsdr.ServerError) as refused:
             ezsdr.connect({"version": 1}, runs_dir=self.runs)

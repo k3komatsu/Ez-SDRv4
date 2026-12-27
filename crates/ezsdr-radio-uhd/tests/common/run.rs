@@ -19,7 +19,7 @@ use ezsdr_kernel::coordinator::{Assembly, RunHandle, RunHandleError, connect, st
 use ezsdr_kernel::event::{Event, EventKind, EventSource};
 use ezsdr_kernel::id::ResourceId;
 use ezsdr_kernel::manifest::{Manifest, TerminationSection};
-use ezsdr_kernel::run::{CleanupFailure, CleanupStep, Lease, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::run::{CleanupFailure, CleanupStep, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{InitialRequests, LogEntry, SessionAction};
 use ezsdr_kernel::spec::{Ident, Key, SpecError, Value};
 use ezsdr_kernel::time::{SampleClockRecord, TimePoint};
@@ -150,8 +150,8 @@ fn rejected_notes(manifest: &Manifest) -> Vec<(String, String)> {
 }
 
 impl Run {
-    pub fn connect(profile: &serde_json::Value, initial: &InitialRequests, assembly: Assembly, lease: Lease, declared: Declared) -> Result<Run, SpecError> {
-        let mut run = Run { core: Some(Core::Live(connect(profile, initial, assembly, lease)?)), declared };
+    pub fn connect(profile: &serde_json::Value, initial: &InitialRequests, assembly: Assembly, declared: Declared) -> Result<Run, SpecError> {
+        let mut run = Run { core: Some(Core::Live(connect(profile, initial, assembly)?)), declared };
         run.check("the Session");
         Ok(run)
     }

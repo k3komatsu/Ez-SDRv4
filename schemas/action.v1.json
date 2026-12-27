@@ -386,7 +386,7 @@
       ]
     },
     "StopCause": {
-      "description": "Why a Run stopped (RS-3, RS-23, RS-26).",
+      "description": "Why a Run stopped (RS-3, RS-26, KC-36).",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -404,24 +404,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "An `Attached` Lease's client went away (RS-23).",
+          "description": "The client went away (spec 06 KC-36).",
           "properties": {
             "kind": {
               "const": "client_disconnect",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A `Detached` Lease's TTL ran out (RS-23).",
-          "properties": {
-            "kind": {
-              "const": "lease_expiry",
               "type": "string"
             }
           },

@@ -65,7 +65,7 @@ fn connect_request(c: &GeneratedCarrier) -> (Request, Vec<u8>) {
     profile["bindings"].as_object_mut().unwrap().remove("exec");
     profile["bindings"]["rec"]["feed"] = ezsdr_acceptance::experiments::rx_feed("a", 0);
     profile["placements"] = json!({ "links": [c.profile["placements"]["links"][0].clone()] });
-    (Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new())
+    (Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new())
 }
 
 /// The directories the server made under the runs directory of `temp`.

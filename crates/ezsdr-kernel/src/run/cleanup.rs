@@ -17,7 +17,7 @@ pub const CLEANUP_STEPS: [CleanupStep; 7] = [
     CleanupStep::RestoreBaseline,
     CleanupStep::FinaliseArtifacts,
     CleanupStep::FlushEvents,
-    CleanupStep::ReleaseAndWriteManifest,
+    CleanupStep::WriteManifest,
 ];
 
 /// What the coordinator asks of the Run's Modules during cleanup.

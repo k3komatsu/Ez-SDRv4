@@ -12,7 +12,7 @@ use ezsdr_kernel::id::{ClockDomainId, RunId};
 use ezsdr_kernel::manifest::{ArtifactRef, BindingSection, ClocksSection, EventsSection, Manifest, PrepareSection, RunKind, RunSection, SpecSection, TerminationSection, mark_open_artifacts};
 use ezsdr_kernel::module_api::{CoercionFidelity, EnvelopeFidelity, ExecutionClass, Factories, Fidelity, ModuleRegistry, RfFidelity, Sink, StopMode, TransportFidelity, UpdateClass};
 use ezsdr_kernel::policy::{EventKindRegistry, Policy, Reaction};
-use ezsdr_kernel::run::{CleanupMode, CleanupStep, HostClock, Lease, LeaseMode, RunError, RunState, RunStateMachine, Stage, StopCause, Termination, run_cleanup};
+use ezsdr_kernel::run::{CleanupMode, CleanupStep, HostClock, RunError, RunState, RunStateMachine, Stage, StopCause, Termination, run_cleanup};
 use ezsdr_kernel::session::{Admitter, Outcome, SessionAction, SessionLog, implicit_spec};
 use ezsdr_kernel::spec::{ExperimentSpec, Ident, Key, Namespace, Value};
 use ezsdr_kernel::stream::{BlockFlags, ContinuityBuilder, DropCarry, LatePolicy};
@@ -77,10 +77,6 @@ fn rs_02_an_illegal_transition_reads_no_clock() {
     struct CountingClock(std::sync::atomic::AtomicU64);
 
     impl HostClock for CountingClock {
-        fn monotonic_millis(&self) -> u64 {
-            0
-        }
-
         fn utc_nanos(&self) -> i64 {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             1_700_000_000_000_000_000
@@ -158,8 +154,8 @@ fn rs_11_cleanup_reaches_the_manifest_step_with_nothing_prepared() {
         let ops: Arc<dyn ezsdr_kernel::run::CleanupOps> = cleanup.clone();
         let outcome = run_cleanup(ops, &[], mode, &|| None);
         assert!(outcome.failures.is_empty(), "nothing to fail under {mode:?}");
-        assert_eq!(cleanup.steps().last(), Some(&CleanupStep::ReleaseAndWriteManifest), "step 7 is reached with nothing prepared under {mode:?}");
-        assert!(outcome.modes.iter().any(|(s, _)| *s == CleanupStep::ReleaseAndWriteManifest));
+        assert_eq!(cleanup.steps().last(), Some(&CleanupStep::WriteManifest), "step 7 is reached with nothing prepared under {mode:?}");
+        assert!(outcome.modes.iter().any(|(s, _)| *s == CleanupStep::WriteManifest));
     }
 }
 
@@ -195,7 +191,7 @@ fn rs_06_cleanup_order_orderly() {
     // these names in `cleanup_failures` (RS-6).
     assert_eq!(
         serde_json::to_value(ezsdr_kernel::run::CLEANUP_STEPS).unwrap(),
-        serde_json::json!(["freeze_dispatch", "stop_providers", "drain_and_stop_consumers", "restore_baseline", "finalise_artifacts", "flush_events", "release_and_write_manifest"])
+        serde_json::json!(["freeze_dispatch", "stop_providers", "drain_and_stop_consumers", "restore_baseline", "finalise_artifacts", "flush_events", "write_manifest"])
     );
 }
 
@@ -212,7 +208,7 @@ fn rs_06_cleanup_step_failure_continues() {
     let ops = Arc::new(RecordingCleanup::new().failing_at(CleanupStep::DrainAndStopConsumers));
     let out = run_cleanup(ops.clone(), &release(), CleanupMode::Orderly, &|| None);
     // Every step is attempted even when an earlier one failed.
-    assert!(ops.steps().contains(&CleanupStep::ReleaseAndWriteManifest));
+    assert!(ops.steps().contains(&CleanupStep::WriteManifest));
     assert_eq!(out.failures.len(), 3, "one per fragment of the failing step");
     assert!(out.failures.iter().all(|f| f.step == CleanupStep::DrainAndStopConsumers && !f.timed_out));
 }
@@ -262,72 +258,9 @@ fn rs_8a_wedged_cleanup_step_times_out() {
     // Steps 4 to 7 still run, so a Manifest is written for exactly the failure that
     // most needs recording.
     let steps = ops.steps();
-    for later in [CleanupStep::RestoreBaseline, CleanupStep::FinaliseArtifacts, CleanupStep::FlushEvents, CleanupStep::ReleaseAndWriteManifest] {
+    for later in [CleanupStep::RestoreBaseline, CleanupStep::FinaliseArtifacts, CleanupStep::FlushEvents, CleanupStep::WriteManifest] {
         assert!(steps.contains(&later), "{later:?} still ran");
     }
-}
-
-// ---------------------------------------------------------------- the Lease
-
-#[test]
-fn rs_21_lease_default_and_ttl_required() {
-    assert_eq!(Lease::default().mode, LeaseMode::Attached {});
-    let clock = FakeHostClock::new();
-    assert_eq!(Lease::detached(0, true, "tok", &clock), Err(RunError::LeaseTtlRequired));
-    assert!(Lease::detached(5_000, true, "tok", &clock).is_ok());
-}
-
-#[test]
-fn rs_22_ttl_uses_the_host_clock() {
-    let clock = FakeHostClock::new();
-    let mut lease = Lease::detached(5_000, true, "tok", &clock).expect("granted");
-    lease.on_disconnect(&clock);
-    // Virtual time may advance an hour; the Lease does not care.
-    clock.advance(1);
-    assert!(!lease.expired(&clock), "one millisecond of host time is not five seconds");
-}
-
-#[test]
-fn rs_23_attached_stops_on_disconnect() {
-    let clock = FakeHostClock::new();
-    let mut lease = Lease::attached();
-    assert_eq!(lease.on_disconnect(&clock), Some(StopCause::ClientDisconnect {}));
-}
-
-#[test]
-fn rs_23_detached_expires() {
-    let clock = FakeHostClock::new();
-    let mut lease = Lease::detached(5_000, true, "tok", &clock).expect("granted");
-    assert_eq!(lease.on_disconnect(&clock), None, "a Detached Lease survives the disconnect");
-    clock.advance(4_999);
-    assert!(!lease.expired(&clock));
-    clock.advance(1);
-    assert!(lease.expired(&clock));
-    // OV-3: RS-23's second half — that expiry terminates the Run with
-    // `StopCause::LeaseExpiry` — has no Kernel carrier in Phase 1: nothing maps an
-    // expired Lease to a `Termination`. The assertion that stood here compared one
-    // literal with itself and so recorded the gap as coverage.
-}
-
-#[test]
-fn rs_23_detached_does_not_expire_while_the_client_is_attached() {
-    // RS-22: "A Lease is about a client's **absence**." Arming the TTL at the grant
-    // ends a Run whose client never left.
-    let clock = FakeHostClock::new();
-    let lease = Lease::detached(5_000, true, "tok", &clock).expect("granted");
-    clock.advance(100_000);
-    assert!(!lease.expired(&clock), "no disconnect, no expiry");
-}
-
-#[test]
-fn rs_21_lease_validate_refuses_a_zero_ttl() {
-    // The constructor refuses it, and so does the predicate for a Lease that did not
-    // come through the constructor.
-    let clock = FakeHostClock::new();
-    assert_eq!(Lease::detached(0, true, "tok", &clock), Err(RunError::LeaseTtlRequired));
-    let malformed = Lease { mode: LeaseMode::Detached { ttl_ms: 0, renewable: true }, token: Some("tok".to_owned()), holder: None, expires_at_host: None, adoptions: 0, released: false };
-    assert_eq!(malformed.validate(), Err(RunError::LeaseTtlRequired));
-    assert!(Lease::attached().validate().is_ok());
 }
 
 #[test]
@@ -401,20 +334,6 @@ fn rs_30_marks_every_open_artifact_including_a_partial_one() {
     mark_open_artifacts(&mut open, kind, t(2));
     assert_eq!(open[0].marks.len(), 2);
     assert_eq!(open[1].marks.len(), 2, "a partial artifact is still open");
-}
-
-#[test]
-fn rs_24_adopt_requires_the_token() {
-    let clock = FakeHostClock::new();
-    let mut lease = Lease::detached(5_000, true, "secret", &clock).expect("granted");
-    lease.on_disconnect(&clock);
-    assert!(lease.adopt("secret", "client-2").is_ok());
-    assert_eq!(lease.adoptions, 1);
-    assert_eq!(lease.adopt("wrong", "client-3"), Err(RunError::AdoptRejected));
-
-    let mut fixed = Lease::detached(5_000, false, "secret", &clock).expect("granted");
-    assert_eq!(fixed.renew(&clock), Err(RunError::LeaseNotRenewable));
-    assert!(lease.renew(&clock).is_ok());
 }
 
 // ---------------------------------------------------------------- policy and events
@@ -978,7 +897,7 @@ fn rs_15_log_sequence_is_dense() {
     let mut log = SessionLog::new();
     for i in 0..5 {
         let outcome = if i == 1 || i == 3 { Outcome::Rejected { violations: Vec::new() } } else { Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() } };
-        log.append(t(i), SessionAction::Renew {}, None, outcome);
+        log.append(t(i), SessionAction::Stop { target: None }, None, outcome);
     }
     let seqs: Vec<u32> = log.entries().iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![0, 1, 2, 3, 4], "a rejected Action occupies a number too");
@@ -1015,7 +934,7 @@ fn rs_18_action_before_running_rejected() {
     }
     assert_eq!(run.check_running(), Err(RunError::RunNotRunning));
     let mut log = SessionLog::new();
-    log.append(t(0), SessionAction::Renew {}, None, Outcome::Rejected { violations: Vec::new() });
+    log.append(t(0), SessionAction::Stop { target: None }, None, Outcome::Rejected { violations: Vec::new() });
     assert_eq!(log.entries().len(), 1, "it is rejected and logged");
     run.move_to(RunState::Running {}, None, &clock).expect("forward");
     assert!(run.check_running().is_ok());
@@ -1118,7 +1037,6 @@ fn manifest_fixture(reason: Termination) -> Manifest {
         clocks: ClocksSection::default(),
         links: Vec::new(),
         events: EventsSection::default(),
-        lease: Lease::attached().record(),
         action_log: Vec::new(),
         termination: termination_fixture(reason),
         artifacts: BTreeMap::new(),
@@ -1261,21 +1179,6 @@ fn rs_39_a_module_section_with_a_non_ascii_key_is_recorded_and_the_manifest_read
     assert_eq!(section["\u{3c1}"], serde_json::json!(1), "{section}");
     let back = Manifest::from_json(&serde_json::to_value(&m).expect("serialises")).expect("a sealed Manifest reads back");
     assert_eq!(back, m);
-}
-
-#[test]
-fn rs_23_a_huge_lease_ttl_does_not_wrap() {
-    // `Lease` is a document type (OV-10), so `ttl_ms` is whatever a profile wrote.
-    // An unchecked add panicked in debug and, in release, wrapped to a small instant
-    // so `expired()` was true immediately — the Run killed at once by a TTL meant to
-    // keep it alive.
-    let clock = FakeHostClock::new();
-    clock.advance(1_000);
-    let mut lease = Lease::detached(u64::MAX, true, "tok", &clock).expect("a nonzero ttl");
-    assert!(lease.on_disconnect(&clock).is_none());
-    assert!(!lease.expired(&clock), "a saturated deadline is in the far future");
-    clock.advance(u64::MAX / 2);
-    assert!(!lease.expired(&clock), "and it stays there");
 }
 
 #[test]

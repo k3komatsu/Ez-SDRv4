@@ -15,7 +15,7 @@ use crate::id::{DataLinkId, RunId};
 use crate::module_api::{ExecutionClass, Fidelity, ModuleRef, ProfileRef, Version};
 use crate::plan::{ExecutionPlan, PrepareReport};
 use crate::policy::Policy;
-use crate::run::{CleanupFailure, LeaseRecord, Termination, TransitionRecord};
+use crate::run::{CleanupFailure, Termination, TransitionRecord};
 use crate::spec::{Coercion, ExperimentSpec, Ident, Namespace, Warning};
 use crate::stream::ContinuityMap;
 use crate::time::{ClockDomain, ClockRelation, SampleClockRecord, TimePoint};
@@ -363,8 +363,6 @@ pub struct Manifest {
     /// Every DataLink the Run created, in `plan.links` order (RS-38).
     #[serde(default)]
     pub links: Vec<LinkRecord>,
-    /// How the Run was held (RS-21).
-    pub lease: LeaseRecord,
     /// The Session action log; absent for a Spec Run (RS-15).
     #[serde(default)]
     pub action_log: Vec<crate::session::LogEntry>,

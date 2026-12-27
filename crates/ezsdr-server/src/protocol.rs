@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ezsdr_kernel::event::{Event, EventKind};
 use ezsdr_kernel::id::RunId;
 use ezsdr_kernel::manifest::Manifest;
-use ezsdr_kernel::run::{Lease, RunState, Termination};
+use ezsdr_kernel::run::{RunState, Termination};
 use ezsdr_kernel::session::{LogEntry, SessionAction};
 use ezsdr_kernel::spec::{Ident, Key, Value};
 use ezsdr_kernel::time::{Duration, EpochRef, Rational, SampleClockRecord, TimePoint};
@@ -121,9 +121,6 @@ pub enum Request {
         /// A BindingProfile document.
         #[serde(default)]
         profile: Option<serde_json::Value>,
-        /// The Lease; Attached when absent.
-        #[serde(default)]
-        lease: Option<Lease>,
         /// What the Session asks of each radio at `connect`: per resource name, its streams
         /// (EA-10); absent means every channel in no stream (RM-30).
         #[serde(default)]

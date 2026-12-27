@@ -16115,7 +16115,6 @@ mod replay_rehearsal {
 
 mod replay_entry {
     use super::*;
-    use ezsdr_kernel::run::Lease;
     use ezsdr_radio_uhd::FakeReplayConfig;
 
     fn config() -> FakeConfig {
@@ -16464,16 +16463,13 @@ mod replay_entry {
         let (_none, device) = (0, fake(FakeConfig { clock: ClockMode::Manual, ..FakeConfig::default() }));
         let dir = TempDir::new();
         let profile = profile(&dir, json!({ "tx_replay": true }), json!({}), true);
-        let run =
-            Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device.clone(), BTreeMap::new(), |r| r), Lease::attached(), Declared { end: Some(Expect::Refused), ..Default::default() })
-                .unwrap();
+        let run = Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device.clone(), BTreeMap::new(), |r| r), Declared { end: Some(Expect::Refused), ..Default::default() }).unwrap();
         let manifest = run.finish();
         let text = failure(&manifest);
         assert!(text.contains("UR-13: the device's FPGA image has no Replay block (selector tx_replay or rx_replay)"), "R2: {text}");
         let small = FakeConfig { replay: Some(FakeReplayConfig { mem_bytes: 16 << 20, ..FakeReplayConfig::default() }), ..config() };
         let device = fake(small);
-        let run =
-            Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device, BTreeMap::new(), |r| r), Lease::attached(), Declared { end: Some(Expect::Refused), ..Default::default() }).unwrap();
+        let run = Run::connect(&profile, &rx0_tx0(&profile), assembly(&profile, device, BTreeMap::new(), |r| r), Declared { end: Some(Expect::Refused), ..Default::default() }).unwrap();
         let text = failure(&run.finish());
         assert!(text.contains("UR-13: the device's DRAM plan"), "R3: {text}");
     }

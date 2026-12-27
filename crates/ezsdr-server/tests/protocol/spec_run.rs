@@ -273,7 +273,7 @@ fn ea_04_a_run_replaces_connect_and_ends_every_other_request_but_read() {
     let mut server = greeted(&temp.0.join("b"));
     let (manifest, _) = spec_ran(run(&mut server, receive_spec(1_000), None, Some(10_000_000)));
     let requests = [
-        Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
+        Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
         Request::Run { spec: receive_spec(10), profile: None, inputs: Vec::new(), duration_ns: Some(1_000_000) },
         Request::Submit { action: SessionAction::Stop { target: None } },
         Request::Advance { to: None, by: None },
@@ -532,30 +532,28 @@ fn ea_15_an_input_that_ends_during_a_simulated_spec_run_ends_it_as_client_discon
 #[test]
 fn ea_10_a_refused_connect_ends_the_server() {
     let temp = TempDir::new("refused-connect-ends");
-    let lease = ezsdr_kernel::run::Lease::detached(5_000, false, "t", &ezsdr_kernel::run::SystemHostClock::new()).unwrap();
     let mut unknown = ezsdr_server::default_profile(&temp.0.to_string_lossy());
     unknown["bindings"]["radio"]["module"]["id"] = json!("ezsdr.radio.nonexistent");
     let a_file = temp.0.join("a-file");
     std::fs::write(&a_file, "").unwrap();
-    type Connect = (&'static str, Option<serde_json::Value>, Option<ezsdr_kernel::run::Lease>, Initial, PathBuf);
+    type Connect = (&'static str, Option<serde_json::Value>, Initial, PathBuf);
     let cases: Vec<Connect> = vec![
-        ("an initial the profile cannot meet", None, None, radio_init(vec![numbered(0, &[2])], Vec::new()), temp.0.join("r1")),
-        ("a name no channel has", None, None, radio_init(vec![StreamInit { channels: vec![ChannelRef::Name("loop-rx".to_owned())], ..numbered(0, &[]) }], Vec::new()), temp.0.join("r2")),
-        ("a Detached lease", None, Some(lease), None, temp.0.join("r3")),
-        ("an unknown Module", Some(unknown), None, None, temp.0.join("r4")),
-        ("a profile that does not parse", Some(json!({ "version": 1 })), None, None, temp.0.join("r5")),
-        ("a Session directory that cannot be made", None, None, None, a_file.join("below")),
+        ("an initial the profile cannot meet", None, radio_init(vec![numbered(0, &[2])], Vec::new()), temp.0.join("r1")),
+        ("a name no channel has", None, radio_init(vec![StreamInit { channels: vec![ChannelRef::Name("loop-rx".to_owned())], ..numbered(0, &[]) }], Vec::new()), temp.0.join("r2")),
+        ("an unknown Module", Some(unknown), None, temp.0.join("r4")),
+        ("a profile that does not parse", Some(json!({ "version": 1 })), None, temp.0.join("r5")),
+        ("a Session directory that cannot be made", None, None, a_file.join("below")),
     ];
-    for (what, profile, lease, initial, runs) in cases {
+    for (what, profile, initial, runs) in cases {
         let mut server = Server::new(config(&runs));
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = handle(&mut server, Request::Connect { profile, lease, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+        let handled = handle(&mut server, Request::Connect { profile, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
         assert!(handled.exit, "{what}");
         assert!(matches!(handled.reply, Reply::Error(_)), "{what}");
     }
     // A second `connect` is the order error: it does not end the Session it would have replaced.
     let (mut server, _) = connected(&temp.0.join("twice"));
-    let handled = handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(!handled.exit);
     assert_eq!(err(handled).message, "EA-4: a Session is already connected");
     finish(&mut server);
@@ -586,8 +584,7 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
         let (cfg, opens) = tracked(&temp.0.join(format!("c{n}")));
         let mut server = Server::new(cfg);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled =
-            handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+        let handled = handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
         assert!(handled.exit, "{what}");
         let error = err(handled);
         assert!(error.message.contains(message), "{what}: {}", error.message);
@@ -599,7 +596,7 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let mut typo = uhd_profile(&temp.0);
     typo["bindings"]["radio"]["selector"]["recrod_rows_per_kind"] = json!(5);
-    let handled = handle(&mut server, Request::Connect { profile: Some(typo), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(typo), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     assert!(err(handled).message.contains("UR-5: unsupported selector key `recrod_rows_per_kind`"));
     assert_eq!(opens.count(), 0);
@@ -608,7 +605,7 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
         let (cfg, opens) = tracked(&temp.0.join(format!("doc-{what}")));
         let mut server = Server::new(cfg);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-        let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+        let handled = handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
         assert!(handled.exit, "{what}");
         assert_eq!(err(handled).kind, ErrorKind::Refused, "{what}");
         assert_eq!(opens.count(), 0, "{what}: the device was opened");
@@ -625,8 +622,7 @@ fn ea_10_connect_refuses_what_the_layout_answers_before_the_device_opens() {
     let (cfg, opens) = refusing(&temp.0.join("claim"));
     let mut server = Server::new(cfg);
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let handled =
-        handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     assert_eq!(opens.count(), 1);
 }
@@ -748,7 +744,7 @@ fn ea_15_an_input_that_ends_while_the_device_opens_starts_nothing() {
     let temp = TempDir::new("input-ended-in-open");
     let requests = [
         ("run", Request::Run { spec: fake_receive(10), profile: Some(fake_profile(&temp.0)), inputs: Vec::new(), duration_ns: Some(1_000_000) }),
-        ("connect", Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }),
+        ("connect", Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }),
     ];
     for (what, request) in requests {
         let (entered_tx, entered_rx) = mpsc::channel();

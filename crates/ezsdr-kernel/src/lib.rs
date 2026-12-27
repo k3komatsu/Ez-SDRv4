@@ -46,7 +46,7 @@ pub mod module_api;
 pub mod plan;
 /// The event-kind registry and the Policy table (RS-26…RS-29).
 pub mod policy;
-/// The Run state machine, cleanup and the Lease (RS-1…RS-11, RS-21…RS-25).
+/// The Run state machine and cleanup (RS-1…RS-11).
 pub mod run;
 /// JSON Schema generation for every document type (OV-10…OV-13).
 pub mod schema;

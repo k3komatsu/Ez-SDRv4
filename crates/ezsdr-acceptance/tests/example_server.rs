@@ -92,7 +92,7 @@ impl Client {
         result(server.handle(Request::Hello { protocol: 2 }, Vec::new()));
         let stream = || vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }];
         let initial = Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: stream(), tx: stream() })]));
-        let request = Request::Connect { profile: Some(profile), lease: None, initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
+        let request = Request::Connect { profile: Some(profile), initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
         let Response::Connected { now, .. } = result(server.handle(request, Vec::new())) else { panic!("connected") };
         Client { server, root: now.domain() }
     }
@@ -324,7 +324,7 @@ fn f3_2_an_input_that_is_not_cf32_is_refused_at_prepare() {
     let (profile, session_spec) = docs(&temp, &Setup { port: "rx0_sc16", contract: "ezsdr.stream.sc16", ..Setup::with(json!(0)) });
     let mut server = example_server::server(temp.0.join("runs"));
     result(server.handle(Request::Hello { protocol: 2 }, Vec::new()));
-    let request = Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
+    let request = Request::Connect { profile: Some(profile), initial: None, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
     let Reply::Error(error) = server.handle(request, Vec::new()).reply else { panic!("the Run ended") };
     let Some(ezsdr_kernel::run::Termination::Failed { stage, reason, .. }) = error.termination else { panic!("{error:?}") };
     assert_eq!(stage, ezsdr_kernel::run::Stage::Prepare, "{reason}");
@@ -402,7 +402,7 @@ fn f3_6_the_example_binary_carries_its_implementations() {
     assert!(matches!(process.ask(Request::Hello { protocol: 2 }), Reply::Result(Response::Hello { .. })));
     let stream = || vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }];
     let initial = Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: stream(), tx: stream() })]));
-    let connect = Request::Connect { profile: Some(profile), lease: None, initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
+    let connect = Request::Connect { profile: Some(profile), initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
     assert!(matches!(process.ask(connect), Reply::Result(Response::Connected { .. })));
     drop(process.stdin.take());
     let (status, _) = process.exit(std::time::Duration::from_secs(30));
@@ -422,7 +422,7 @@ fn f3_6_the_example_binary_has_the_failstop_of_the_shipped_one() {
     assert!(matches!(process.ask(Request::Hello { protocol: 2 }), Reply::Result(Response::Hello { .. })));
     let initial =
         Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }], tx: Vec::new() })]));
-    let connect = Request::Connect { profile: None, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
+    let connect = Request::Connect { profile: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
     let Reply::Result(Response::Connected { now, .. }) = process.ask(connect) else { panic!("connected") };
     let capture = SessionAction::Vocabulary {
         ns: Namespace::parse("sink").unwrap(),
@@ -495,7 +495,7 @@ fn ea_10e_a_component_s_feed_is_left() {
     result(server.handle(Request::Hello { protocol: 2 }, Vec::new()));
     let stream = || vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }];
     let initial = Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: stream(), tx: stream() })]));
-    let request = Request::Connect { profile: Some(profile), lease: None, initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
+    let request = Request::Connect { profile: Some(profile), initial, session_spec: Some(session_spec), inputs: Vec::new(), capture_memory_bytes: None };
     let Response::Connected { profile: used, .. } = result(server.handle(request, Vec::new())) else { panic!("connected") };
     assert_eq!(used["bindings"]["rec"]["feed"]["capacity"], json!(64));
     let Response::Finished { manifest, .. } = result(server.handle(Request::Finish {}, Vec::new())) else { panic!("finished") };

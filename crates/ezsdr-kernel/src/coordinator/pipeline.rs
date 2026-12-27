@@ -12,7 +12,7 @@ use crate::module_api::{
     Version,
 };
 use crate::plan::{CompileInputs, ExecutionPlan};
-use crate::run::{Lease, RunState, RunStateMachine, Stage};
+use crate::run::{RunState, RunStateMachine, Stage};
 use crate::session::{ControlOp, Outcome, SessionAction, SessionLog};
 use crate::spec::{ExperimentSpec, GeneratedWaveforms, Ident, Namespace};
 use crate::time::{AbsoluteDeadline, ClockDomainKind, Duration, RelativeBudget, TimeAuthority, TimePoint};
@@ -20,7 +20,7 @@ use crate::time::{AbsoluteDeadline, ClockDomainKind, Duration, RelativeBudget, T
 use super::state::{Context, Delivered, ExecutorSlot, FailedTime, Inst, Locked, ProviderSlot, Queue, Routing, Shared, SinkSlot, TimeScheduleError, WakeList, Which, contain, contain_all, lock};
 use super::{Assembly, DEFAULT_HOST_BUDGET_NS, EVENT_RING_DEPTH, RunHandle};
 
-pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSection, profile: BindingProfile, binding_section: BindingSection, mut assembly: Assembly, lease: Lease) -> RunHandle {
+pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSection, profile: BindingProfile, binding_section: BindingSection, mut assembly: Assembly) -> RunHandle {
     let mut entry_failure = None;
     let mut fail_entry = |reason: String| {
         if entry_failure.is_none() {
@@ -192,7 +192,6 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         wake_pending: Arc::new(AtomicU64::new(0)),
         wake_next: AtomicU64::new(0),
         wake_list: Locked::new(WakeList::default()),
-        lease_deadline: Locked::new(None),
         stopped_early: AtomicBool::new(false),
         freeze_gate: Locked::serial(Which::Freeze, ()),
         #[cfg(feature = "testing")]
@@ -218,7 +217,6 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
     });
     RunHandle {
         shared,
-        lease,
         log: SessionLog::new(),
         inputs: Vec::new(),
         agenda: Vec::<(i64, usize, Action)>::new(),
@@ -1106,25 +1104,10 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         Some(ControlOp::StopRun) => {
             end_after_admission = Some((crate::run::Termination::Stopped { cause: crate::run::StopCause::Client {} }, crate::run::CleanupMode::Orderly));
         }
-        Some(ControlOp::Release) => {
-            run.lease.released = true;
-            end_after_admission = Some((crate::run::Termination::Stopped { cause: crate::run::StopCause::Client {} }, crate::run::CleanupMode::Orderly));
-        }
-        Some(ControlOp::Adopt { token }) => {
-            if let Err(error) = run.lease.adopt(&token, "client") {
-                return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.lease", format!("RS-24: {error}"))]));
-            }
-        }
-        Some(ControlOp::Renew) => {
-            if let Err(error) = run.lease.renew(&*run.shared.ctx.host_clock) {
-                return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.lease", format!("RS-24: {error}"))]));
-            }
-        }
         Some(ControlOp::RunChild { .. }) => unreachable!("refused above"),
         None => {}
     }
 
-    run.sync_lease();
     // KC-24a: from the first admission through the last dispatch.
     let admission_lock = run.shared.clone();
     let admission_guard = admission_lock.lock_admission();
@@ -1175,7 +1158,6 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         super::ending::request(&run.shared, termination, mode);
     } else {
         super::stepping::round(&run.shared, now, false);
-        run.check_lease();
     }
     run.settle();
     Ok(entry)
@@ -1197,15 +1179,14 @@ pub(super) fn run_child(
             let action = SessionAction::RunChild { spec_hash: sections.0.hash.clone(), binding_hash: sections.1.hash.clone() };
             run.log.append(now, action, None, Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() });
             let entry = run.log.entries().last().expect("entry appended").clone();
-            // The child reads its Lease copy on the parent's host clock and is judged by the
+            // The child records the parent's host clock and is judged by the
             // parent's checks, whatever the caller's Assembly holds (Phase 6 Review H, P1-2).
             assembly.host_clock = run.shared.ctx.host_clock.clone();
             assembly.checks = run.shared.ctx.checks.clone();
-            let mut child = super::start_parsed(spec, profile, sections, assembly, run.lease.clone(), Some(run.shared.ctx.id.clone()));
+            let mut child = super::start_parsed(spec, profile, sections, assembly, Some(run.shared.ctx.id.clone()));
             drive(&mut child);
             let manifest = child.finish();
             run.children.push(crate::manifest::ChildRecord { seq: entry.seq, run: manifest.run.id.clone(), manifest: manifest.hash.clone() });
-            run.check_lease();
             run.settle();
             Ok((entry, Some(manifest)))
         }
@@ -1297,7 +1278,7 @@ fn session_earliest(shared: &Shared, action: &SessionAction, now: TimePoint) -> 
     let target = match action {
         SessionAction::SetParameter { target, .. } | SessionAction::Vocabulary { target, .. } => Some(target),
         SessionAction::Stop { target } => target.as_ref(),
-        SessionAction::Release {} | SessionAction::Adopt { .. } | SessionAction::Renew {} | SessionAction::RunChild { .. } => None,
+        SessionAction::RunChild { .. } => None,
     };
     let Some(target) = target else {
         return Ok(now);

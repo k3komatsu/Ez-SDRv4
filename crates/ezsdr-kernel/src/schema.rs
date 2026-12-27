@@ -109,7 +109,6 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     "component_action_refused_payload" => crate::event::ComponentActionRefusedPayload,
     "component_action_refused_hot_payload" => crate::event::ComponentActionRefusedHotPayload,
     "log_entry"             => crate::session::LogEntry,
-    "lease"                 => crate::run::LeaseRecord,
     "policy"                => crate::policy::Policy,
     "stop_cause"            => crate::run::StopCause,
     "artifact_ref"          => crate::manifest::ArtifactRef,

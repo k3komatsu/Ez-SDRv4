@@ -68,9 +68,7 @@ fn ea_13_a_large_file_is_streamed_through_a_fixed_buffer() {
     let mut server = Server::new(Config::new(dir.clone()));
     call(&mut server, Request::Hello { protocol: 2 });
     let initial = BTreeMap::from([("radio".to_owned(), ResourceInit { rx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }], tx: Vec::new() })]);
-    let Response::Connected { now, .. } =
-        call(&mut server, Request::Connect { profile: None, lease: None, initial: Some(initial), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None })
-    else {
+    let Response::Connected { now, .. } = call(&mut server, Request::Connect { profile: None, initial: Some(initial), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }) else {
         panic!()
     };
     let capture = SessionAction::Vocabulary {

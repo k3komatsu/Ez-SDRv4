@@ -491,7 +491,6 @@ impl RunHandle {
             }
             self.dispatch_agenda(at);
             round(&self.shared, at, false);
-            self.check_lease();
             if stop.as_mut().is_some_and(|stop| stop(&self.shared)) {
                 return;
             }
@@ -548,7 +547,6 @@ impl RunHandle {
 
     /// `advance_to`, returning early after a round at which `stop` answers true.
     fn advance_to_with(&mut self, target: TimePoint, stop: &mut dyn FnMut(&Shared) -> bool) -> Result<(), super::RunHandleError> {
-        self.check_lease();
         self.ensure_live()?;
         let t = super::state::ceil_convert(&self.shared.ctx.clocks, target, self.shared.primary).map_err(|_| super::RunHandleError::NotOnPrimaryRoot { t: target })?;
         if t.try_cmp(self.shared.now()).is_ok_and(|o| o.is_le()) {
@@ -615,9 +613,8 @@ impl RunHandle {
     /// Advances until a delivered event at or after `from` has one of `kinds`, or to
     /// `horizon` (KC-29b).
     pub fn wait_for(&mut self, kinds: &[EventKind], from: usize, horizon: TimePoint) -> Result<Option<usize>, super::RunHandleError> {
-        // KC-29's prologue first: a Run that has ended, or whose Lease has expired, answers
+        // KC-29's prologue first: a Run that has ended answers
         // `Ended` even when a match was delivered earlier (Phase 6 Review H, P0-5).
-        self.check_lease();
         self.ensure_live()?;
         let first = |shared: &Shared| shared.delivered.lock().events.iter().enumerate().skip(from).find(|(_, event)| kinds.contains(&event.kind)).map(|(index, _)| index);
         if let Some(index) = first(&self.shared) {
@@ -634,7 +631,6 @@ impl RunHandle {
         if self.shared.device_paced() {
             return self.advance_to(horizon);
         }
-        self.check_lease();
         self.ensure_live()?;
         let horizon = super::state::ceil_convert(&self.shared.ctx.clocks, horizon, self.shared.primary).map_err(|_| super::RunHandleError::NotOnPrimaryRoot { t: horizon })?;
         self.run_loop(Some(horizon), None);

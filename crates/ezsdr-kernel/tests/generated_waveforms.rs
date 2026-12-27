@@ -12,7 +12,7 @@ use ezsdr_kernel::event::{Action, ActionId, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{ActionSubmitter, GeneratedWaveform};
-use ezsdr_kernel::run::{Lease, StopCause, Termination};
+use ezsdr_kernel::run::{StopCause, Termination};
 use ezsdr_kernel::spec::{ExperimentSpec, Ident, SpecError};
 use ezsdr_kernel::time::{AbsoluteDeadline, TimePoint};
 use support::generated::{Rig, docs, input_ref, rig, tx_burst, wave};
@@ -512,7 +512,7 @@ fn sb_19a_a_session_spec_sets_the_mode() {
     let (spec, profile) = docs("count", false);
     let fragment = serde_json::json!({ "version": 1, "graph": spec["graph"], "policies": { "generated_waveforms": "hash" } });
     let initial = [(Ident::parse("radio").unwrap(), [(ezsdr_kernel::spec::Key::parse("test.count").unwrap(), ezsdr_kernel::spec::Scalar::Int(2))].into_iter().collect())].into_iter().collect();
-    let mut run = connect_session_spec(&profile, &initial, Some(&fragment), assembly, Lease::attached()).expect("the session_spec parses");
+    let mut run = connect_session_spec(&profile, &initial, Some(&fragment), assembly).expect("the session_spec parses");
     let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
     let w = wave(80, 3);
     submitter.submit_generated(tx_burst(root, "radio/tx", 10, w.reference()), w.clone()).expect("admitted");
@@ -532,6 +532,6 @@ fn sb_19a_a_session_spec_refuses_an_unknown_mode() {
     assert!(matches!(error, SpecError::Structural { .. }) && format!("{error:?}").contains("bogus"), "{error:?}");
     let (_, profile) = docs("count", false);
     let Rig { assembly, .. } = rig();
-    let error = connect_session_spec(&profile, &Default::default(), Some(&fragment), assembly, Lease::attached()).err().expect("connect refuses it too");
+    let error = connect_session_spec(&profile, &Default::default(), Some(&fragment), assembly).err().expect("connect refuses it too");
     assert!(format!("{error:?}").contains("bogus"), "{error:?}");
 }

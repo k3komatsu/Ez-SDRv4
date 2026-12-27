@@ -241,8 +241,6 @@ pub enum CallKind {
     Now,
     /// `HostClock::utc_nanos`.
     Utc,
-    /// `HostClock::monotonic_millis`.
-    Monotonic,
     /// `TimeAuthority::schedule`.
     Schedule,
     /// `TimeAuthority::cancel`.
@@ -466,11 +464,6 @@ impl WatchedClock {
 }
 
 impl HostClock for WatchedClock {
-    fn monotonic_millis(&self) -> u64 {
-        self.log.push_call(Call { kind: CallKind::Monotonic, held: held(), thread: std::thread::current().id(), sample: None, handle: None, returned: None });
-        self.inner.monotonic_millis()
-    }
-
     fn utc_nanos(&self) -> i64 {
         let index = self.log.push_call(Call { kind: CallKind::Utc, held: held(), thread: std::thread::current().id(), sample: None, handle: None, returned: None });
         let sample = self.inner.utc_nanos() + self.calls.fetch_add(1, Ordering::SeqCst);

@@ -110,7 +110,7 @@ fn ov_01_citing_a_withdrawn_rule_satisfies_nothing() {
     }
     // Written out, not read from `WITHDRAWN`: a loop over the list proves only that its
     // members are rejected, never that the list is complete (Sol review, #105 item 2).
-    for id in ["SC-31a", "SB-22h", "SB-48", "SB-49", "KA-14", "SB-9a"] {
+    for id in ["SC-31a", "SB-22h", "SB-48", "SB-49", "KA-14", "SB-9a", "RS-21", "RS-22", "RS-23", "RS-24", "KC-35"] {
         assert!(!cites_a_rule(&format!("Rule: {id}.")), "OV-23: {id} is withdrawn and fails the citation check");
     }
 }
@@ -118,7 +118,7 @@ fn ov_01_citing_a_withdrawn_rule_satisfies_nothing() {
 /// The rules withdrawn so far. OV-1 keeps their numbers, and nothing may cite one as
 /// the rule it implements. Only the Kernel's own prefixes count (`RULE_PREFIXES`): a
 /// withdrawn `RM-`, `MR-`, `UR-` or `SE-` rule is no Kernel item's concern.
-const WITHDRAWN: [&str; 13] = ["SC-31a", "SB-22h", "SB-25a", "SB-28", "SB-32", "SB-48", "SB-49", "RS-32a", "RS-37", "MA-4", "MA-43", "KA-14", "SB-9a"];
+const WITHDRAWN: [&str; 18] = ["SC-31a", "SB-22h", "SB-25a", "SB-28", "SB-32", "SB-48", "SB-49", "RS-32a", "RS-37", "MA-4", "MA-43", "KA-14", "SB-9a", "RS-21", "RS-22", "RS-23", "RS-24", "KC-35"];
 
 /// The allow-list key for an item: `<module>::<name>`.
 ///
@@ -528,7 +528,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 115 of 272: `module_api::StopOutcome` (cleanup policy) carries a Sink's finished artifacts beside its failure (MA-26).
     // 116 of 273: `manifest::InputRef` (RS-44), NEW:, is what a caller names an input by (pre-freeze A5).
     // 118 of 275: `module_api::ModuleReq` and `module_api::ProfileReq` (SB-22e), NEW:, let a saved document name a Module without pinning its patch release (pre-freeze A7).
-    assert_eq!((new.len(), total), (118, 275), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 118 of 272: the detached Lease left v4.0 and `run::Lease`, `run::LeaseMode` and `run::LeaseRecord` with it (pre-freeze A10).
+    assert_eq!((new.len(), total), (118, 272), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

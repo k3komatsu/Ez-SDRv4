@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::module_api::{ModuleError, ModuleErrorKind, Role, StepOutcome};
-use crate::run::{CleanupFailure, CleanupMode, CleanupOps, CleanupStep, StopCause, Termination};
+use crate::run::{CleanupFailure, CleanupMode, CleanupOps, CleanupStep, Termination};
 use crate::time::TimePoint;
 
 use super::DEFAULT_HOST_BUDGET_NS;
@@ -82,11 +82,7 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         if shared.stopped_early.load(Ordering::Acquire) && end_mode(&shared) == Some(CleanupMode::Abort) {
             return;
         }
-        let (progressed, mut requested, delivered) = pass(&shared, &mut failed);
-        let deadline = *shared.lease_deadline.lock();
-        if deadline.is_some_and(|at| shared.ctx.host_clock.monotonic_millis() >= at) {
-            requested |= super::ending::request(&shared, Termination::Stopped { cause: StopCause::LeaseExpiry {} }, CleanupMode::Orderly);
-        }
+        let (progressed, requested, delivered) = pass(&shared, &mut failed);
         if requested && !shared.stopped_early.swap(true, Ordering::AcqRel) {
             stop_early(&shared);
         } else if delivered > 0 {

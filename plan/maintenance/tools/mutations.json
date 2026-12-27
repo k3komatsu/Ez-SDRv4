@@ -1056,16 +1056,6 @@
   "filter": "kc_22_a_same_instant_wakeup_loop_is_step_livelock"
  },
  {
-  "id": "J100",
-  "name": "RS-38: the Lease record says unreleased",
-  "file": "crates/ezsdr-kernel/src/run.rs",
-  "old": "        LeaseRecord { mode: self.mode, released: self.released }",
-  "new": "        LeaseRecord { mode: self.mode, released: false }",
-  "crate": "ezsdr-kernel",
-  "test_bin": "coordinator",
-  "filter": "kc_45_manifest_fields"
- },
- {
   "id": "J101",
   "name": "RS-6: a cleanup step keeps its radio name",
   "file": "crates/ezsdr-kernel/src/run.rs",
@@ -3323,19 +3313,6 @@
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_44_a_coercion_of_an_unrequested_key_is_refused_at_prepare"
- },
- {
-  "id": "T11",
-  "name": "RS-24: a refused Adopt and Renew are swallowed and logged as admitted",
-  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "if let Err(error) = run.lease.adopt(&token, \"client\") {\n                return Ok(rejected(run, now, action, sent, vec![violation(\"ezsdr.lease\", format!(\"RS-24: {error}\"))]));\n            }",
-  "new": "let _ = run.lease.adopt(&token, \"client\");",
-  "scope": "fn submit(run",
-  "old2": "if let Err(error) = run.lease.renew(&*run.shared.ctx.host_clock) {\n                return Ok(rejected(run, now, action, sent, vec![violation(\"ezsdr.lease\", format!(\"RS-24: {error}\"))]));\n            }",
-  "new2": "let _ = run.lease.renew(&*run.shared.ctx.host_clock);",
-  "crate": "ezsdr-kernel",
-  "test_bin": "coordinator",
-  "filter": "rs_24_both_refused_lease_outcomes_are_logged"
  },
  {
   "id": "T12",
@@ -10860,8 +10837,8 @@
       "id": "P1328",
       "name": "EA-10: the server passes no initial requests to the Kernel",
       "file": "crates/ezsdr-server/src/lib.rs",
-      "old": "coordinator::connect_session_spec(&profile, &requests, session_spec.as_ref(), assembly,",
-      "new": "coordinator::connect_session_spec(&profile, &Default::default(), session_spec.as_ref(), assembly,",
+      "old": "coordinator::connect_session_spec(&profile, &requests, session_spec.as_ref(), assembly)",
+      "new": "coordinator::connect_session_spec(&profile, &Default::default(), session_spec.as_ref(), assembly)",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_a_direction_list_is_the_whole_channel_set"
@@ -16646,8 +16623,8 @@
   "id": "C89-1-01",
   "name": "#89 (KC-36): the disconnect signal requests no end",
   "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
-  "old": "if ending::request(&shared, Termination::Stopped { cause }, crate::run::CleanupMode::Orderly) && shared.device_paced() {",
-  "new": "if false && ending::request(&shared, Termination::Stopped { cause }, crate::run::CleanupMode::Orderly) && shared.device_paced() {",
+  "old": "if ending::request(&shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly) && shared.device_paced() {",
+  "new": "if false && ending::request(&shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly) && shared.device_paced() {",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kc_36_a_disconnect_signal_ends_a_waiting_advance"
@@ -16676,21 +16653,11 @@
   "id": "C89-1-04",
   "name": "#89 (KC-36, Q2): the disconnect signal requests an end only in a device-paced class, so a Simulation Run is never cut",
   "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
-  "old": "ending::request(&shared, Termination::Stopped { cause }, crate::run::CleanupMode::Orderly) && shared.device_paced()",
-  "new": "shared.device_paced() && ending::request(&shared, Termination::Stopped { cause }, crate::run::CleanupMode::Orderly)",
+  "old": "ending::request(&shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly) && shared.device_paced()",
+  "new": "shared.device_paced() && ending::request(&shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly)",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kc_36_a_disconnect_signal_ends_a_simulated_advance"
- },
- {
-  "id": "C89-1-05",
-  "name": "#89 (KC-36, RS-23): the disconnect signal ends a Run whose Lease is Detached",
-  "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
-  "old": "self.lease.clone().on_disconnect(&*self.shared.ctx.host_clock)",
-  "new": "Some(crate::run::StopCause::ClientDisconnect {})",
-  "crate": "ezsdr-kernel",
-  "test_bin": "device_paced",
-  "filter": "kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run"
  },
  {
   "id": "C89-1-06",
@@ -16702,7 +16669,7 @@
   "new2": "Some(shared.clone())",
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
-  "filter": "kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run"
+  "filter": "kc_36_a_disconnect_signal_does_nothing_for_an_ended_run"
  },
  {
   "id": "C89-2-01",
@@ -16773,16 +16740,6 @@
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_15_an_input_that_ends_during_a_child_run_ends_the_child"
- },
- {
-  "id": "C89-2-08",
-  "name": "#89 (EA-10): a Detached Lease is not refused at connect",
-  "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "if lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. })) {",
-  "new": "if false {",
-  "crate": "ezsdr-server",
-  "test_bin": "protocol",
-  "filter": "ea_10_a_detached_lease_is_refused"
  },
  {
   "id": "C89-2-09",
@@ -38877,8 +38834,8 @@
    "id": "N122-07",
    "name": "#132: a refused connect ends the server",
    "file": "crates/ezsdr-server/src/lib.rs",
-   "old": "None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes, session_spec, (inputs, body))),",
-   "new": "None => self.connect(profile, lease, initial, capture_memory_bytes, session_spec, (inputs, body)),",
+   "old": "None => ends_on_error(self.connect(profile, initial, capture_memory_bytes, session_spec, (inputs, body))),",
+   "new": "None => self.connect(profile, initial, capture_memory_bytes, session_spec, (inputs, body)),",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
    "filter": "ea_10_a_refused_connect_ends_the_server"
@@ -42012,8 +41969,8 @@
   "id": "PCP37",
   "name": "KC-1: connect drops the initial requests on its way to the entry point",
   "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
-  "old": "connect_session_spec(profile_doc, initial, None, assembly, lease)",
-  "new": "connect_session_spec(profile_doc, &Default::default(), None, assembly, lease)",
+  "old": "connect_session_spec(profile_doc, initial, None, assembly)",
+  "new": "connect_session_spec(profile_doc, &Default::default(), None, assembly)",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "rs_12_connect_is_the_session_spec_entry_point_with_none"
@@ -44496,7 +44453,7 @@
   "file": "crates/ezsdr-kernel/src/coordinator/keep.rs",
   "crate": "ezsdr-kernel",
   "test_bin": "generated_keep",
-  "filter": "rs_44d_a_wedged_keeper_does_not_hold_a_detached_sessions_advance",
+  "filter": "rs_44d_a_wedged_keeper_does_not_hold_a_sessions_advance",
   "old": "self.changed.wait_timeout_while(self.lock(), self.limits.keep_wait,",
   "new": "self.changed.wait_timeout_while(self.lock(), std::time::Duration::from_secs(3600),"
  },
@@ -44526,7 +44483,7 @@
   "file": "crates/ezsdr-kernel/src/coordinator/keep.rs",
   "crate": "ezsdr-kernel",
   "test_bin": "generated_keep",
-  "filter": "rs_44d_a_wedged_keeper_does_not_hold_a_detached_sessions_advance",
+  "filter": "rs_44d_a_wedged_keeper_does_not_hold_a_sessions_advance",
   "old": "if state.silent {",
   "new": "if false {"
  },
@@ -46212,8 +46169,8 @@
   "crate": "ezsdr-acceptance",
   "test_bin": "component_actions",
   "filter": "connect_with_a_session_spec_records_graph_policies_and_extensions_in_manifest_and_hash",
-  "old": "session_spec.as_ref(), assembly, lease.unwrap_or_default()",
-  "new": "None, assembly, lease.unwrap_or_default()"
+  "old": "session_spec.as_ref(), assembly",
+  "new": "None, assembly"
  },
  {
   "id": "P10F2-6",
@@ -46254,16 +46211,6 @@
   "filter": "connect_with_a_broken_session_spec_is_refused_before_any_device_is_opened",
   "old": "SessionSpec::from_json(document) { return fail(ErrorKind::Refused,",
   "new": "SessionSpec::from_json(document) { return fail(ErrorKind::Protocol,"
- },
- {
-  "id": "P10F2-10",
-  "name": "EA-10: a bad session_spec is answered before a Detached Lease",
-  "file": "crates/ezsdr-server/src/lib.rs",
-  "crate": "ezsdr-server",
-  "test_bin": "protocol",
-  "filter": "a_bad_lease_is_answered_before_a_bad_session_spec",
-  "old": "if lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. }))",
-  "new": "if session_spec.is_none() && lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. }))"
  },
  {
   "id": "P10F2-11",
@@ -64267,16 +64214,6 @@
   "filter": "rs_15_an_entry_names"
  },
  {
-  "id": "KLW-4",
-  "name": "RS-24: an `Adopt`'s token is kept in the log",
-  "file": "crates/ezsdr-kernel/src/session/log.rs",
-  "old": "            token.clear();",
-  "new": "            let _ = token;",
-  "crate": "ezsdr-kernel",
-  "test_bin": "coordinator",
-  "filter": "rs_24_both_refused_lease_outcomes_are_logged"
- },
- {
   "id": "UNT-1",
   "name": "RM-15: the UHD Module places an untimed burst without the start-up floor",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
@@ -65011,5 +64948,15 @@
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_02_versions_are_requirements"
+ },
+ {
+  "id": "LSE-1",
+  "name": "KC-36: disconnect() ends the Run in abort mode",
+  "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
+  "old": "ending::request(&self.shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly);",
+  "new": "ending::request(&self.shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Abort);",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_36_attached_disconnect_ends_the_run"
  }
 ]

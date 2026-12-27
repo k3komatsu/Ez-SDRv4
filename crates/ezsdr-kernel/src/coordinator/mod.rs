@@ -430,7 +430,7 @@ use crate::manifest::{InputRef, Manifest, RunKind};
 use crate::module_api::{Authority, Executor, Link, ModuleRef, ModuleRegistry, Provider, Sink};
 use crate::plan::PrepareReport;
 use crate::policy::EventKindRegistry;
-use crate::run::{Lease, RunState, Termination};
+use crate::run::{RunState, StopCause, Termination};
 use crate::session::{LogEntry, SessionAction, SessionLog};
 use crate::spec::{ExperimentSpec, Ident, Key, SpecError, Value};
 use crate::time::{ClockRegistry, SampleClockRecord, TimePoint};
@@ -477,7 +477,7 @@ pub struct Assembly {
     pub contracts: ContractRegistry,
     /// The registry in which the Authority registered its roots (KC-3).
     pub clocks: Arc<ClockRegistry>,
-    /// The host clock used for transitions and leases (RS-5, KC-4).
+    /// The host clock used for transitions (RS-5, KC-4).
     pub host_clock: Arc<dyn crate::run::HostClock>,
     /// Provider objects keyed by a Spec resource name (KC-4).
     pub providers: BTreeMap<Ident, Box<dyn Provider>>,
@@ -563,7 +563,6 @@ impl std::error::Error for RunHandleError {}
 /// Control-path state for one live Run (KC-1, KC-5).
 pub struct RunHandle {
     shared: Arc<Shared>,
-    lease: Lease,
     log: SessionLog,
     inputs: Vec<InputRef>,
     agenda: Vec<(i64, usize, crate::event::Action)>,
@@ -586,52 +585,38 @@ pub struct RunHandle {
 
 /// Parses and starts a Spec Run; parse and hash refusals create no Run (KC-1, KC-5).
 pub fn start_spec_run(spec_doc: &serde_json::Value, profile_doc: &serde_json::Value, assembly: Assembly) -> Result<RunHandle, SpecError> {
-    start_spec(spec_doc, profile_doc, assembly, Lease::attached(), None)
+    start_spec(spec_doc, profile_doc, assembly, None)
 }
 
-/// A Spec Run with its Lease and parent: `start_spec_run`'s, or a child's (KC-37a).
-fn start_spec(spec_doc: &serde_json::Value, profile_doc: &serde_json::Value, assembly: Assembly, lease: Lease, parent: Option<RunId>) -> Result<RunHandle, SpecError> {
+/// A Spec Run with its parent: `start_spec_run`'s, or a child's (KC-37a).
+fn start_spec(spec_doc: &serde_json::Value, profile_doc: &serde_json::Value, assembly: Assembly, parent: Option<RunId>) -> Result<RunHandle, SpecError> {
     let spec = ExperimentSpec::from_json(spec_doc)?;
     let profile = BindingProfile::from_json(profile_doc)?;
     let (spec_section, binding_section) = sections(&spec, &profile, assembly.spec_source.clone())?;
-    Ok(start_parsed(spec, profile, (spec_section, binding_section), assembly, lease, parent))
+    Ok(start_parsed(spec, profile, (spec_section, binding_section), assembly, parent))
 }
 
 /// Starts a parsed Spec Run from its documents' sections (KC-1, KC-37a).
-fn start_parsed(
-    spec: ExperimentSpec,
-    profile: BindingProfile,
-    sections: (crate::manifest::SpecSection, crate::manifest::BindingSection),
-    assembly: Assembly,
-    lease: Lease,
-    parent: Option<RunId>,
-) -> RunHandle {
+fn start_parsed(spec: ExperimentSpec, profile: BindingProfile, sections: (crate::manifest::SpecSection, crate::manifest::BindingSection), assembly: Assembly, parent: Option<RunId>) -> RunHandle {
     let (spec_section, binding_section) = sections;
-    let mut run = pipeline::assemble(RunKind::Spec, spec, spec_section, profile, binding_section, assembly, lease);
+    let mut run = pipeline::assemble(RunKind::Spec, spec, spec_section, profile, binding_section, assembly);
     run.parent = parent;
     run.pipeline();
     run.settle();
     run
 }
 
-/// Derives and starts an implicit Session Spec after validating the Lease (KC-1, KC-35);
+/// Derives and starts an implicit Session Spec (KC-1);
 /// `initial` enters the Spec's `requires` before it is hashed (RS-12).
-pub fn connect(profile_doc: &serde_json::Value, initial: &crate::session::InitialRequests, assembly: Assembly, lease: Lease) -> Result<RunHandle, SpecError> {
-    connect_session_spec(profile_doc, initial, None, assembly, lease)
+pub fn connect(profile_doc: &serde_json::Value, initial: &crate::session::InitialRequests, assembly: Assembly) -> Result<RunHandle, SpecError> {
+    connect_session_spec(profile_doc, initial, None, assembly)
 }
 
 /// [`connect`] with a `session_spec`: the Session's graph, inputs, policies and extensions are merged into the derived Spec before it is hashed (KC-1, RS-12,
 /// SB-22c). `None` is the implicit Spec unchanged, byte for byte. A `session_spec` that does not parse is an `Err` with no Run; every other refusal of
 /// the merged Spec (a name collision, an Island and a component that do not match, an input without bytes) is a started Run that failed, with its Manifest.
-pub fn connect_session_spec(
-    profile_doc: &serde_json::Value,
-    initial: &crate::session::InitialRequests,
-    session_spec: Option<&serde_json::Value>,
-    assembly: Assembly,
-    lease: Lease,
-) -> Result<RunHandle, SpecError> {
+pub fn connect_session_spec(profile_doc: &serde_json::Value, initial: &crate::session::InitialRequests, session_spec: Option<&serde_json::Value>, assembly: Assembly) -> Result<RunHandle, SpecError> {
     let profile = BindingProfile::from_json(profile_doc)?;
-    lease.validate().map_err(|e| SpecError::Structural { reason: format!("KC-1: RS-21: {e}") })?;
     let fragment = session_spec.map(crate::session::SessionSpec::from_json).transpose()?.unwrap_or_default();
     let providers: BTreeMap<Ident, &dyn Provider> = assembly.providers.iter().map(|(name, provider)| (name.clone(), &**provider)).collect();
     let sinks: BTreeMap<Ident, &dyn Sink> = assembly.sinks.iter().map(|(name, sink)| (name.clone(), &**sink)).collect();
@@ -640,13 +625,13 @@ pub fn connect_session_spec(
     drop((providers, sinks));
     let spec = crate::session::merge_session_spec(spec, &fragment, &assembly.registry);
     let (spec_section, binding_section) = sections(&spec, &profile, assembly.spec_source.clone())?;
-    Ok(start_session(spec, profile, (spec_section, binding_section), assembly, lease))
+    Ok(start_session(spec, profile, (spec_section, binding_section), assembly))
 }
 
 /// Starts a Session Run from its parsed documents' sections (KC-1).
-fn start_session(spec: ExperimentSpec, profile: BindingProfile, sections: (crate::manifest::SpecSection, crate::manifest::BindingSection), assembly: Assembly, lease: Lease) -> RunHandle {
+fn start_session(spec: ExperimentSpec, profile: BindingProfile, sections: (crate::manifest::SpecSection, crate::manifest::BindingSection), assembly: Assembly) -> RunHandle {
     let (spec_section, binding_section) = sections;
-    let mut run = pipeline::assemble(RunKind::Session, spec, spec_section, profile, binding_section, assembly, lease);
+    let mut run = pipeline::assemble(RunKind::Session, spec, spec_section, profile, binding_section, assembly);
     run.pipeline();
     run.settle();
     run
@@ -686,7 +671,6 @@ impl RunHandle {
 
     /// Admits one Session Action before appending it to the action log (KC-28).
     pub fn submit(&mut self, action: SessionAction, waveform: Option<&[u8]>) -> Result<LogEntry, RunHandleError> {
-        self.check_lease();
         self.ensure_live()?;
         if self.kind() == RunKind::Spec {
             return Err(RunHandleError::NotSession);
@@ -704,7 +688,7 @@ impl RunHandle {
         self.shared.ctx.clocks.sample_clock_records()
     }
 
-    /// Admits, logs and runs a child Spec Run to its end under this Session's Lease,
+    /// Admits, logs and runs a child Spec Run to its end for this Session,
     /// and returns the entry and, when admitted, the child's Manifest (KC-37a).
     pub fn run_child(
         &mut self,
@@ -713,7 +697,6 @@ impl RunHandle {
         assembly: Assembly,
         drive: &mut dyn FnMut(&mut RunHandle),
     ) -> Result<(LogEntry, Option<Manifest>), RunHandleError> {
-        self.check_lease();
         self.ensure_live()?;
         if self.kind() == RunKind::Spec {
             return Err(RunHandleError::NotSession);
@@ -721,66 +704,42 @@ impl RunHandle {
         pipeline::run_child(self, spec_doc, profile_doc, assembly, drive)
     }
 
-    /// Handles an Attached disconnect or starts a Detached Lease's expiry (KC-36).
+    /// Ends the Run because its client has gone, and cleans it up (KC-36).
     pub fn disconnect(&mut self) {
-        let cause = self.lease.on_disconnect(&*self.shared.ctx.host_clock);
-        self.sync_lease();
-        if let Some(cause) = cause {
-            ending::request(&self.shared, crate::run::Termination::Stopped { cause }, crate::run::CleanupMode::Orderly);
-            self.settle();
-        }
+        ending::request(&self.shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly);
+        self.settle();
     }
 
-    /// A function any thread may call, any number of times, to report that an Attached
-    /// Lease's client has gone (KC-36): it requests `Stopped { client_disconnect }` in
+    /// A function any thread may call, any number of times, to report that the client
+    /// has gone (KC-36): it requests `Stopped { client_disconnect }` in
     /// orderly mode and, when that request set the end in a class whose control loop waits
     /// in host time, wakes that loop (KC-46a). It runs no cleanup: the control thread's call
     /// in progress, or its next one that runs a round or settles, does (KC-38); a `submit`
     /// in progress or made after it still dispatches until cleanup freezes dispatch. It holds the Run weakly and does nothing
-    /// for a Detached Lease or once the Run is gone. While it runs it holds the Run, so a
+    /// once the Run is gone. While it runs it holds the Run, so a
     /// caller that may call it as the handle is dropped serialises the two: otherwise the
     /// Run's last reference, and its devices, may be dropped on the calling thread.
     pub fn disconnect_signal(&self) -> impl Fn() + Send + Sync + 'static {
-        // RS-23's one decision of what a disconnect means, on a copy: the Lease's mode never changes.
-        let cause = self.lease.clone().on_disconnect(&*self.shared.ctx.host_clock);
         let shared = Arc::downgrade(&self.shared);
         move || {
-            let (Some(cause), Some(shared)) = (cause.clone(), shared.upgrade()) else {
+            let Some(shared) = shared.upgrade() else {
                 return;
             };
             // Only HardwareInLoop and Hardware reach Running among the classes that wait in host time (KC-2).
-            if ending::request(&shared, Termination::Stopped { cause }, crate::run::CleanupMode::Orderly) && shared.device_paced() {
+            if ending::request(&shared, Termination::Stopped { cause: StopCause::ClientDisconnect {} }, crate::run::CleanupMode::Orderly) && shared.device_paced() {
                 paced::wake(&shared, true);
             }
         }
     }
 
-    /// Checks the Detached Lease deadline (KC-36).
-    pub fn check_lease(&mut self) {
-        if self.lease.expired(&*self.shared.ctx.host_clock) {
-            ending::request(&self.shared, crate::run::Termination::Stopped { cause: crate::run::StopCause::LeaseExpiry {} }, crate::run::CleanupMode::Orderly);
-            self.settle();
-        }
-    }
-
     /// Cleans up a live Run and returns its sealed Manifest (KC-34).
     pub fn finish(mut self) -> Manifest {
-        self.check_lease();
         ending::finish(&mut self);
         self.manifest.take().expect("cleanup writes a Manifest")
     }
 
     pub(super) fn ensure_live(&self) -> Result<(), RunHandleError> {
         if let RunState::CleanedUp { termination } = self.state() { Err(RunHandleError::Ended { termination }) } else { Ok(()) }
-    }
-
-    /// Mirrors a Detached Lease's expiry for the data thread (KC-36 as KG-2 amends it).
-    pub(super) fn sync_lease(&self) {
-        let deadline = match self.lease.mode {
-            crate::run::LeaseMode::Detached { .. } => self.lease.expires_at_host,
-            crate::run::LeaseMode::Attached {} => None,
-        };
-        *self.shared.lease_deadline.lock() = deadline;
     }
 }
 

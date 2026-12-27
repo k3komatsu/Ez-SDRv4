@@ -14,13 +14,13 @@ use std::time::{Duration as Wall, Instant};
 
 use ezsdr_kernel::binding::{AdmissionCheck, AdmissionCheckRegistry, CheckStage, Violation};
 use ezsdr_kernel::coordinator::start_probe::{self, FreezePoint, FreezeReading, Point, Reading};
-use ezsdr_kernel::coordinator::{Assembly, RunHandle, RunHandleError, connect, start_spec_run};
+use ezsdr_kernel::coordinator::{Assembly, RunHandle, RunHandleError, connect, connect_session_spec, start_spec_run};
 use ezsdr_kernel::event::{Action, EventKind, Target};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::{ActionSubmitter, ExecutionClass, ModuleErrorKind, Pacing, UpdateClass};
 use ezsdr_kernel::policy::{EventKindDecl, EventKindRegistry, Reaction};
-use ezsdr_kernel::run::{CleanupMode, CleanupStep, Lease, RunState, Stage, StopCause, SystemHostClock, Termination};
+use ezsdr_kernel::run::{CleanupMode, CleanupStep, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::time::{ClockRegistry, Duration, ScheduleHandle, TimePoint};
@@ -29,8 +29,8 @@ use support::start_window::{
     wait_end_requested, wait_or_panicked, with_seen,
 };
 use support::{
-    BookOn, FakeHostClock, FinishChecked, Probe, RecordingSink, SimAuthority, SteppedProvider, TestLinkModule, TestProvider, ThreadedProvider, WakeBooker, WallAuthority, WallPark, assembly_with,
-    binding, environment, executor_docs, mref, ns, output_docs, paced, paced_parked, paced_with, profile_one, provider, release, release_one, run_kinds, session_sink_profile, sink, spec_one,
+    BookOn, FakeHostClock, FinishChecked, Probe, RecordingSink, SimAuthority, SteppedProvider, TestLinkModule, TestProvider, ThreadedProvider, WakeBooker, WallAuthority, assembly_with, binding,
+    environment, executor_docs, mref, ns, output_docs, paced, paced_parked, paced_with, profile_one, provider, release, release_one, run_kinds, session_sink_profile, sink, spec_one,
 };
 
 // ---------------------------------------------------------------- fixtures
@@ -237,7 +237,7 @@ fn kg_02_a_failed_sink_is_not_stepped_again() {
 }
 
 fn session(assembly: Assembly, profile: &serde_json::Value) -> RunHandle {
-    let run = connect(profile, &Default::default(), assembly, Lease::attached()).unwrap();
+    let run = connect(profile, &Default::default(), assembly).unwrap();
     running(&run);
     run
 }
@@ -359,86 +359,8 @@ fn kg_02_a_wake_that_fires_before_schedule_returns_still_clears() {
     woken_rounds(20, true);
 }
 
-#[test]
-fn kg_02_a_detached_lease_expires_while_no_call_runs() {
-    let probe = Probe::new();
-    let assembly = provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", &probe));
-    let lease = Lease::detached(50, false, "token", &SystemHostClock::new()).unwrap();
-    let mut run = connect(&profile_one(), &Default::default(), assembly, lease).unwrap();
-    running(&run);
-    run.disconnect();
-    assert!(probe.wait_for("radio:stop", Wall::from_secs(10)));
-    let manifest = manifest_of(run);
-    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::LeaseExpiry {} });
-}
-
-/// A manual host clock (RS-22) and the probe of the data thread's passes: a test moves the clock and then waits until that thread has run on, so the TTL tests judge no wall interval.
-struct ManualHost {
-    clock: Arc<FakeHostClock>,
-    park: WallPark,
-}
-
-impl ManualHost {
-    /// Moves the clock, then waits until the data thread has read the time for three more passes: the second read the new host time, and the third began after that pass had requested the end it found. The expiry is a failure, 10 s, not an oracle.
-    fn advance_seen(&self, millis: u64) {
-        self.clock.advance(millis);
-        let target = self.park.data_thread_reads() + 3;
-        let begun = Instant::now();
-        while self.park.data_thread_reads() < target {
-            assert!(begun.elapsed() < Wall::from_secs(10), "the data thread did not run on");
-            std::thread::yield_now();
-        }
-    }
-}
-
-fn detached_session(probe: &Probe, ttl_ms: u64) -> (RunHandle, ManualHost) {
-    let (rig, park) = paced_parked(|a| a);
-    let host = ManualHost { clock: Arc::new(FakeHostClock::new()), park };
-    let mut assembly = provider(rig.assembly, "radio", ThreadedProvider::new("radio", "radio", probe));
-    assembly.host_clock = host.clock.clone();
-    let lease = Lease::detached(ttl_ms, true, "token", &*host.clock).unwrap();
-    let run = connect(&profile_one(), &Default::default(), assembly, lease).unwrap();
-    running(&run);
-    (run, host)
-}
-
 fn provider_stopped(probe: &Probe) -> bool {
     probe.lines().iter().any(|line| line == "radio:stop")
-}
-
-#[test]
-fn kc_36_renew_moves_the_deadline_the_data_thread_checks() {
-    // The exit review's KC-36 clause, for `Renew`: renewed every 50 ms of host time for 600 ms, a
-    // 200 ms Lease outlives its first deadline, and then expires with no call running.
-    let probe = Probe::new();
-    let (mut run, host) = detached_session(&probe, 200);
-    run.disconnect();
-    for _ in 0..12 {
-        host.advance_seen(50);
-        let entry = run.submit(SessionAction::Renew {}, None).unwrap();
-        assert!(admitted(&entry), "{entry:?}");
-    }
-    assert!(!provider_stopped(&probe), "{:?}", probe.lines());
-    running(&run);
-    host.advance_seen(200);
-    assert!(probe.wait_for("radio:stop", Wall::from_secs(10)));
-    assert_eq!(manifest_of(run).termination.reason, Termination::Stopped { cause: StopCause::LeaseExpiry {} });
-}
-
-#[test]
-fn kc_36_adopt_clears_the_deadline_the_data_thread_checks() {
-    // The exit review's KC-36 clause, for `Adopt`: adopted at once, a 100 ms Lease
-    // whose TTL the disconnect started does not expire in the next 300 ms of host time.
-    let probe = Probe::new();
-    let (mut run, host) = detached_session(&probe, 100);
-    run.disconnect();
-    let entry = run.submit(SessionAction::Adopt { token: "token".to_owned() }, None).unwrap();
-    assert!(admitted(&entry), "{entry:?}");
-    assert_eq!(entry.action, SessionAction::Adopt { token: String::new() }, "RS-24: the log keeps no token");
-    host.advance_seen(300);
-    assert!(!provider_stopped(&probe), "{:?}", probe.lines());
-    running(&run);
-    assert_eq!(manifest_of(run).termination.reason, Termination::Stopped { cause: StopCause::Client {} });
 }
 
 // ---------------------------------------------------------------- KC-36's disconnect signal (#89)
@@ -539,15 +461,10 @@ fn kc_36_a_disconnect_signal_ends_a_simulated_advance() {
 }
 
 #[test]
-fn kc_36_a_disconnect_signal_does_nothing_for_a_detached_lease_or_an_ended_run() {
+fn kc_36_a_disconnect_signal_does_nothing_for_an_ended_run() {
     let probe = Probe::new();
-    let (mut run, _host) = detached_session(&probe, 60_000);
+    let run = session(provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", &probe)), &profile_one());
     let signal = run.disconnect_signal();
-    signal();
-    signal();
-    let near = after(&run, Wall::from_millis(10));
-    assert_eq!(run.advance_to(near), Ok(()));
-    running(&run);
     let manifest = manifest_of(run);
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} });
     assert!(manifest.termination.also.is_empty(), "{:?}", manifest.termination.also);
@@ -748,17 +665,19 @@ fn kg_03_step_3_runs_a_final_round_over_the_sinks() {
 
 #[test]
 fn kc_46b_under_orderly_the_data_thread_steps_on_after_its_stop() {
-    // The exit review's KC-46b clause: under `orderly` (here an expired Lease, KC-36)
+    // The exit review's KC-46b clause: under `orderly` (here the Policy's `stop` for a lost device, KC-31)
     // the data thread goes on stepping the Sinks after its own RS-6 steps 1-2, so the
     // tail the Provider delivers in step 2 reaches the Sink with no call running, and
     // the Run stays `Running` until the control thread's cleanup.
     let probe = Probe::new();
-    let assembly = provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", &probe).publishing(100, Wall::from_millis(1)).with_stop_tail(2));
+    let loss = Arc::new((Mutex::new(false), Condvar::new()));
+    let assembly = provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", &probe).publishing(100, Wall::from_millis(1)).with_stop_tail(2).losing_device_on(loss.clone()));
     let assembly = sink(assembly, RecordingSink::new("rec", &probe).recording_threads(), &probe);
-    let lease = Lease::detached(50, false, "token", &SystemHostClock::new()).unwrap();
-    let mut run = connect(&session_sink_profile(), &Default::default(), assembly, lease).unwrap();
+    let policy = serde_json::json!({ "version": 1, "policies": { "failure": { "ezsdr.DEVICE_LOST": "stop" } } });
+    let run = connect_session_spec(&session_sink_profile(), &Default::default(), Some(&policy), assembly).expect("valid Session entry");
     running(&run);
-    run.disconnect();
+    *loss.0.lock().unwrap() = true;
+    loss.1.notify_all();
     assert!(probe.wait_for_count("radio:tail", 2, Wall::from_secs(10)));
     // The tail the Provider delivered in stop reaches the Sink, and the data thread steps on after it, with no call running.
     let stepped_after_tail = |lines: &[String]| {
@@ -776,7 +695,7 @@ fn kc_46b_under_orderly_the_data_thread_steps_on_after_its_stop() {
     assert!(steps.iter().all(|line| line.ends_with(":ezsdr-data")), "{steps:?}");
     assert!(!lines.iter().any(|line| line.starts_with("rec:stop:")), "{lines:?}");
     let manifest = manifest_of(run);
-    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::LeaseExpiry {} });
+    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: kind(EventKind::DEVICE_LOST) } });
     assert!(manifest.run.transitions.iter().any(|t| matches!(t.state, RunState::Stopping { mode: ezsdr_kernel::run::CleanupMode::Orderly })), "{:?}", manifest.run.transitions);
 }
 
@@ -1381,7 +1300,7 @@ fn tm_18_failures(manifest: &Manifest) -> Vec<String> {
         .iter()
         .filter(|f| f.reason.starts_with("TM-18"))
         .map(|f| {
-            assert_eq!(f.step, CleanupStep::ReleaseAndWriteManifest);
+            assert_eq!(f.step, CleanupStep::WriteManifest);
             assert_eq!(f.fragment, None);
             f.reason.clone()
         })
@@ -3182,7 +3101,7 @@ fn kc_24a_a_device_lost_stop_stamps_its_event_under_the_gate_only() {
 
 // ---------------------------------------------------------------- KC-46a: the wake list
 
-/// A paced Session (Attached Lease) on the test thread whose Provider emits `test.MARK` per `marks` unit and loses its device when `loss` opens, with every supplied call logged. No control loop runs, so no wake callback fires and every wake cancel returns true.
+/// A paced Session on the test thread whose Provider emits `test.MARK` per `marks` unit and loses its device when `loss` opens, with every supplied call logged. No control loop runs, so no wake callback fires and every wake cancel returns true.
 struct WakeSession {
     run: RunHandle,
     root: ClockDomainId,

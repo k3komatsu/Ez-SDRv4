@@ -187,12 +187,9 @@ run::CleanupMode = cleanup policy
 run::CleanupStep = cleanup policy
 run::CleanupFailure = NEW: RS-6 and RS-8a record each failed or abandoned step rather than stopping.
 run::DEFAULT_CLEANUP_DEADLINE_MS = NEW: RS-8a's Kernel default where a Provider declares no deadline.
-run::Lease = Lease{Attached|Detached}
-run::LeaseMode = Lease{Attached|Detached}
-run::LeaseRecord = Manifest envelope
-run::HostClock = NEW: RS-22 runs the TTL on an injectable host clock, because a Lease is a wall-clock fact.
-run::SystemHostClock = NEW: the real clock behind RS-22's injectable one.
-run::RunError = NEW: the closed refusal set of RS-18, RS-21, RS-24, RS-27, RS-32, RS-33 and RS-39.
+run::HostClock = NEW: RS-5 stamps every transition with a UTC time from an injectable host clock.
+run::SystemHostClock = NEW: the real clock behind RS-5's injectable one.
+run::RunError = NEW: the closed refusal set of RS-18, RS-27, RS-32, RS-33 and RS-39.
 
 # --- session (audit §13 `lifecycle`) -----------------------------------------
 session::SessionAction = Run state machine

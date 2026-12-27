@@ -15,7 +15,7 @@ use ezsdr_kernel::event::EventSource;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::{ArtifactRef, InputRef, Manifest};
 use ezsdr_kernel::module_api::{Link, LinkDescriptor, ModuleError};
-use ezsdr_kernel::run::{Lease, RunState};
+use ezsdr_kernel::run::RunState;
 use ezsdr_kernel::session::SessionAction;
 use ezsdr_kernel::spec::{Ident, Key};
 use ezsdr_kernel::stream::{BackPressure, BlockHeader, BlockRef, BurstEnd, ContinuityBuilder, ContinuityMap, DataLink, DataLinkDecl, Direction, DropCarry, PublishOutcome, StreamError};
@@ -1961,8 +1961,8 @@ fn candidate_session(device: Arc<dyn Device>, timing: ezsdr_radio::TimingEnvelop
 fn candidate_session_asking(device: Arc<dyn Device>, timing: ezsdr_radio::TimingEnvelope, asking: impl Fn(&Json) -> ezsdr_kernel::session::InitialRequests) -> Result<(Run, super::TempDir), String> {
     let dir = super::TempDir::new();
     let doc = super::bench_profile(&*device, &dir, Json::Object(Default::default()), super::bench_envelope(&*device), true);
-    let run = Run::connect(&doc, &asking(&doc), super::assembly(&doc, device, Default::default(), |radio| radio.with_measurement_timing(timing)), Lease::attached(), Declared::default())
-        .map_err(|error| error.to_string())?;
+    let run =
+        Run::connect(&doc, &asking(&doc), super::assembly(&doc, device, Default::default(), |radio| radio.with_measurement_timing(timing)), Declared::default()).map_err(|error| error.to_string())?;
     Ok((run, dir))
 }
 

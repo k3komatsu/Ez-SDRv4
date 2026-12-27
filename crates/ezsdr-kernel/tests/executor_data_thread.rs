@@ -1,6 +1,6 @@
 //! Phase 10 stage B, the Kernel's part (B-1): a native Executor's components are stepped by the coordinator's one data thread in the device-paced classes (KC-46), their
 //! `PROCESSOR_DEADLINE_MISS` events come from a `component` source with a counter row each (RS-31, RS-34a, KC-8), and what stays true of that thread: a blocked step fails
-//! a client's submit (KC-21a), cleanup joins the thread before any Executor stops (KC-46c, RS-6 step 3), and a Detached Lease's expiry waits for a blocked pass (KC-36).
+//! a client's submit (KC-21a), cleanup joins the thread before any Executor stops (KC-46c, RS-6 step 3).
 //!
 //! No verdict is a wall interval. A positive wait is a condition with a 10 s expiry that fails through `infra` and is meant to be a hundred times what the right
 //! behaviour takes; the one real 5 s is KC-21a's own, which the Run enforces and the test waits for as a condition. The one bounded negative wait (B8a, 200 ms) only
@@ -22,12 +22,12 @@ use ezsdr_kernel::id::IslandId;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::{Executor, ExecutorDescriptor, IslandDecl, ModuleError, PrepareContext, StepOutcome, StopMode};
 use ezsdr_kernel::plan::PrepareReport;
-use ezsdr_kernel::run::{CleanupStep, Lease, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::run::{CleanupStep, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::time::TimePoint;
 use support::start_window::{Gate, OpenOnDrop, SubmitterSlot, gate, infra, open, wait};
-use support::{FakeHostClock, FinishChecked, Probe, ProbeExecutor, RecordingSink, ThreadedProvider, executor_docs, ns, output_docs, paced, provider, sink, with_events_bound};
+use support::{FinishChecked, Probe, ProbeExecutor, RecordingSink, ThreadedProvider, executor_docs, ns, output_docs, paced, provider, sink, with_events_bound};
 
 // ---------------------------------------------------------------- fixtures
 
@@ -423,14 +423,11 @@ fn session_docs() -> (serde_json::Value, serde_json::Value) {
 }
 
 /// A Session on `session_docs` whose Executor holds its first step until `hold` opens (KC-21a): `submit` of a Sink verb is addressed to `rec`.
-fn gated_session(probe: &Probe, timeline: &Timeline, hold: &Gate, lease: Lease, host: Option<Arc<FakeHostClock>>) -> RunHandle {
+fn gated_session(probe: &Probe, timeline: &Timeline, hold: &Gate) -> RunHandle {
     let (session_spec, profile) = session_docs();
     let mut assembly = sink(provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", probe)), RecordingSink::new("rec", probe).recording_threads(), probe);
     assembly.executors.insert(ident("exec"), Box::new(GatedExecutor::new(probe, timeline, hold)));
-    if let Some(host) = host {
-        assembly.host_clock = host;
-    }
-    let run = connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, lease).unwrap();
+    let run = connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly).unwrap();
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     run
 }
@@ -449,7 +446,7 @@ fn missing_session(policies: Option<serde_json::Value>, probe: &Probe) -> (RunHa
     let recorder = RecordingSink::new("rec", probe).returning_spans(&[(-10, i64::MAX / 2)]);
     let mut assembly = sink(provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", probe)), recorder, probe);
     assembly.executors.insert(ident("exec"), Box::new(executor));
-    let run = connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, Lease::attached()).unwrap();
+    let run = connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly).unwrap();
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     (run, open_on_drop)
 }
@@ -579,7 +576,7 @@ fn rs_36_a_drain_reacts_to_the_bodies_it_took_before_the_drops_that_followed_the
                 });
             }
         });
-        connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, Lease::attached()).unwrap()
+        connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly).unwrap()
     });
     assert!(probe.wait_for("test:taken", TEN), "{}", infra("the control drain did not take the ring within 10 s"));
     open(&hold);
@@ -610,7 +607,7 @@ fn stormed_session(failure: serde_json::Value, with_miss: bool, refusals: usize,
     let recorder = RecordingSink::new("rec", probe).returning_spans(&[(-10, i64::MAX / 2)]);
     let mut assembly = sink(provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", probe)), recorder, probe);
     assembly.executors.insert(ident("exec"), Box::new(StormExecutor::new(probe, &hold, with_miss, refusals, check)));
-    let run = connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, Lease::attached()).unwrap();
+    let run = connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly).unwrap();
     open(&hold);
     assert!(probe.wait_for("x:storm_done", TEN), "{}", infra("the Executor did not finish its emissions within 10 s"));
     (run, open_on_drop)
@@ -685,7 +682,7 @@ fn rs_6_a_module_action_between_stopping_and_the_freeze_is_refused_as_the_freeze
                 });
             }
         });
-        connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, Lease::attached()).unwrap()
+        connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly).unwrap()
     };
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     armed.store(true, Ordering::SeqCst);
@@ -710,7 +707,7 @@ fn kc_21a_an_executor_step_that_blocks_the_data_thread_fails_a_client_submit_in_
     let probe = Probe::new();
     let (timeline, hold) = (Timeline::default(), gate());
     let _open = OpenOnDrop(hold.clone());
-    let mut run = gated_session(&probe, &timeline, &hold, Lease::attached(), None);
+    let mut run = gated_session(&probe, &timeline, &hold);
     assert!(probe.wait_for("x:entered", TEN), "{}", infra("the Executor's first step did not begin within 10 s"));
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -815,7 +812,7 @@ fn abandoned_join(abort: bool) {
     let probe = Probe::new();
     let (timeline, hold) = (Timeline::default(), gate());
     let _open = OpenOnDrop(hold.clone());
-    let mut run = gated_session(&probe, &timeline, &hold, Lease::attached(), None);
+    let mut run = gated_session(&probe, &timeline, &hold);
     assert!(probe.wait_for("x:entered", TEN), "{}", infra("the Executor's first step did not begin within 10 s"));
     let manifest = if abort {
         let (tx, rx) = mpsc::channel();
@@ -860,28 +857,4 @@ fn rs_6_a_join_the_cleanup_abandoned_leaves_every_consumer_unstopped_while_the_d
 #[test]
 fn rs_6_a_join_the_cleanup_abandoned_in_abort_mode_leaves_every_consumer_unstopped_while_the_data_thread_runs() {
     abandoned_join(true);
-}
-
-#[test]
-fn kg_02_a_detached_lease_expires_after_a_gated_pass_with_no_handle_call() {
-    // KC-36 as KG-2 amends it: the data thread checks the Detached Lease's deadline after each pass, so a pass held in an Executor's step delays the expiry until the
-    // step returns (the ceiling the KL names), and then the Run stops with no call on the handle: `check_lease` is the handle-side check and must not be what stops it.
-    let probe = Probe::new();
-    let (timeline, hold) = (Timeline::default(), gate());
-    let _open = OpenOnDrop(hold.clone());
-    let clock = Arc::new(FakeHostClock::new());
-    let lease = Lease::detached(50, true, "token", &*clock).unwrap();
-    let mut run = gated_session(&probe, &timeline, &hold, lease, Some(clock.clone()));
-    assert!(probe.wait_for("x:entered", TEN), "{}", infra("the Executor's first step did not begin within 10 s"));
-    run.disconnect();
-    clock.advance(1_000);
-    // A bounded negative window, as B8a's: the held pass cannot have checked the deadline, so the Run is still not stopped 200 ms after the clock passed it. The window only
-    // bounds how fast a check made by another thread is caught.
-    assert!(!probe.wait_for("radio:stop", Wall::from_millis(200)), "the held pass cannot have checked the deadline: {:?}", probe.lines());
-    open(&hold);
-    // The test thread makes no call on `run` from here until the Provider has stopped.
-    assert!(probe.wait_for("radio:stop", TEN), "{}", infra("the data thread did not stop the Run after the held pass within 10 s"));
-    let manifest = run.finish_checked();
-    assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::LeaseExpiry {} });
-    assert!(manifest.termination.cleanup_failures.is_empty(), "{:?}", manifest.termination.cleanup_failures);
 }

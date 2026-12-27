@@ -37,7 +37,6 @@ impl RunHandle {
         // Step 3 joined the data thread, unless a worker RS-8a abandoned took the join: then this returns at once, the thread may still run and the Manifest is assembled without its end. A Run with no fragment never ran step 3.
         super::paced::stop_data_thread(&self.shared);
         self.shared.closing.store(true, Ordering::Release);
-        self.lease.released = true;
         let termination = self.shared.end.lock().as_ref().map(|e| e.termination.clone()).unwrap_or(request.termination);
         let transition = self.shared.sample_transition();
         self.shared.publish(RunState::CleanedUp { termination: termination.clone() }, transition);
@@ -171,7 +170,6 @@ impl RunHandle {
             clocks: ClocksSection { domains: self.shared.ctx.clocks.domains(), relations, sample_clocks: self.shared.ctx.clocks.sample_clock_records() },
             links,
             events,
-            lease: self.lease.record(),
             action_log: self.log.entries().to_vec(),
             termination: TerminationSection {
                 reason: termination,
@@ -255,7 +253,7 @@ pub(super) fn first_end(end: &Locked<Option<super::state::EndRequest>>, keep: &s
 /// request fixes the Termination (KC-32); a later one is recorded in `also` when it
 /// escalates `orderly` to `abort`, is a failure, or is a Policy reaction — the
 /// reactions and failures an earlier end overrode — once each; a later completion or
-/// client, disconnect or expiry stop that does not escalate says nothing new and is
+/// client or disconnect stop that does not escalate says nothing new and is
 /// dropped (RS-10).
 pub(super) fn request(shared: &Shared, termination: Termination, mode: CleanupMode) -> bool {
     let set = record_request(shared, termination, mode);
@@ -364,7 +362,7 @@ impl CleanupOps for Ops {
             self.shared.closing.store(true, Ordering::Release);
         }
         match step {
-            CleanupStep::ReleaseAndWriteManifest => Ok(()),
+            CleanupStep::WriteManifest => Ok(()),
             // RS-6 step 5: the marks of RS-30 are recorded at assembly, from the list the cut sealed (`record_marks`), so no body a later cut delivers misses an artifact.
             // RS-44d: and it waits for the keeper to answer every waveform it was offered, under RS-8a's deadline; the assembly closes the record.
             CleanupStep::FinaliseArtifacts => {

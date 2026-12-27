@@ -12,7 +12,7 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::{Manifest, RunKind};
 use ezsdr_kernel::module_api::{ActionSubmitter, Pacing, UpdateClass};
-use ezsdr_kernel::run::{CleanupMode, Lease, LeaseMode, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::run::{CleanupMode, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{ExperimentSpec, Ident, Key, SpecError, Value};
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Duration, EpochRef, ManualTimeAuthority, Rational, TimePoint};
@@ -204,7 +204,7 @@ fn executor_docs() -> (serde_json::Value, serde_json::Value) {
 fn session_with_provider(provider: Box<dyn ezsdr_kernel::module_api::Provider>) -> ezsdr_kernel::coordinator::RunHandle {
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), provider);
-    connect(&profile_one(), &Default::default(), assembly, Lease::attached()).expect("valid Session entry")
+    connect(&profile_one(), &Default::default(), assembly).expect("valid Session entry")
 }
 
 /// A Session whose radio is `provider`, asking `requests` of it at `connect` (RS-12).
@@ -212,7 +212,7 @@ fn session_asking(provider: TestProvider, requests: &[(&str, Scalar)]) -> Result
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
     let initial = [(Ident::parse("radio").unwrap(), requests.iter().map(|(name, value)| (Key::parse(name).unwrap(), value.clone())).collect())].into_iter().collect();
-    connect(&profile_one(), &initial, assembly, Lease::attached())
+    connect(&profile_one(), &initial, assembly)
 }
 
 #[test]
@@ -803,7 +803,7 @@ fn session_on_clock(stream: &str, ratio: u64, estimate: Option<ezsdr_kernel::tim
         }
         None => profile_one(),
     };
-    let run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    let run = connect(&profile, &Default::default(), assembly).expect("valid Session entry");
     SessionRun { run, clocks, root, manual, probe }
 }
 
@@ -1413,7 +1413,7 @@ fn rs_45_hash_equal_for_equal_inputs() {
     assert_eq!((&terse.binding.hash, &terse.binding.body), (&spelled.binding.hash, &spelled.binding.body));
     // A Session records its profile the same way (`connect`).
     for profile in [profile_one(), spelled_profile] {
-        let session = connect(&profile, &Default::default(), with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio"), Lease::attached()).expect("valid Session entry").finish_checked();
+        let session = connect(&profile, &Default::default(), with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio")).expect("valid Session entry").finish_checked();
         assert_eq!((&session.binding.hash, &session.binding.body), (&terse.binding.hash, &terse.binding.body));
     }
 }
@@ -1437,7 +1437,7 @@ fn rs_38_spec_source_is_recorded_outside_the_spec_hash() {
     // A Session records the caller's value too, as opaque provenance.
     let mut assembly = with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio");
     assembly.spec_source = Some(source.clone());
-    let mut session = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut session = connect(&profile_one(), &Default::default(), assembly).unwrap();
     session.disconnect();
     assert_eq!(session.finish_checked().spec.source, Some(source));
 }
@@ -1570,7 +1570,7 @@ fn kc_24_a_burst_to_a_non_provider_target_is_refused() {
     });
     let probe = Probe::new();
     let assembly = output_assembly(&probe, None, None);
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("Session profile is valid");
+    let mut run = connect(&profile, &Default::default(), assembly).expect("Session profile is valid");
     if !matches!(run.state(), RunState::Running {}) {
         let manifest = run.finish_checked();
         panic!("Session failed during connect: {:?}", failure(&manifest));
@@ -1604,7 +1604,7 @@ fn kc_24_a_burst_time_on_an_unrelated_root_is_refused() {
     rig.assembly
         .providers
         .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
-    let mut run = connect(&profile_one(), &Default::default(), rig.assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), rig.assembly).unwrap();
     let entry = run
         .submit(
             SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: Some(TimePoint::new(other, 5)), params: BTreeMap::new() },
@@ -1761,7 +1761,7 @@ fn kc_28_a_set_parameter_s_time_must_be_on_a_clock_of_the_run() {
     let never = clocks.allocate_id().unwrap();
     let mut assembly = rig.assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 5, 4).registering_at_arm("radio/tx")));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let stream = record_of(&clocks, "radio/tx").domain;
     let set = |run: &mut ezsdr_kernel::coordinator::RunHandle, value: f64, clock| {
         let at = Some(ezsdr_kernel::time::TimePoint::new(clock, 1_000));
@@ -1801,7 +1801,7 @@ fn rs_17_a_session_rate_change_is_coerced_by_its_provider() {
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2).with_grid(20.0), &probe)));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(19.5).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
         if coercions.iter().any(|c| c.requested == Value::num(19.5).unwrap() && c.applied == Value::num(20.0).unwrap())));
@@ -1819,7 +1819,7 @@ fn rs_17_a_kind_only_coercion_is_recorded() {
     let mut assembly = rig(Pacing::FreeRunning).assembly;
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(0.001)));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::from(3), at: None }, None).unwrap();
     assert!(
         matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
@@ -1897,7 +1897,7 @@ fn grid_session(provider: TestProvider, probe: &Probe) -> ezsdr_kernel::coordina
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", provider, probe)));
-    connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap()
+    connect(&profile_one(), &Default::default(), assembly).unwrap()
 }
 
 fn set_parameter(run: &mut ezsdr_kernel::coordinator::RunHandle, name: &str, value: f64) -> ezsdr_kernel::session::LogEntry {
@@ -1979,7 +1979,7 @@ fn kc_24_a_registered_check_judges_the_grid_value_and_records_the_asked_one() {
     assembly.registry = run_registry_classed();
     assembly.checks = run_checks(true);
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(20.0)));
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    let mut run = connect(&profile, &Default::default(), assembly).expect("valid Session entry");
     let asked = 20.0 * (1.0 + 0.9e-12);
     let entry = set_parameter(&mut run, "test.grid", asked);
     let Outcome::Rejected { violations } = &entry.outcome else { panic!("the grid value is over the ceiling: {:?}", entry.outcome) };
@@ -2015,7 +2015,7 @@ fn rs_17_a_session_change_beyond_a_joint_limit_is_refused() {
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_joint_limit(50.0).with_effective("test.count", Value::from(2))));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(40.0).unwrap(), at: None }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.coercion") && v.key == Some(Key::parse("test.grid").unwrap()))));
@@ -2077,7 +2077,7 @@ fn kc_28_a_waveform_is_an_input_before_admission() {
     let probe = Probe::new();
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let bytes = vec![0u8; 800];
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&bytes))
@@ -2102,7 +2102,7 @@ fn kc_28_an_untimed_burst_is_admitted_at_now_plus_lead() {
                 .registering_at_arm("radio/tx"),
         ),
     );
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
         .unwrap();
@@ -2118,7 +2118,7 @@ fn rs_19_an_untimed_session_action_is_dispatched_untimed() {
     let probe = Probe::new();
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
         .unwrap();
@@ -2140,7 +2140,7 @@ fn rs_19_an_untimed_session_action_has_no_requested_instant() {
                 .registering_at_arm("radio/tx"),
         ),
     );
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
         .unwrap();
@@ -2157,7 +2157,7 @@ fn rs_19_a_timed_session_action_is_not_untimed() {
     let root = rig.root;
     let mut assembly = rig.assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(
             SessionAction::Vocabulary {
@@ -2186,7 +2186,7 @@ fn kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead() {
         Ident::parse("radio").unwrap(),
         Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2).with_min_command_lead(Duration::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 2_000_000)), &probe)),
     );
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(
             SessionAction::Vocabulary {
@@ -2231,7 +2231,7 @@ fn kc_24_step_7_a_component_clock_is_not_a_tx_target() {
     let (clocks, root) = (rig_a.clocks.clone(), rig_a.root);
     let mut assembly = rig_a.assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     port_clock(&clocks, root, 1_000);
     let entry = burst(&mut run);
     assert!(
@@ -2248,7 +2248,7 @@ fn kc_24_step_7_a_component_clock_is_not_a_tx_target() {
         Ident::parse("radio").unwrap(),
         Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &Probe::new()).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx").with_arm_origin_after(5_000_000)),
     );
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     port_clock(&clocks, root, 50_000_000);
     let entry = burst(&mut run);
     assert!(
@@ -2275,7 +2275,7 @@ fn untimed_burst_lands_at_its_clock_s_origin(lead_ns: Option<i64>) {
     assembly
         .providers
         .insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", provider, &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx").with_arm_origin_after(5_000_000)));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
         .unwrap();
@@ -2290,24 +2290,12 @@ fn untimed_burst_lands_at_its_clock_s_origin(lead_ns: Option<i64>) {
 }
 
 #[test]
-fn kc_36_detached_lease_expiry_ends_the_run() {
-    let mut rig = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
-    let lease = Lease::detached(5000, false, "tok", &*rig.host).unwrap();
-    rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile_one(), &Default::default(), rig.assembly, lease).unwrap();
-    run.disconnect();
-    rig.host.advance(5000);
-    run.check_lease();
-    assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Stopped { cause: StopCause::LeaseExpiry {} } }));
-    let _ = run.finish_checked();
-}
-
-#[test]
 fn kc_36_attached_disconnect_ends_the_run() {
     let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
     run.disconnect();
     assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Stopped { cause: StopCause::ClientDisconnect {} } }));
-    let _ = run.finish_checked();
+    let manifest = run.finish_checked();
+    assert!(manifest.run.transitions.iter().any(|t| matches!(t.state, RunState::Stopping { mode: CleanupMode::Orderly })), "{:?}", manifest.run.transitions);
 }
 
 #[test]
@@ -2317,16 +2305,6 @@ fn kc_37_run_child_is_refused() {
     assert!(matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.run_child"))));
     let _ = run.finish_checked();
-}
-
-#[test]
-fn kc_35_connect_refuses_an_invalid_lease() {
-    let lease = Lease { mode: LeaseMode::Detached { ttl_ms: 0, renewable: false }, token: Some("t".to_owned()), holder: None, expires_at_host: None, adoptions: 0, released: false };
-    let error = match connect(&profile_one(), &Default::default(), rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly, lease) {
-        Ok(_) => panic!("zero TTL is refused"),
-        Err(error) => error,
-    };
-    assert!(matches!(error, SpecError::Structural { reason } if reason.contains("RS-21")));
 }
 
 #[test]
@@ -2861,7 +2839,7 @@ fn kc_44_a_wedged_step_does_not_prevent_the_manifest() {
     let manifest = run.finish_checked();
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
     assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::StopProviders && failure.timed_out));
-    assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::ReleaseAndWriteManifest && failure.reason.starts_with("KC-44")));
+    assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::WriteManifest && failure.reason.starts_with("KC-44")));
     assert!(manifest.hash.is_some());
 }
 
@@ -2959,10 +2937,8 @@ fn kc_45_manifest_fields() {
     assert_eq!(manifest.links, vec![ezsdr_kernel::manifest::LinkRecord { link: plan.links[0].id, drops: Some(0) }]);
     assert_eq!(serde_json::to_value(&plan.links[0].from).unwrap(), serde_json::json!({"component": "radio", "port": "rx"}));
     assert!(manifest.sections.iter().all(|section| !section.name.as_str().starts_with("ezsdr.") || section.name.as_str().starts_with("ezsdr.test.")), "{:?}", manifest.sections);
-    // The Lease is recorded as its mode and release, with no token and no deadline.
-    assert_eq!(serde_json::to_value(manifest.lease).unwrap(), serde_json::json!({ "mode": { "kind": "attached" }, "released": true }));
+    assert!(serde_json::to_value(&manifest).unwrap().get("lease").is_none(), "no Lease in a Manifest");
     assert_eq!(manifest.section(&support::node_source("radio"), "ezsdr.test.provider.details").unwrap()["samples"], 1);
-    assert!(manifest.lease.released);
     assert!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Client {} }));
 }
 
@@ -3251,7 +3227,7 @@ fn kc_45_a_provider_section_outside_its_namespace_is_a_cleanup_failure() {
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_section("other.ns", serde_json::json!({}))));
     let manifest = start_spec_run(&spec_one(), &profile_one(), assembly).unwrap().finish_checked();
     assert!(manifest.sections.iter().all(|section| section.name.as_str() != "other.ns"));
-    assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::ReleaseAndWriteManifest && failure.reason.starts_with("KC-44")));
+    assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.step == ezsdr_kernel::run::CleanupStep::WriteManifest && failure.reason.starts_with("KC-44")));
 }
 
 #[test]
@@ -3407,52 +3383,6 @@ fn rs_39_a_section_from_an_instance_whose_id_is_not_a_namespace_is_a_cleanup_fai
     let manifest = start_spec_run(&spec_one(), &profile, assembly).unwrap().finish_checked();
     assert!(manifest.sections.is_empty(), "{:?}", manifest.sections);
     assert!(manifest.termination.cleanup_failures.iter().any(|failure| failure.reason.contains("Module id TestProvider is not a Namespace")), "{:?}", manifest.termination.cleanup_failures);
-}
-
-#[test]
-fn kc_36_finish_checks_an_expired_detached_lease() {
-    let mut rig = rig(Pacing::FreeRunning);
-    let lease = Lease::detached(5000, false, "tok", &*rig.host).unwrap();
-    rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile_one(), &Default::default(), rig.assembly, lease).unwrap();
-    run.disconnect();
-    rig.host.advance(5000);
-    let manifest = run.finish_checked();
-    assert!(matches!(manifest.termination.reason, Termination::Stopped { cause: StopCause::LeaseExpiry {} }));
-}
-
-#[test]
-fn rs_24_both_refused_lease_outcomes_are_logged() {
-    // RS-24's two refusals, through a Session: a wrong token is `AdoptRejected` and a
-    // `Renew` on a non-renewable Lease is `LeaseNotRenewable`, and **both outcomes are
-    // logged**, because the client acts on the log. Swallowing the refusal recorded
-    // `Admitted`, so the client read that it had reclaimed a Lease it never held and
-    // the Run then ended at the TTL it believed it had pushed out.
-    let mut first = rig(Pacing::FreeRunning);
-    let lease = Lease::detached(5000, true, "tok", &*first.host).unwrap();
-    first.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile_one(), &Default::default(), first.assembly, lease).unwrap();
-    let wrong = SessionAction::Adopt { token: "wrong".to_owned() };
-    let entry = run.submit(wrong, None).unwrap();
-    let Outcome::Rejected { violations } = entry.outcome else { panic!("a wrong token is refused, not admitted: {:?}", entry.outcome) };
-    assert_eq!(violations[0].check, ns("ezsdr.lease"));
-    assert!(violations[0].reason.contains("RS-24") && violations[0].reason.contains("adoption token does not match"), "{violations:?}");
-    let manifest = run.finish_checked();
-    let logged = SessionAction::Adopt { token: String::new() };
-    assert!(manifest.action_log.iter().any(|e| e.action == logged && matches!(e.outcome, Outcome::Rejected { .. })), "logged, without the token it carried: {:?}", manifest.action_log);
-
-    // The other outcome: the Lease is Detached and not renewable (RS-24).
-    let mut fixed = rig(Pacing::FreeRunning);
-    let lease = Lease::detached(5000, false, "tok", &*fixed.host).unwrap();
-    fixed.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile_one(), &Default::default(), fixed.assembly, lease).unwrap();
-    let renew = SessionAction::Renew {};
-    let entry = run.submit(renew.clone(), None).unwrap();
-    let Outcome::Rejected { violations } = entry.outcome else { panic!("a non-renewable Lease is refused, not admitted: {:?}", entry.outcome) };
-    assert_eq!(violations[0].check, ns("ezsdr.lease"));
-    assert!(violations[0].reason.contains("RS-24") && violations[0].reason.contains("not renewable"), "{violations:?}");
-    let manifest = run.finish_checked();
-    assert!(manifest.action_log.iter().any(|e| e.action == renew && matches!(e.outcome, Outcome::Rejected { .. })), "{:?}", manifest.action_log);
 }
 
 #[test]
@@ -3621,7 +3551,7 @@ fn kb_01_a_provider_reads_a_session_waveform_by_hash() {
     let probe = Probe::new();
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let bytes: Vec<u8> = (0..800u32).map(|i| (i % 251) as u8).collect();
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&bytes))
@@ -3640,7 +3570,7 @@ fn kb_01_b_the_store_keeps_no_unverified_entry() {
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
     let bytes: Vec<u8> = (0..800u32).map(|i| (i % 251) as u8).collect();
     assembly.inputs.insert(ezsdr_kernel::hash::ContentHash::of_bytes(&bytes), vec![1, 2, 3]);
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&bytes))
         .unwrap();
@@ -4070,7 +4000,7 @@ fn kf_03_rs_25a_refusals() {
         let mut assembly = rig(Pacing::FreeRunning).assembly;
         assembly.checks = checks();
         assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-        connect(&parent_profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry")
+        connect(&parent_profile, &Default::default(), assembly).expect("valid Session entry")
     };
     let mut other_selector = parent_profile.clone();
     other_selector["bindings"]["radio"]["selector"] = serde_json::json!({ "slot": "elsewhere" });
@@ -4139,20 +4069,6 @@ fn kf_03_rs_25a_refusals() {
 }
 
 #[test]
-fn kf_03_a_child_inherits_the_lease() {
-    let mut rig = rig(Pacing::FreeRunning);
-    let lease = Lease::detached(5000, true, "tok", &*rig.host).unwrap();
-    rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile_one(), &Default::default(), rig.assembly, lease).unwrap();
-    let (_, child) = run.run_child(&spec_one(), &profile_one(), child_assembly(), &mut drive_to(100)).unwrap();
-    let child = child.unwrap();
-    support::assert_reads_back(&child);
-    assert!(matches!(child.lease.mode, LeaseMode::Detached { .. }), "the child holds its parent's Lease, not an Attached one of its own");
-    assert_eq!(child.lease.mode, LeaseMode::Detached { ttl_ms: 5000, renewable: true });
-    let _ = run.finish_checked();
-}
-
-#[test]
 fn kf_03_run_child_is_a_session_verb() {
     let mut spec_run = start_spec_run(&spec_one(), &profile_one(), child_assembly()).unwrap();
     assert!(matches!(spec_run.run_child(&spec_one(), &profile_one(), child_assembly(), &mut drive_to(100)), Err(ezsdr_kernel::coordinator::RunHandleError::NotSession)));
@@ -4210,7 +4126,7 @@ fn two_emitters(at_a: i64, at_b: i64, probe: &Probe) -> ezsdr_kernel::coordinato
         let provider = SteppedProvider::new(name, TestProvider::new(name, 2), probe).with_wakeups(&[at_a, at_b, 9_000]).emitting("test.custom", ezsdr_kernel::event::Severity::Info, at);
         assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(provider));
     }
-    connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry")
+    connect(&profile, &Default::default(), assembly).expect("valid Session entry")
 }
 
 #[test]
@@ -4252,19 +4168,6 @@ fn kf_02_wait_for_answers_ended_first() {
     run.submit(SessionAction::Stop { target: None }, None).unwrap();
     assert!(matches!(run.wait_for(&[custom()], 0, TimePoint::new(root, 1_000)), Err(ezsdr_kernel::coordinator::RunHandleError::Ended { .. })));
     let _ = run.finish_checked();
-
-    let mut rig = rig(Pacing::FreeRunning);
-    let lease = Lease::detached(1_000, false, "tok", &*rig.host).unwrap();
-    let probe = Probe::new();
-    let provider = SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).with_wakeups(&[50]).emitting("test.custom", ezsdr_kernel::event::Severity::Info, 50);
-    rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(provider));
-    let mut run = connect(&profile_one(), &Default::default(), rig.assembly, lease).unwrap();
-    run.advance_to(TimePoint::new(root, 60)).unwrap();
-    run.disconnect();
-    rig.host.advance(5_000);
-    assert!(matches!(run.wait_for(&[custom()], 0, TimePoint::new(root, 1_000)), Err(ezsdr_kernel::coordinator::RunHandleError::Ended { .. })));
-    assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Stopped { cause: StopCause::LeaseExpiry {} } }));
-    let _ = run.finish_checked();
 }
 
 #[test]
@@ -4287,27 +4190,18 @@ fn kf_03_children_are_recorded_in_order() {
 }
 
 #[test]
-fn kf_03_a_lease_that_expires_during_a_child_ends_the_child_first() {
-    // The child reads its Lease copy on the parent's host clock, whatever its Assembly
-    // holds (Phase 6 Review H, P1-2).
+fn kf_03_a_child_records_the_parents_host_clock() {
+    // The child's Assembly carries a clock of its own; its transitions read the parent's (Phase 6 Review H, P1-2).
     let mut rig = rig(Pacing::FreeRunning);
-    let lease = Lease::detached(1_000, false, "tok", &*rig.host).unwrap();
+    rig.host.advance(5_000);
     rig.assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let host = rig.host.clone();
-    let mut run = connect(&profile_one(), &Default::default(), rig.assembly, lease).unwrap();
-    run.disconnect();
+    let mut run = connect(&profile_one(), &Default::default(), rig.assembly).unwrap();
     let mut child_assembly = child_assembly();
     child_assembly.host_clock = Arc::new(FakeHostClock::new());
-    let mut drive = |child: &mut ezsdr_kernel::coordinator::RunHandle| {
-        host.advance(5_000);
-        drive_to(100)(child);
-    };
-    let (_, child) = run.run_child(&spec_one(), &profile_one(), child_assembly, &mut drive).unwrap();
+    let (_, child) = run.run_child(&spec_one(), &profile_one(), child_assembly, &mut drive_to(100)).unwrap();
+    let parents = run.finish_checked().run.transitions[0].host_utc_nanos;
     let child = child.unwrap();
-    assert_eq!(child.termination.reason, Termination::Stopped { cause: StopCause::LeaseExpiry {} });
-    support::assert_reads_back(&child);
-    assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Stopped { cause: StopCause::LeaseExpiry {} } }));
-    let _ = run.finish_checked();
+    assert!(child.run.transitions.iter().all(|t| t.host_utc_nanos == parents), "{:?}", child.run.transitions);
 }
 
 #[test]
@@ -4319,7 +4213,7 @@ fn kf_03_the_parents_checks_judge_the_child() {
     let mut assembly = rig(Pacing::FreeRunning).assembly;
     assembly.checks = run_checks(true);
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).unwrap();
+    let mut run = connect(&profile, &Default::default(), assembly).unwrap();
     let mut child_assembly = rig(Pacing::FreeRunning).assembly;
     child_assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_effective("test.grid", Value::num(5.0).unwrap())));
     let (entry, child) = run.run_child(&spec_one(), &profile, child_assembly, &mut drive_to(100)).unwrap();
@@ -4734,7 +4628,7 @@ fn rs_14_a_capture_reaches_the_output_it_names_with_two_sinks_bound() {
     let mut assembly = output_assembly(&probe, None, None);
     assembly.registry = run_registry_classed();
     assembly.sinks.insert(Ident::parse("rec2").unwrap(), Box::new(RecordingSink::new("rec2", &probe)));
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("Session profile is valid");
+    let mut run = connect(&profile, &Default::default(), assembly).expect("Session profile is valid");
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     let entry = run
         .submit(
@@ -4974,7 +4868,7 @@ fn kc_24_a_registered_check_s_violation_records_what_the_action_asked() {
     assembly.registry = run_registry_classed();
     assembly.checks = run_checks(true);
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(20.0)));
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    let mut run = connect(&profile, &Default::default(), assembly).expect("valid Session entry");
     let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(19.5).unwrap(), at: None }, None).unwrap();
     let Outcome::Rejected { violations } = &entry.outcome else { panic!("the coerced value is outside the ceiling: {:?}", entry.outcome) };
     assert_eq!(violations.len(), 1, "the ceiling is the only refusal: {violations:?}");
@@ -4992,7 +4886,7 @@ fn kc_24_a_registered_check_s_violation_records_what_the_action_asked() {
     assembly.checks = run_checks(false);
     assembly.checks.register(Arc::new(RefuseOtherKey::new()));
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2)));
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    let mut run = connect(&profile, &Default::default(), assembly).expect("valid Session entry");
     let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(25.0).unwrap(), at: None }, None).unwrap();
     let Outcome::Rejected { violations } = &entry.outcome else { panic!("the check refuses the update: {:?}", entry.outcome) };
     assert_eq!(violations.len(), 1, "the check's refusal is the only one: {violations:?}");
@@ -5120,7 +5014,7 @@ fn kc_24_an_admission_refusal_leaves_no_configuration_and_no_action_id() {
     let mut assembly = rig(Pacing::FreeRunning).assembly;
     assembly.registry = run_registry_classed();
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(KindWrongProvider::new(TestProvider::new("radio", 2).stepped())));
-    let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+    let mut run = connect(&profile_one(), &Default::default(), assembly).expect("valid Session entry");
     let set = |key_name: &str, value: Value| SessionAction::SetParameter { target: support::target("radio"), key: Key::parse(key_name).unwrap(), value, at: None };
 
     let refused = run.submit(set("test.gain", Value::num(3.0).unwrap()), None).unwrap();
@@ -5192,7 +5086,7 @@ fn kc_24_a_update_is_refused_by_the_same_check_at_a_session_and_at_arm() {
         let mut assembly = rig(Pacing::FreeRunning).assembly;
         assembly.registry = run_registry_classed();
         assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(KindWrongProvider::new(TestProvider::new("radio", 2).stepped())));
-        let mut run = connect(&profile_one(), &Default::default(), assembly, Lease::attached()).expect("valid Session entry");
+        let mut run = connect(&profile_one(), &Default::default(), assembly).expect("valid Session entry");
         // A valid value first, so the refusal below has a configuration to leave
         // alone rather than an absent key to agree with (KC-25).
         let good = run.submit(set("test.flag", Value::from(true)), None).unwrap();
@@ -5896,7 +5790,7 @@ fn sweep_module_update() -> Action {
 fn kc_24a_sweep_an_orderly_run_makes_no_supplied_call_under_a_lock() {
     // KC-24a (#111, #119): over the whole log of an orderly Simulation Run -- a timed
     // Action dispatched in the start batch, a Module Action submitted while Running, and
-    // `finish` -- no supplied call (now, UTC, monotonic, schedule, cancel, wait_until,
+    // `finish` -- no supplied call (now, UTC, schedule, cancel, wait_until,
     // next_wakeup, relations) is made under the admission or the machine lock; H is
     // scheduled in the Armed window and cancelled once in the Stopping window.
     // Deschedule: a Simulation Run's whole control path (the start's round, the test
@@ -6917,7 +6811,7 @@ fn set_gain(run: &mut ezsdr_kernel::coordinator::RunHandle) -> ActionId {
 fn answering_session(n: u64, provider: SteppedProvider) -> ezsdr_kernel::coordinator::RunHandle {
     let mut assembly = rig(Pacing::FreeRunning).assembly;
     assembly.providers.insert(radio_id(), Box::new(provider));
-    connect(&support::with_events_bound(profile_one(), n), &Default::default(), assembly, Lease::attached()).expect("a valid Session entry")
+    connect(&support::with_events_bound(profile_one(), n), &Default::default(), assembly).expect("a valid Session entry")
 }
 
 fn first_round_provider(emissions: Vec<Emission>) -> SteppedProvider {
@@ -8029,12 +7923,12 @@ fn initial_count() -> ezsdr_kernel::session::InitialRequests {
 
 /// The Manifest of a Session on `profile` with `fragment` as its `session_spec`, ended at once.
 fn session_manifest(profile: &serde_json::Value, initial: &ezsdr_kernel::session::InitialRequests, fragment: Option<&serde_json::Value>, assembly: Assembly) -> Manifest {
-    connect_session_spec(profile, initial, fragment, assembly, Lease::attached()).expect("the session_spec parses").finish_checked()
+    connect_session_spec(profile, initial, fragment, assembly).expect("the session_spec parses").finish_checked()
 }
 
 fn parse_error(fragment: &serde_json::Value) -> SpecError {
     let probe = Probe::new();
-    connect_session_spec(&fed_profile(), &Default::default(), Some(fragment), output_assembly(&probe, None, None), Lease::attached()).err().expect("a refused session_spec is no Run")
+    connect_session_spec(&fed_profile(), &Default::default(), Some(fragment), output_assembly(&probe, None, None)).err().expect("a refused session_spec is no Run")
 }
 
 // T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed.
@@ -8049,7 +7943,7 @@ fn rs_12_a_session_without_session_spec_hashes_as_it_did() {
     for (initial, hash, body) in [(Default::default(), GOLDEN_PLAIN_HASH, GOLDEN_PLAIN_BODY), (initial_count(), GOLDEN_INITIAL_HASH, GOLDEN_INITIAL_BODY)] {
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let probe = Probe::new();
-        let mut manifests = vec![("connect", connect(&fed_profile(), &initial, output_assembly(&probe, None, None), Lease::attached()).unwrap().finish_checked())];
+        let mut manifests = vec![("connect", connect(&fed_profile(), &initial, output_assembly(&probe, None, None)).unwrap().finish_checked())];
         for form in [None, Some(serde_json::json!({ "version": 1 })), Some(empty.clone())] {
             manifests.push(("entry point", session_manifest(&fed_profile(), &initial, form.as_ref(), output_assembly(&probe, None, None))));
         }
@@ -8258,7 +8152,7 @@ fn sb_45_a_session_spec_reject_beats_the_session_default_warn() {
     let run = |fragment: serde_json::Value| {
         let mut assembly = rig(Pacing::FreeRunning).assembly;
         assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(TestProvider::new("radio", 2).with_grid(20.0)));
-        connect_session_spec(&profile_one(), &grid, Some(&fragment), assembly, Lease::attached()).unwrap()
+        connect_session_spec(&profile_one(), &grid, Some(&fragment), assembly).unwrap()
     };
     let warned = run(serde_json::json!({ "version": 1 }));
     assert!(matches!(warned.state(), RunState::Running {}), "{:?}", warned.state());
@@ -8330,7 +8224,7 @@ fn tx_session_declaring(declared: &[ezsdr_kernel::manifest::InputRef], inputs: &
     for (body, wrong) in stale {
         rig.assembly.inputs.insert(ContentHash::of_bytes(body), wrong.clone());
     }
-    let run = connect_session_spec(&profile_one(), &Default::default(), Some(&serde_json::json!({ "version": 1, "inputs": declared })), rig.assembly, Lease::attached()).unwrap();
+    let run = connect_session_spec(&profile_one(), &Default::default(), Some(&serde_json::json!({ "version": 1, "inputs": declared })), rig.assembly).unwrap();
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     (run, probe)
 }
@@ -8421,11 +8315,7 @@ fn rs_12_connect_is_the_session_spec_entry_point_with_none() {
     let run_with = |entry_point: bool| {
         let probe = Probe::new();
         let assembly = output_assembly(&probe, None, None);
-        let mut run = if entry_point {
-            connect_session_spec(&fed_profile(), &initial_count(), None, assembly, Lease::attached()).unwrap()
-        } else {
-            connect(&fed_profile(), &initial_count(), assembly, Lease::attached()).unwrap()
-        };
+        let mut run = if entry_point { connect_session_spec(&fed_profile(), &initial_count(), None, assembly).unwrap() } else { connect(&fed_profile(), &initial_count(), assembly).unwrap() };
         let entry = run.submit(SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.gain").unwrap(), value: Value::num(1.0).unwrap(), at: None }, None).unwrap();
         assert_eq!(entry.seq, 0);
         assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{entry:?}");
@@ -8444,8 +8334,8 @@ fn rs_12_connect_is_the_session_spec_entry_point_with_none() {
 fn rs_12_the_none_pair_with_a_placed_component_fails_alike() {
     // The Island is in the profile and the graph is nowhere: `connect` and the entry point's `None` fail the same way. The profile has no link placement for `c1`, so MA-39 is reached.
     let probe = Probe::new();
-    let a = connect(&island_profile(), &Default::default(), island_assembly(&probe), Lease::attached()).unwrap().finish_checked();
-    let b = connect_session_spec(&island_profile(), &Default::default(), None, island_assembly(&probe), Lease::attached()).unwrap().finish_checked();
+    let a = connect(&island_profile(), &Default::default(), island_assembly(&probe)).unwrap().finish_checked();
+    let b = connect_session_spec(&island_profile(), &Default::default(), None, island_assembly(&probe)).unwrap().finish_checked();
     assert!(matches!(&a.termination.reason, Termination::Failed { stage: Stage::Plan, reason } if reason.contains("MA-39: island")), "{:?}", a.termination.reason);
     assert_eq!(a.termination.reason, b.termination.reason);
     assert_eq!((a.spec, a.binding), (b.spec, b.binding));
@@ -8488,7 +8378,7 @@ fn rs_25a_a_child_is_judged_by_what_its_own_registry_resolves() {
         }
     }
     // Different requirements that resolve to one version are one instance.
-    let mut run = connect(&unversioned, &Default::default(), with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio"), Lease::attached()).expect("a Session");
+    let mut run = connect(&unversioned, &Default::default(), with_provider(rig(Pacing::FreeRunning).assembly, "radio", "radio")).expect("a Session");
     let (entry, _) = run.run_child(&spec_one(), &profile_one(), child_assembly(), &mut drive_to(100)).unwrap();
     assert!(matches!(entry.outcome, Outcome::Admitted { .. }), "{:?}", entry.outcome);
     let _ = run.finish_checked();

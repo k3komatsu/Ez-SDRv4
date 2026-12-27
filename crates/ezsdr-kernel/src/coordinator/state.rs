@@ -329,9 +329,6 @@ pub(super) struct Shared {
     pub(super) wake_next: AtomicU64,
     /// The handles of the wakes the coordinator holds, apart from `scheduled` (KC-46a).
     pub(super) wake_list: Locked<WakeList>,
-    /// A Detached Lease's expiry in the host clock's monotonic milliseconds,
-    /// mirrored for the data thread (KC-36).
-    pub(super) lease_deadline: Locked<Option<u64>>,
     /// Whether the data thread has performed RS-6 steps 1 and 2 (KC-46b).
     pub(super) stopped_early: AtomicBool,
 }
@@ -401,7 +398,7 @@ pub(super) fn ceil_convert(clocks: &ClockRegistry, t: TimePoint, to: ClockDomain
 /// itself records rather than one `run_cleanup` recorded under its own step
 /// (KC-44, KC-30).
 pub(super) fn manifest_failure(fragment: Option<Ident>, reason: impl Into<String>) -> crate::run::CleanupFailure {
-    crate::run::CleanupFailure { step: crate::run::CleanupStep::ReleaseAndWriteManifest, fragment, reason: reason.into(), timed_out: false }
+    crate::run::CleanupFailure { step: crate::run::CleanupStep::WriteManifest, fragment, reason: reason.into(), timed_out: false }
 }
 
 impl Shared {

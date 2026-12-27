@@ -340,8 +340,8 @@
           "type": "string"
         },
         {
-          "const": "release_and_write_manifest",
-          "description": "7. Release the Lease and write the Manifest (RS-6, RS-11).",
+          "const": "write_manifest",
+          "description": "7. Write the Manifest (RS-6, RS-11).",
           "type": "string"
         }
       ]
@@ -1639,70 +1639,6 @@
       "description": "A `<vocabulary prefix><path>` or `ext.<module-id>.<path>` key: a Vocabulary key\nmatches `^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$` and an Extension key\n`^ext(\\.[A-Za-z0-9_-]+){2,}$`; a key beginning `ext.` is read as an Extension key only.\n\nThe Kernel checks the prefix and the value's shape against the `KeyDecl` and\nnever interprets the meaning (audit Finding 7).\n\nRule: SB-1, SB-2, MA-34.",
       "type": "string"
     },
-    "LeaseMode": {
-      "description": "Whether a Run survives its client's disconnection (RS-21).",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "The Run ends when the client disconnects. The default (RS-21, RS-23).",
-          "properties": {
-            "kind": {
-              "const": "attached",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The Run survives the disconnect until the TTL expires (RS-21, RS-23).",
-          "properties": {
-            "kind": {
-              "const": "detached",
-              "type": "string"
-            },
-            "renewable": {
-              "description": "Whether `Renew` is allowed (RS-24).",
-              "type": "boolean"
-            },
-            "ttl_ms": {
-              "description": "How long, on the host monotonic clock (RS-22).",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "ttl_ms",
-            "renewable"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "LeaseRecord": {
-      "additionalProperties": false,
-      "description": "What the Manifest records of a Lease: its mode and whether it was released. The\ntoken and the expiry deadline are runtime state only: the token is the credential\nadoption checks (R5), and the deadline is a host monotonic instant with no\nmeaning outside the process (RS-22).\n\nRule: RS-38.",
-      "properties": {
-        "mode": {
-          "$ref": "#/$defs/LeaseMode",
-          "description": "Attached or Detached (RS-21)."
-        },
-        "released": {
-          "description": "Whether it has been released (RS-6, `release_and_write_manifest`).",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "mode",
-        "released"
-      ],
-      "type": "object"
-    },
     "LinkRecord": {
       "additionalProperties": false,
       "description": "One DataLink the Run created, with what it dropped; its endpoints are its entry\nin `plan.links` (RS-38, SC-20).",
@@ -2565,7 +2501,7 @@
       "type": "object"
     },
     "SessionAction": {
-      "description": "The Session action envelope: a closed set, and **not** the Kernel Action set.\n\nThe Kernel's Actions are what a Reactor emits into the real-time path, while a\nlease operation or a recorder request is a control-path act with no real-time\nmeaning. Each Session Action compiles to zero or more Kernel Actions, or to a\nLease or Run operation.\n\nOnly the lifecycle verbs are the Kernel's; a domain verb is\na `vocabulary` Session action, and the Vocabulary that registers the verb\ndeclares how it compiles. The Vision's §3 log sketch named `StartRepeat` and\n`Capture` directly before Step 5; here they are `radio.start_repeat` and `sink.capture`,\nbecause a Kernel that enumerated them would need a new variant for the first\nperipheral sweep or calibration verb.\n\nRule: RS-13, RS-13a, decision R3.",
+      "description": "The Session action envelope: a closed set, and **not** the Kernel Action set.\n\nThe Kernel's Actions are what a Reactor emits into the real-time path, while a\nlifecycle operation or a recorder request is a control-path act with no real-time\nmeaning. Each Session Action compiles to zero or more Kernel Actions, or to a\nRun operation.\n\nOnly the lifecycle verbs are the Kernel's; a domain verb is\na `vocabulary` Session action, and the Vocabulary that registers the verb\ndeclares how it compiles. The Vision's §3 log sketch named `StartRepeat` and\n`Capture` directly before Step 5; here they are `radio.start_repeat` and `sink.capture`,\nbecause a Kernel that enumerated them would need a new variant for the first\nperipheral sweep or calibration verb.\n\nRule: RS-13, RS-13a, decision R3.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -2673,53 +2609,6 @@
                 }
               ],
               "description": "The resource, or the Run when absent."
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Give up the Lease (RS-14).",
-          "properties": {
-            "kind": {
-              "const": "release",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Reclaim a Detached Lease. Adoption by run id alone would let any client\nseize a live transmitter (RS-24).",
-          "properties": {
-            "kind": {
-              "const": "adopt",
-              "type": "string"
-            },
-            "token": {
-              "description": "The token issued at grant; empty in a log entry, which keeps no secret.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "token"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Extend a renewable Lease (RS-24).",
-          "properties": {
-            "kind": {
-              "const": "renew",
-              "type": "string"
             }
           },
           "required": [
@@ -2843,7 +2732,7 @@
       ]
     },
     "StopCause": {
-      "description": "Why a Run stopped (RS-3, RS-23, RS-26).",
+      "description": "Why a Run stopped (RS-3, RS-26, KC-36).",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -2861,24 +2750,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "An `Attached` Lease's client went away (RS-23).",
+          "description": "The client went away (spec 06 KC-36).",
           "properties": {
             "kind": {
               "const": "client_disconnect",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A `Detached` Lease's TTL ran out (RS-23).",
-          "properties": {
-            "kind": {
-              "const": "lease_expiry",
               "type": "string"
             }
           },
@@ -3074,7 +2949,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "It was stopped (RS-3, RS-23).",
+          "description": "It was stopped (RS-3, KC-36).",
           "properties": {
             "cause": {
               "$ref": "#/$defs/StopCause",
@@ -3474,10 +3349,6 @@
       },
       "type": "array"
     },
-    "lease": {
-      "$ref": "#/$defs/LeaseRecord",
-      "description": "How the Run was held (RS-21)."
-    },
     "links": {
       "default": [],
       "description": "Every DataLink the Run created, in `plan.links` order (RS-38).",
@@ -3570,7 +3441,6 @@
     "run",
     "spec",
     "binding",
-    "lease",
     "termination"
   ],
   "title": "Manifest",

@@ -21,7 +21,7 @@ use ezsdr_kernel::event::{Action, ActionId, EventSource, Severity};
 use ezsdr_kernel::id::{ClockDomainId, IslandId, NodeId};
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::{ActionSubmitter, GeneratedWaveform};
-use ezsdr_kernel::run::{CleanupMode, CleanupStep, Lease, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::run::{CleanupMode, CleanupStep, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::time::{AbsoluteDeadline, TimePoint};
 use support::generated::{Rig, docs, rig, tx_burst, wave};
@@ -794,7 +794,7 @@ fn rs_44d_keep_without_a_keeper_fails_at_plan() {
     // A Session whose session_spec selects `keep` fails the same way, with its Manifest.
     let fragment = serde_json::json!({ "version": 1, "graph": keep_spec["graph"], "policies": { "generated_waveforms": "keep" } });
     let initial = Default::default();
-    let run = connect_session_spec(&profile, &initial, Some(&fragment), plain_assembly(), Lease::attached()).expect("the session_spec parses");
+    let run = connect_session_spec(&profile, &initial, Some(&fragment), plain_assembly()).expect("the session_spec parses");
     let manifest = run.finish_checked();
     let Termination::Failed { stage, reason } = &manifest.termination.reason else { panic!("{:?}", manifest.termination.reason) };
     assert_eq!(*stage, Stage::Plan);
@@ -814,7 +814,7 @@ fn sb_19a_a_session_spec_sets_keep_and_it_keeps() {
     let (spec, profile) = docs("count", false);
     let fragment = serde_json::json!({ "version": 1, "graph": spec["graph"], "policies": { "generated_waveforms": "keep" } });
     let initial = [(Ident::parse("radio").unwrap(), [(ezsdr_kernel::spec::Key::parse("test.count").unwrap(), ezsdr_kernel::spec::Scalar::Int(2))].into_iter().collect())].into_iter().collect();
-    let mut run = connect_session_spec(&profile, &initial, Some(&fragment), assembly, Lease::attached()).expect("the session_spec parses");
+    let mut run = connect_session_spec(&profile, &initial, Some(&fragment), assembly).expect("the session_spec parses");
     let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
     let w = units(1, 3);
     submitter.submit_generated(tx_burst(root, "radio/tx", 10, w.reference()), w.clone()).expect("admitted");
@@ -1361,8 +1361,8 @@ fn rs_44d_a_push_in_the_start_round_to_a_wedged_keeper_does_not_hold_the_start()
 }
 
 #[test]
-fn rs_44d_a_wedged_keeper_does_not_hold_a_detached_sessions_advance() {
-    // A Session with a Detached Lease: nothing but the control thread's own return can end a wait inside `advance_to` (a client stop, `finish` and the lease check all take `&mut` of the handle). The
+fn rs_44d_a_wedged_keeper_does_not_hold_a_sessions_advance() {
+    // A Session: nothing but the control thread's own return can end a wait inside `advance_to` (a client stop and `finish` take `&mut` of the handle). The
     // push on C waits behind A for the bound (300 ms) and `advance_to` returns; `finish` then gives the Manifest. Bounded by the helper's 10 s `Advanced` event.
     let (a, b) = (units(3, 1), units(2, 2));
     let keeper = TestKeeper::new(Mode::Hold);
@@ -1373,11 +1373,10 @@ fn rs_44d_a_wedged_keeper_does_not_hold_a_detached_sessions_advance() {
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/tx", 1, 1).registering_at_arm("radio/tx")));
     let pushes = vec![Push::Generated(tx_burst(root, "radio/tx", 10, a.reference()), a.clone()), Push::Generated(tx_burst(root, "radio/tx", 11, b.reference()), b.clone())];
     assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting_pushes(pushes)));
-    let lease = Lease::detached(60_000, false, "token", &*assembly.host_clock).expect("a Detached Lease");
     let (spec, profile) = docs("count", false);
     let fragment = serde_json::json!({ "version": 1, "graph": spec["graph"], "policies": { "generated_waveforms": "keep" } });
     let initial = [(Ident::parse("radio").unwrap(), [(ezsdr_kernel::spec::Key::parse("test.count").unwrap(), ezsdr_kernel::spec::Scalar::Int(2))].into_iter().collect())].into_iter().collect();
-    let run = connect_session_spec(&profile, &initial, Some(&fragment), assembly, lease).expect("the session_spec parses");
+    let run = connect_session_spec(&profile, &initial, Some(&fragment), assembly).expect("the session_spec parses");
     let (events, rx) = mpsc::channel();
     let finish = drive(run, root, &events);
     assert!(matches!(next(&rx), Ev::Advanced(Ok(()))), "advance_to returned after the bound");

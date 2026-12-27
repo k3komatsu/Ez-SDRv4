@@ -250,7 +250,6 @@ fn hd_06_capture_in_memory_reaches_the_sink_as_a_timed_update() {
 fn capture_reaches_the_sink(verb: &str, key: &str) {
     use ezsdr_kernel::coordinator::{Assembly, connect};
     use ezsdr_kernel::module_api::{AuthorityDescriptor, Pacing, Role};
-    use ezsdr_kernel::run::Lease;
     use ezsdr_kernel::time::{ClockDomain, ClockRegistry, EpochRef, ManualTimeAuthority, Rational, TimeAuthority};
 
     let mut registry = ModuleRegistry::new();
@@ -389,7 +388,7 @@ fn capture_reaches_the_sink(verb: &str, key: &str) {
             }]
         }
     });
-    let mut run = connect(&profile, &Default::default(), assembly, Lease::attached()).expect("the Session connects");
+    let mut run = connect(&profile, &Default::default(), assembly).expect("the Session connects");
     let entry = run
         .submit(
             SessionAction::Vocabulary {

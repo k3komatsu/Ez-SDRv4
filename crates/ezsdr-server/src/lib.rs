@@ -55,7 +55,7 @@ use ezsdr_kernel::coordinator::{self, Assembly, RunHandle, RunHandleError};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::Pacing;
-use ezsdr_kernel::run::{Lease, LeaseMode, RunState};
+use ezsdr_kernel::run::RunState;
 use ezsdr_kernel::spec::ExperimentSpec;
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
 use ezsdr_sim::stage::StageImpl;
@@ -252,9 +252,9 @@ impl Server {
         }
         match request {
             Request::Hello { .. } => fail(ErrorKind::Protocol, "EA-4: hello was already said"),
-            Request::Connect { profile, lease, initial, capture_memory_bytes, session_spec, inputs } => match self.order_error() {
+            Request::Connect { profile, initial, capture_memory_bytes, session_spec, inputs } => match self.order_error() {
                 Some(refused) => refused,
-                None => ends_on_error(self.connect(profile, lease, initial, capture_memory_bytes, session_spec, (inputs, body))),
+                None => ends_on_error(self.connect(profile, initial, capture_memory_bytes, session_spec, (inputs, body))),
             },
             Request::Run { spec, profile, inputs, duration_ns } => match self.order_error() {
                 Some(refused) => refused,
@@ -301,7 +301,7 @@ impl Server {
         }
     }
 
-    /// The end of the client's stream: an Attached Lease ends the Run (EA-15).
+    /// The end of the client's stream: the Run ends (EA-15).
     pub fn disconnect(&mut self) {
         if let Some(live) = self.live.take() {
             let mut run = unwatched(live.watched, live.run);
@@ -340,7 +340,6 @@ impl Server {
     fn connect(
         &mut self,
         profile: Option<serde_json::Value>,
-        lease: Option<Lease>,
         initial: Option<BTreeMap<String, protocol::ResourceInit>>,
         capture_memory_bytes: Option<u64>,
         session_spec: Option<serde_json::Value>,
@@ -348,9 +347,6 @@ impl Server {
     ) -> Handled {
         // Read first: whatever comes after (the documents, the directory, the open) is the time in which the input can end (`abandoned`).
         let ended_before = self.input_ended();
-        if lease.as_ref().is_some_and(|lease| matches!(lease.mode, LeaseMode::Detached { .. })) {
-            return fail(ErrorKind::Refused, "EA-10: this server ends its Session when its input ends (EA-15), so nothing could adopt a Detached Lease");
-        }
         // EA-10: what the request's own documents answer comes before the directory is made and any device opens: the `session_spec` parses and the inputs' sizes add up to the body.
         if let Some(document) = &session_spec {
             if let Err(error) = ezsdr_kernel::session::SessionSpec::from_json(document) {
@@ -405,7 +401,7 @@ impl Server {
         }
         let clocks = assembly.clocks.clone();
         let device_paced = assembly.authority.descriptor().pacing == Pacing::Device;
-        let mut run = match coordinator::connect_session_spec(&profile, &requests, session_spec.as_ref(), assembly, lease.unwrap_or_default()) {
+        let mut run = match coordinator::connect_session_spec(&profile, &requests, session_spec.as_ref(), assembly) {
             Ok(run) => run,
             Err(error) => return fail(ErrorKind::Refused, error.to_string()),
         };

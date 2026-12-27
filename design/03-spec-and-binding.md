@@ -4,7 +4,7 @@
 |---|---|
 | Status | Accepted 2026-09-23 (Gate B; Phase 1 Step 5). Normative for `ezsdr-kernel::{spec, binding, plan}`. Its amendments are listed in the closing Changes table. |
 | Scope | The identifier, key, value and constraint model; the ExperimentSpec envelope; the BindingProfile with its bindings, placements and environment; the admission-check hook through which a Vocabulary enforces something like an RF envelope; composite resource resolution and binding; the compile pipeline from `validate` to `arm`; the PrepareReport and the coercion policy; document versioning. |
-| Not in scope | Radio Model keys and the fields of `rf_envelope` (the Radio Model, spec 07); the simulation `environment` sections (specs 08 and 11); the Run state machine, Actions, Lease, Policy and the Manifest (spec 04); the role traits and `ComponentDescriptor` (spec 05); the Python builder. |
+| Not in scope | Radio Model keys and the fields of `rf_envelope` (the Radio Model, spec 07); the simulation `environment` sections (specs 08 and 11); the Run state machine, Actions, Policy and the Manifest (spec 04); the role traits and `ComponentDescriptor` (spec 05); the Python builder. |
 | Vision § covered | §8; §9; §10; §11; §20's placement rules; §31's three-part admission; §33's profiles as hints; §52 including the RF safety envelope. |
 | Audit §14.1 items | 6 (composite tree, arm-order DAG), 7 (BindingProfile = bindings + placements + environment), 8 (generic matcher and PrepareReport), 10 (schema-first and versioning), 13 in part (placement validated, never optimised). Findings 6, 7, 10, 11, 13, 17, 23. |
 | Re-review | R1 (per-direction requests), R4 (pipeline order), R10 (the Spec tree), R16 (coercion defaults per Run kind), R21 (placement in the BindingProfile only). |

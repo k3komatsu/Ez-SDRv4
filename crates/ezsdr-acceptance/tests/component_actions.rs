@@ -552,7 +552,7 @@ fn logger_session(temp: &rig::TempDir, extra: &[(&str, &str)]) -> Result<ezsdr_k
     let mut assembly = rig::assemble(&profile, c.inputs.clone());
     assembly.executors.insert(Ident::parse("exec").unwrap(), native(vec![logger()]));
     let initial = support::rx0_tx0(&assembly);
-    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly, ezsdr_kernel::run::Lease::attached())
+    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly)
 }
 
 fn set_responder(key: &str, value: i64) -> SessionAction {
@@ -747,7 +747,7 @@ fn refuser_session_in(temp: &rig::TempDir, components: &[(&str, &str)], one_isla
     let mut assembly = rig::assemble(&profile, held.iter().map(|bytes| (ContentHash::of_bytes(bytes), bytes.to_vec())).collect());
     assembly.executors.insert(Ident::parse("exec").unwrap(), native(vec![refuser()]));
     let initial = support::rx0_tx0(&assembly);
-    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly, ezsdr_kernel::run::Lease::attached()).expect("the Session connects")
+    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly).expect("the Session connects")
 }
 
 /// The three refusals of `input,target,class`: a `TxBurst` of bytes the Run does not hold, a `TxBurst` aimed at an output, an `UpdateParameter` of a key the component does not declare.
@@ -904,7 +904,7 @@ fn ping_session_of(temp: &rig::TempDir, declared: bool, arm_order: Option<Json>)
     let pong_bytes = c.inputs.iter().find(|(_, bytes)| bytes.len() != ping_bytes.len()).map(|(hash, bytes)| (hash.clone(), bytes.clone())).unwrap();
     let assembly = rig::assemble(&profile, BTreeMap::from([pong_bytes]));
     let initial = support::rx0_tx0(&assembly);
-    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly, ezsdr_kernel::run::Lease::attached()).map(|run| (run, ping_bytes, profile))
+    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly).map(|run| (run, ping_bytes, profile))
 }
 
 /// Submits the PING at the Spec Run's instant: transmit sample 10 000 of `a`, `radio.send` with its bytes.
@@ -1116,7 +1116,7 @@ mod f2 {
     }
 
     pub fn connect_on(server: &mut Server, docs: &Docs, profile: Json, session_spec: Option<Json>, inputs: Vec<u64>, body: Vec<u8>) -> Handled {
-        server.handle(Request::Connect { profile: Some(profile), lease: None, initial: docs.initial.clone(), session_spec, inputs, capture_memory_bytes: None }, body)
+        server.handle(Request::Connect { profile: Some(profile), initial: docs.initial.clone(), session_spec, inputs, capture_memory_bytes: None }, body)
     }
 
     pub fn connected(handled: Handled) -> Response {

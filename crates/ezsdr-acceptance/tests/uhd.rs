@@ -22,7 +22,7 @@ use ezsdr_kernel::event::EventKind;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ResourceId;
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
-use ezsdr_kernel::run::{Lease, StopCause, Termination};
+use ezsdr_kernel::run::{StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::BurstRecord;
@@ -69,7 +69,7 @@ fn uhd_loopback_session(temp: &rig::TempDir) -> Run {
 fn uhd_session_asking(temp: &rig::TempDir, asking: fn(&ezsdr_kernel::coordinator::Assembly) -> ezsdr_kernel::session::InitialRequests) -> Run {
     let profile = rig::uhd_profile(&temp.0, true, envelope());
     let assembly = rig::assemble_on(&profile, BTreeMap::new(), fake());
-    let mut run = Run::connect(&profile, &asking(&assembly), assembly, Lease::attached(), Declared::default()).expect("Session connects");
+    let mut run = Run::connect(&profile, &asking(&assembly), assembly, Declared::default()).expect("Session connects");
     let t0 = run.start_instant().expect("a start instant");
     run.advance_to(TimePoint::new(t0.domain(), t0.ticks_in(t0.domain()).unwrap() + MS)).unwrap();
     run
@@ -435,7 +435,7 @@ fn session_with_layout(requests: &[(&str, Scalar)], envelope: Json, ms: i64, lay
     }
     let device = fake_device();
     let assembly = rig::assemble_on(&profile, BTreeMap::new(), device.clone());
-    let mut run = Run::connect(&profile, &support::asking("radio", requests), assembly, Lease::attached(), declared).expect("the Session's entry is valid");
+    let mut run = Run::connect(&profile, &support::asking("radio", requests), assembly, declared).expect("the Session's entry is valid");
     if matches!(run.state(), ezsdr_kernel::run::RunState::Running {}) {
         let t0 = run.start_instant().expect("a start instant");
         run.advance_to(TimePoint::new(t0.domain(), t0.ticks_in(t0.domain()).unwrap() + ms * MS)).unwrap();

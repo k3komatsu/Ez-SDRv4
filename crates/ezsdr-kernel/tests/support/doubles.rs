@@ -1101,29 +1101,25 @@ pub fn source_component(contract: DataContractId) -> ComponentDescriptor {
 
 // ---------------------------------------------------------------- the host clock
 
-/// A host clock the tests advance by hand (RS-22, decision R4).
+/// A host clock the tests advance by hand (RS-5).
 #[derive(Default)]
 pub struct FakeHostClock {
     millis: AtomicU64,
 }
 
 impl FakeHostClock {
-    /// A clock at zero (RS-22).
+    /// A clock at zero (RS-5).
     pub fn new() -> FakeHostClock {
         FakeHostClock::default()
     }
 
-    /// Moves the clock forward (RS-22).
+    /// Moves the clock forward (RS-5).
     pub fn advance(&self, millis: u64) {
         self.millis.fetch_add(millis, Ordering::Relaxed);
     }
 }
 
 impl HostClock for FakeHostClock {
-    fn monotonic_millis(&self) -> u64 {
-        self.millis.load(Ordering::Relaxed)
-    }
-
     fn utc_nanos(&self) -> i64 {
         1_700_000_000_000_000_000i64 + self.millis.load(Ordering::Relaxed) as i64 * 1_000_000
     }

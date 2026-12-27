@@ -245,7 +245,7 @@ fn gated_session(temp: &rig::TempDir, closed_from: i64, closed_to: i64) -> RunHa
     let mut assembly = rig::assemble(&profile, Default::default());
     assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(NativeExecutor::new(vec![gate]).unwrap()));
     let initial = support::rx0(&assembly);
-    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly, ezsdr_kernel::run::Lease::attached()).expect("the Session connects")
+    ezsdr_kernel::coordinator::connect_session_spec(&profile, &initial, Some(&session_spec), assembly).expect("the Session connects")
 }
 
 #[test]

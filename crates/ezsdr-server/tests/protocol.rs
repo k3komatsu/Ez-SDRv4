@@ -111,9 +111,7 @@ fn connected(dir: &Path) -> (Server, TimePoint) {
 
 fn connected_with(dir: &Path, initial: Initial) -> (Server, TimePoint) {
     let mut server = greeted(dir);
-    let Response::Connected { now, .. } =
-        ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
-    else {
+    let Response::Connected { now, .. } = ok(handle(&mut server, Request::Connect { profile: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new())) else {
         panic!("connect")
     };
     (server, now)
@@ -288,11 +286,8 @@ fn ea_04_requests() {
     let mut server = greeted(&temp.0);
     assert_eq!(err(handle(&mut server, Request::Submit { action: set("radio.tx.c0.stream", Value::from(0)) }, Vec::new())).kind, ErrorKind::Protocol);
     assert_eq!(err(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new())).kind, ErrorKind::Protocol);
-    ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
-    assert_eq!(
-        err(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new())).kind,
-        ErrorKind::Protocol
-    );
+    ok(handle(&mut server, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    assert_eq!(err(handle(&mut server, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new())).kind, ErrorKind::Protocol);
     assert_eq!(err(handle(&mut server, Request::Status {}, vec![1])).kind, ErrorKind::Protocol, "a request without a body refuses one");
     assert_eq!(err(handle(&mut server, Request::Advance { to: None, by: None }, Vec::new())).kind, ErrorKind::Protocol);
     finish(&mut server);
@@ -331,7 +326,7 @@ fn ea_07_a_profile_naming_an_unknown_module_is_refused() {
     let mut profile = ezsdr_server::default_profile(&temp.0.to_string_lossy());
     profile["bindings"]["radio"]["module"]["id"] = json!("ezsdr.radio.nonexistent");
     let mut server = greeted(&temp.0);
-    let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit, "a refused connect ends the server (#132)");
     let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Refused);
@@ -377,8 +372,7 @@ fn ideal_loopback_profile(dir: &Path, stage: bool) -> serde_json::Value {
 fn ideal_loopback_capture(dir: &Path, profile: &serde_json::Value, stages: Vec<ezsdr_sim::stage::StageImpl>) -> Vec<(f32, f32)> {
     let mut server = Server::new(Config { stages, ..config(dir) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let connected =
-        handle(&mut server, Request::Connect { profile: Some(profile.clone()), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let connected = handle(&mut server, Request::Connect { profile: Some(profile.clone()), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     let Response::Connected { .. } = ok(connected) else { panic!() };
     assert!(matches!(submit(&mut server, repeat(), ramp(1_000)).outcome, Outcome::Admitted { .. }));
     let (now, _, _) = status(&mut server);
@@ -409,7 +403,7 @@ fn ea_07_the_stage_table_reaches_the_check_and_the_mock() {
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let handled = handle(
         &mut server,
-        Request::Connect { profile: Some(ideal_loopback_profile(&temp.0, true)), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
+        Request::Connect { profile: Some(ideal_loopback_profile(&temp.0, true)), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
         Vec::new(),
     );
     assert!(handled.exit, "a refused connect ends the server");
@@ -545,7 +539,7 @@ fn ea_10_connect_stands_at_t0() {
     let temp = TempDir::new("t0");
     let mut server = greeted(&temp.0);
     let Response::Connected { now, start_instant, dir, profile, root_epoch, .. } =
-        ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!()
     };
@@ -564,7 +558,7 @@ fn ea_10_a_failed_connect_writes_its_manifest() {
     std::fs::write(&blocker, b"").unwrap();
     let profile = ezsdr_server::default_profile(&blocker.join("captures").to_string_lossy());
     let mut server = greeted(&temp.0);
-    let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Ended);
@@ -594,7 +588,7 @@ fn named(name: &str, channels: &[u32]) -> StreamInit {
 
 /// `connect` with `initial`; the reply's effective values of `radio` and its stream names.
 fn connect_with(server: &mut Server, initial: Initial) -> Result<Joined, ProtocolError> {
-    let handled = handle(server, Request::Connect { profile: None, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(server, Request::Connect { profile: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     match handled.reply {
         Reply::Result(Response::Connected { mut effective, streams, .. }) => Ok((effective.remove(&Ident::parse("radio").unwrap()).unwrap(), streams)),
         Reply::Result(other) => panic!("{other:?}"),
@@ -770,7 +764,7 @@ struct Named {
 }
 
 fn connect_profile(server: &mut Server, profile: serde_json::Value, initial: Initial) -> Result<Named, ProtocolError> {
-    match handle(server, Request::Connect { profile: Some(profile), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()).reply {
+    match handle(server, Request::Connect { profile: Some(profile), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()).reply {
         Reply::Result(Response::Connected { effective, streams, channels, .. }) => Ok(Named { effective, streams, channels }),
         Reply::Result(other) => panic!("{other:?}"),
         Reply::Error(error) => Err(error),
@@ -1151,13 +1145,12 @@ fn ea_10_initial_requests_name_their_resource() {
     profile["bindings"]["second"] = second;
     let mut server = greeted(&temp.0);
     let initial = |channel| Some(BTreeMap::from([("second".to_owned(), ResourceInit { rx: vec![numbered(0, &[channel])], tx: Vec::new() })]));
-    let error =
-        err(handle(&mut server, Request::Connect { profile: Some(profile.clone()), lease: None, initial: initial(1), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile.clone()), initial: initial(1), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert!(error.message.contains("RM-4: no such channel c1"), "`second` has one receive channel: {}", error.message);
     assert_no_run(&server);
     let initial = initial(0);
     let Response::Connected { effective, .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!()
     };
@@ -1175,7 +1168,7 @@ fn ea_09_initial_requests_mean_the_same_under_every_profile_source() {
         let mut server = Server::new(config);
         ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
         let Response::Connected { effective, .. } =
-            ok(handle(&mut server, Request::Connect { profile, lease: None, initial: initial(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+            ok(handle(&mut server, Request::Connect { profile, initial: initial(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
         else {
             panic!()
         };
@@ -1304,7 +1297,7 @@ fn ea_08_a_runs_directory_that_is_not_utf_8_is_refused_with_its_name() {
     let runs = temp.0.join(std::ffi::OsStr::from_bytes(b"runs-\xff"));
     let mut server = Server::new(Config::new(runs.clone()));
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let error = err(handle(&mut server, Request::Connect { profile: None, lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with("EA-8: the runs directory ") && error.message.ends_with(" is not valid UTF-8") && error.message.contains("runs-"), "{}", error.message);
     assert!(!runs.exists(), "nothing was created");
@@ -1321,7 +1314,7 @@ fn ea_08_a_session_directory_whose_canonical_path_is_not_utf_8_is_refused_and_no
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let mut server = Server::new(Config::new(link));
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let error = err(handle(&mut server, Request::Connect { profile: None, lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with("EA-8: the Session directory ") && error.message.ends_with(" is not valid UTF-8"), "{}", error.message);
     assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0, "the directory made to check the path is removed");
@@ -1673,7 +1666,7 @@ fn ea_15_every_exit_writes_the_manifest() {
     assert_eq!(written.termination.reason, Termination::Stopped { cause: StopCause::ClientDisconnect {} });
     let mut greeted = Server::new(config(&runs.0));
     ok(handle(&mut greeted, Request::Hello { protocol: 2 }, Vec::new()));
-    ok(handle(&mut greeted, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    ok(handle(&mut greeted, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     let dir = greeted.dir().unwrap().to_path_buf();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _held = greeted;
@@ -1689,7 +1682,7 @@ fn ea_10_a_run_that_ends_on_its_way_to_t0_writes_its_manifest() {
     let mut profile = ezsdr_server::default_profile(&temp.0.join("captures").to_string_lossy());
     profile["environment"]["sim.faults"] = json!([{ "at_ns": 0, "fault": "device_lost", "target": "radio" }]);
     let mut server = greeted(&temp.0);
-    let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Ended);
@@ -1797,7 +1790,7 @@ fn fake_session(dir: &Path) -> (Server, Arc<AtomicU64>) {
 fn fake_session_with(dir: &Path, initial: Initial) -> (Server, Arc<AtomicU64>) {
     let (mut server, opened) = fake_server(dir);
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(dir)), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(dir)), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -1860,7 +1853,7 @@ fn ea_12_a_duration_is_whole_root_ticks() {
     let temp = TempDir::new("duration-ticks");
     let (mut server, _) = fake_server(&temp.0);
     let Response::Connected { now, root_rate, .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -1879,8 +1872,7 @@ fn ea_12_a_duration_is_whole_root_ticks() {
 fn ea_07_a_uhd_profile_without_the_feature_is_refused() {
     let temp = TempDir::new("uhd-refused");
     let mut server = greeted(&temp.0);
-    let error =
-        err(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     if cfg!(feature = "uhd") {
         // UHD's own refusal: nothing answers at TEST-NET-1.
@@ -1931,7 +1923,7 @@ fn ea_07_the_uhd_authority_takes_the_binding_s_sources() {
         // UR-6 accepts the Authority's own root, a PPS root only with a locked clock, and
         // `connected` names its epoch (EA-10).
         let Response::Connected { root_epoch, .. } =
-            ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+            ok(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
         else {
             panic!()
         };
@@ -1960,7 +1952,7 @@ fn ur_06_the_provider_and_the_authority_share_one_bundle() {
     let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -1985,7 +1977,7 @@ fn ea_07_the_device_is_released_when_the_session_ends() {
     });
     let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert!(matches!(submit(&mut server, repeat(), ramp(1_000)).outcome, Outcome::Admitted { .. }));
     finish(&mut server);
     assert!(made.lock().unwrap().upgrade().is_none(), "a thread still holds the device after the Session ended");
@@ -2014,8 +2006,7 @@ fn ea_07_a_reference_that_does_not_lock_refuses_the_connect_with_its_reason() {
     // reference does not lock either: the client is told so.
     let temp = TempDir::new("uhd-unlocked");
     let (mut server, opened) = unlocking_server(&temp.0, &[0, 1]);
-    let error =
-        err(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with(UNLOCKED) && error.message.contains("succeeds (device 0: "), "{}", error.message);
     assert_eq!(opened.load(Ordering::SeqCst), 2);
@@ -2036,7 +2027,7 @@ fn ea_07_a_fake_without_a_pps_is_refused_with_the_ur_7_text_and_not_reopened() {
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: radio: UR-7: the devices did not take one PPS edge after 3 attempts: no PPS edge on device 0 within 1100 ms");
     assert_eq!(opened.load(Ordering::SeqCst), 1, "no reopen");
@@ -2050,7 +2041,7 @@ fn ea_07_the_reopen_with_an_external_pps_carries_the_replacement_s_time_check() 
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2071,7 +2062,7 @@ fn ea_07_a_connect_refused_before_prepare_still_records_the_time_check() {
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["time_source"] = json!(["external"]);
     let initial = Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: vec![StreamInit { sample_rate: Some(1.0e9), ..numbered(0, &[0]) }], tx: Vec::new() })]));
-    let handled = handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(profile), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Ended, "{}", error.message);
     assert!(matches!(&error.termination, Some(Termination::Failed { stage: Stage::Validate | Stage::Plan, .. })), "refused before any prepare: {:?}", error.termination);
@@ -2090,8 +2081,7 @@ fn ea_10_an_unconfirmed_open_flush_ends_connect_at_arm() {
     });
     let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let handled =
-        handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
+    let handled = handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
     assert!(handled.exit);
     let error = err(handled);
     assert_eq!(error.kind, ErrorKind::Ended);
@@ -2108,7 +2098,7 @@ fn ea_07_a_reference_that_locks_on_the_reopen_connects() {
     let temp = TempDir::new("uhd-reopened");
     let (mut server, opened) = unlocking_server(&temp.0, &[0]);
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2136,7 +2126,7 @@ fn ea_07_the_reopen_of_one_device_is_not_a_second_binding() {
     let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2155,7 +2145,7 @@ fn ea_07_the_reopen_can_be_switched_off() {
     let (mut server, opened) = unlocking_server(&temp.0, &[0]);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["reopen_on_unlock"] = json!(false);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert!(error.message.starts_with(UNLOCKED), "{}", error.message);
     assert_eq!(opened.load(Ordering::SeqCst), 1);
 }
@@ -2169,7 +2159,7 @@ fn ea_07_a_bad_record_rows_per_kind_is_refused_with_the_ur_5_text_before_the_dev
         let (mut server, opened) = fake_server(&temp.0);
         let mut profile = uhd_profile(&temp.0);
         profile["bindings"]["radio"]["selector"]["record_rows_per_kind"] = value.clone();
-        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
         assert_eq!(error.kind, ErrorKind::Refused, "{value}");
         assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `record_rows_per_kind` must be an Int in 1..=100000", "{value}");
         assert_eq!(opened.load(Ordering::SeqCst), 0, "{value}: refused before the device opens");
@@ -2184,7 +2174,7 @@ fn ea_07_a_bad_tx_booked_bytes_is_refused_with_the_ur_5_text_before_the_device_o
         let (mut server, opened) = fake_server(&temp.0);
         let mut profile = uhd_profile(&temp.0);
         profile["bindings"]["radio"]["selector"]["tx_booked_bytes"] = value.clone();
-        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
         assert_eq!(error.kind, ErrorKind::Refused, "{value}");
         assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `tx_booked_bytes` must be an Int >= 1", "{value}");
         assert_eq!(opened.load(Ordering::SeqCst), 0, "{value}: refused before the device opens");
@@ -2206,7 +2196,7 @@ fn ea_07_a_lost_device_ends_the_session_with_its_manifest() {
     let mut server = Server::new(Config { open_device: Some(open), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2225,7 +2215,7 @@ fn ea_07_two_uhd_bindings_are_refused() {
     let (mut server, opened) = fake_server(&temp.0);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["second"] = profile["bindings"]["radio"].clone();
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: one ezsdr.radio.uhd binding per Run in this server");
     assert_eq!(opened.load(Ordering::SeqCst), 0, "refused before any device opens");
@@ -2238,7 +2228,7 @@ fn ur_05_a_string_args_is_refused_with_the_list_form() {
     let (mut server, seen) = recording_server(&temp.0);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["args"] = json!("type=fake-rig");
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `args` is a list with one element per device; write [\"type=fake-rig\"] instead of the string");
     assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
@@ -2252,7 +2242,7 @@ fn ur_05_a_one_entry_list_connects_as_today() {
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["args"] = json!(["type=fake-rig"]);
     let Response::Connected { root_epoch, .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2282,7 +2272,7 @@ fn ur_05_a_source_key_inside_an_element_is_refused() {
         let (mut server, seen) = recording_server(&temp.0);
         let mut profile = uhd_profile(&temp.0);
         profile["bindings"]["radio"]["selector"]["args"] = json!([element]);
-        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
         assert_eq!(error.kind, ErrorKind::Refused, "{element}");
         let expected = format!(
             "EA-7: radio: Rejected: UR-5: selector `args` element 0 sets `{written}`; give the sources in the selector's per-device `clock_source` and `time_source` lists, such as `\"{base}\": [\"external\"]`"
@@ -2294,7 +2284,7 @@ fn ur_05_a_source_key_inside_an_element_is_refused() {
     let (mut server, seen) = recording_server(&temp.0);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["args"] = json!(["type=fake-rig,time_source=internal,clock_source=external"]);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     let named = ["clock_source", "time_source"].into_iter().filter(|key| error.message.contains(&format!("sets `{key}`"))).count();
     assert_eq!(named, 1, "{}", error.message);
@@ -2319,7 +2309,7 @@ fn ur_05_args_that_name_no_device_or_many_are_refused_before_the_open() {
         let (mut server, seen) = recording_server(&temp.0);
         let mut profile = uhd_profile(&temp.0);
         profile["bindings"]["radio"]["selector"]["args"] = args.clone();
-        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+        let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
         assert_eq!(error.kind, ErrorKind::Refused, "{args}");
         assert_eq!(error.message, format!("EA-7: radio: Rejected: {reason}"), "{args}");
         assert!(seen.lock().unwrap().is_empty(), "{args}: refused before the device opens");
@@ -2329,7 +2319,7 @@ fn ur_05_args_that_name_no_device_or_many_are_refused_before_the_open() {
     let (mut server, seen) = recording_server(&temp.0);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["args"] = json!([["x"]]);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with("SB-21:"), "{}", error.message);
     assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
@@ -2342,7 +2332,7 @@ fn ur_05_a_source_list_is_a_list_of_the_args_length() {
     let (mut server, seen) = recording_server(&temp.0);
     let mut profile = uhd_profile(&temp.0);
     profile["bindings"]["radio"]["selector"]["clock_source"] = json!(["external", "external"]);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert_eq!(error.message, "EA-7: radio: Rejected: UR-5: selector `clock_source` has 2 elements but `args` has 1; one source per device");
     assert!(seen.lock().unwrap().is_empty(), "refused before the device opens: {:?}", seen.lock().unwrap());
@@ -2464,7 +2454,7 @@ fn one_of_pair_profile(dir: &Path) -> serde_json::Value {
 }
 
 fn connect_refused(server: &mut Server, profile: serde_json::Value, initial: Initial) -> ProtocolError {
-    err(handle(server, Request::Connect { profile: Some(profile), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+    err(handle(server, Request::Connect { profile: Some(profile), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
 }
 
 const A0: &str = "open addr=a0,clock_source=internal,time_source=internal";
@@ -2478,7 +2468,7 @@ fn ea_07_two_devices_open_in_list_order_with_explicit_internal_sources() {
     let temp = TempDir::new("pair-order");
     let (mut server, pair) = pair_server(&temp.0, script());
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2578,7 +2568,7 @@ fn ea_07_a_live_radio_s_serial_is_refused_after_one_open_and_the_fake_is_dropped
     let temp = TempDir::new("pair-live");
     let (mut first, _held) = pair_server(&temp.0, script());
     let Response::Connected { .. } =
-        ok(handle(&mut first, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut first, Request::Connect { profile: Some(pair_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2589,11 +2579,9 @@ fn ea_07_a_live_radio_s_serial_is_refused_after_one_open_and_the_fake_is_dropped
     assert_eq!(probe.opens(), 1);
     assert_eq!(probe.alive(), 0, "the opened device was dropped by the refusal");
     finish(&mut first);
-    let Response::Connected { .. } = ok(handle(
-        &mut second,
-        Request::Connect { profile: Some(one_of_pair_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
-        Vec::new(),
-    )) else {
+    let Response::Connected { .. } =
+        ok(handle(&mut second, Request::Connect { profile: Some(one_of_pair_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+    else {
         panic!("connect after the first radio dropped")
     };
     finish(&mut second);
@@ -2695,11 +2683,9 @@ fn ea_07_one_device_is_not_found() {
     // UR-5: with one device there is no find: a finder that would refuse is never called and the open proceeds; the opener receives the element with explicit sources.
     let temp = TempDir::new("pair-no-find-at-one");
     let (mut server, pair) = pair_server(&temp.0, PairScript { finder: Some(|_| Err("no search at one device".to_owned())), ..script() });
-    let Response::Connected { .. } = ok(handle(
-        &mut server,
-        Request::Connect { profile: Some(one_of_pair_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
-        Vec::new(),
-    )) else {
+    let Response::Connected { .. } =
+        ok(handle(&mut server, Request::Connect { profile: Some(one_of_pair_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+    else {
         panic!("connect")
     };
     assert_eq!(pair.trace(), [format!("{A0} (alive 0)")]);
@@ -2713,7 +2699,7 @@ fn ea_07_the_find_is_skipped_only_by_a_test_embedding_without_a_finder() {
     let temp = TempDir::new("pair-no-finder");
     let (mut server, pair) = pair_server(&temp.0, PairScript { finder: None, serials: vec![(1, "S9")], ..script() });
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2745,7 +2731,7 @@ fn ea_07_the_reference_failing_to_lock_on_device_1_reopens_the_whole_bundle_once
     let temp = TempDir::new("pair-reopen");
     let (mut server, pair) = pair_server(&temp.0, PairScript { faults: vec![(1, ezsdr_radio_uhd::FakeFault::ReferenceDoesNotLock)], ..script() });
     let Response::Connected { .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(pair_profile(&temp.0)), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -2916,7 +2902,6 @@ fn ea_07_a_mock_with_two_devices_runs_a_session() {
         &mut server,
         Request::Connect {
             profile: Some(two_device_mock_profile(&temp.0)),
-            lease: None,
             initial: init_of("radio", vec![numbered(0, &[0]), numbered(1, &[1])], Vec::new()),
             session_spec: None,
             inputs: Vec::new(),
@@ -2955,7 +2940,7 @@ fn ea_09_the_configured_default_profile_is_used() {
     let mut server = Server::new(Config { default_profile: Some(path), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
     let Response::Connected { profile: used, .. } =
-        ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!()
     };
@@ -2965,7 +2950,7 @@ fn ea_09_the_configured_default_profile_is_used() {
     let missing = temp.0.join("missing.json");
     let mut server = Server::new(Config { default_profile: Some(missing.clone()), ..config(&temp.0) });
     ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
-    let error = err(handle(&mut server, Request::Connect { profile: None, lease: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: None, initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with(&format!("EA-9: {}: ", missing.display())), "{}", error.message);
 }
@@ -3302,7 +3287,7 @@ impl Watched {
     fn join(&mut self, profile: Option<serde_json::Value>, initial: Initial) -> (PathBuf, TimePoint, Rational) {
         self.send(Request::Hello { protocol: 2 }, &[]);
         self.result();
-        self.send(Request::Connect { profile, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, &[]);
+        self.send(Request::Connect { profile, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, &[]);
         let Response::Connected { dir, now, root_rate, .. } = self.result() else { panic!("connected") };
         self.reader.get_ref().set_read_timeout(Some(BOUND)).unwrap();
         (PathBuf::from(dir), now, root_rate)
@@ -3368,7 +3353,6 @@ fn ea_15_an_input_that_ends_during_an_advance_ends_the_session() {
     assert_eq!(client.exit(), Exit::EndOfInput, "{branch}");
     let manifest = written_manifest(&dir);
     assert_eq!(manifest.termination.reason, client_disconnect(), "{branch}");
-    assert!(manifest.lease.released, "{branch}");
     assert!(ticks_of(manifest.termination.at.unwrap()) < ticks_of(now) + seconds(now, rate, 3_600).ticks_in(now.domain()).unwrap(), "{branch}");
     let calls = device.calls();
     let eob = calls.iter().rposition(|call| call.starts_with("tx_send 0 ") && call.ends_with("eob=true")).unwrap_or_else(|| panic!("{branch}: no end of burst: {calls:?}"));
@@ -3437,18 +3421,39 @@ fn ea_15_a_read_error_during_an_advance_ends_the_session() {
 }
 
 #[test]
-fn ea_10_a_detached_lease_is_refused() {
-    let temp = TempDir::new("detached");
-    let mut server = greeted(&temp.0);
-    let lease = ezsdr_kernel::run::Lease::detached(5_000, false, "t", &ezsdr_kernel::run::SystemHostClock::new()).unwrap();
-    let handled = handle(&mut server, Request::Connect { profile: None, lease: Some(lease), initial: None, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new());
-    assert!(handled.exit, "a refused connect ends the server (#132)");
-    let error = err(handled);
-    assert_eq!(error.kind, ErrorKind::Refused);
-    assert!(error.message.starts_with("EA-10:"), "{}", error.message);
-    // Refused before the Session directory, or any Run, exists.
-    assert!(server.dir().is_none());
-    assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 0);
+fn ea_10_a_lease_member_and_lease_actions_are_refused_as_unknown() {
+    let temp = TempDir::new("no-lease");
+    let ask = |lines: &[&str]| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ezsdr-server"))
+            .arg("--runs-dir")
+            .arg(&temp.0)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        stdin.write_all(HELLO.as_bytes()).unwrap();
+        reply_from(&mut stdout).expect("hello");
+        let mut last = None;
+        for line in lines {
+            stdin.write_all(format!("{line}\n").as_bytes()).unwrap();
+            last = reply_from(&mut stdout);
+        }
+        drop(stdin);
+        child.wait().unwrap();
+        last.expect("a reply").0
+    };
+    let refused = ask(&[r#"{"request":{"op":"connect","lease":{"mode":{"kind":"attached"}}}}"#]);
+    assert_eq!(error_of(&refused).kind, ErrorKind::Protocol);
+    assert!(error_of(&refused).message.contains("unknown field `lease`"), "{}", error_of(&refused).message);
+    for kind in ["adopt", "renew", "release"] {
+        let submit = json!({ "request": { "op": "submit", "action": { "kind": kind } } }).to_string();
+        let refused = ask(&[r#"{"request":{"op":"connect"}}"#, &submit]);
+        assert_eq!(error_of(&refused).kind, ErrorKind::Protocol, "{kind}");
+        assert!(error_of(&refused).message.contains(&format!("unknown variant `{kind}`")), "{}", error_of(&refused).message);
+    }
 }
 
 #[test]
@@ -3518,7 +3523,7 @@ fn ea_15_the_binary_exits_with_status_3_after_the_failstop_delay_when_it_cannot_
     assert!(matches!(ask(Request::Hello { protocol: 2 }), Reply::Result(Response::Hello { .. })));
     let initial =
         Some(BTreeMap::from([("radio".to_owned(), ResourceInit { rx: vec![StreamInit { number: Some(0), channels: vec![ChannelRef::Number(0)], ..StreamInit::default() }], tx: Vec::new() })]));
-    let Reply::Result(Response::Connected { now, .. }) = ask(Request::Connect { profile: None, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }) else {
+    let Reply::Result(Response::Connected { now, .. }) = ask(Request::Connect { profile: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }) else {
         panic!("connected")
     };
     assert!(matches!(ask(Request::Submit { action: capture(40_000) }), Reply::Result(Response::Submitted { .. })));
@@ -3591,7 +3596,7 @@ fn capture_in_memory(n: i64) -> SessionAction {
 fn connect_cap(dir: &Path, cap: Option<u64>) -> (Server, u64) {
     let mut server = greeted(dir);
     let Response::Connected { capture_memory_bytes, .. } =
-        ok(handle(&mut server, Request::Connect { profile: None, lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: cap }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: cap }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -3976,7 +3981,7 @@ fn ea_13_a_body_that_cannot_be_written_ends_the_session_through_serve() {
     let (now, rate) = session_clock();
     let requests = [
         Request::Hello { protocol: 2 },
-        Request::Connect { profile: None, lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
+        Request::Connect { profile: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
         Request::Submit { action: capture_in_memory(100) },
         // The wait for the announcement comes first: else the read is `not_found` and writes no body.
         Request::WaitFor { kinds: vec![written()], from: 0, within: Some(seconds(now, rate, 3)), until: None },
@@ -4108,7 +4113,7 @@ fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
     let n = 3 * CHUNK_BYTES as i64 / 8;
     let requests = [
         Request::Hello { protocol: 2 },
-        Request::Connect { profile: None, lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
+        Request::Connect { profile: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None },
         Request::Submit { action: capture_in_memory(n) },
         Request::WaitFor { kinds: vec![written()], from: 0, within: Some(seconds(now, rate, 3)), until: None },
         Request::Read { uri: "mem:rec/capture_1".to_owned() },
@@ -4202,7 +4207,7 @@ fn two_recorder_session(cap: u64, name: &str) -> (Server, TempDir) {
     let (mut server, _) = fake_server(&temp.0);
     let Response::Connected { capture_memory_bytes, .. } = ok(handle(
         &mut server,
-        Request::Connect { profile: Some(two_recorder_profile(&temp.0)), lease: None, initial: two_streams(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: Some(cap) },
+        Request::Connect { profile: Some(two_recorder_profile(&temp.0)), initial: two_streams(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: Some(cap) },
         Vec::new(),
     )) else {
         panic!("connect")
@@ -4260,7 +4265,7 @@ fn ea_13_device_paced_reads_and_inserts_lose_and_duplicate_nothing() {
     let (mut server, _) = fake_server(&temp.0);
     let Response::Connected { .. } = ok(handle(
         &mut server,
-        Request::Connect { profile: Some(uhd_profile(&temp.0)), lease: None, initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: Some(4 * CHUNK_BYTES as u64) },
+        Request::Connect { profile: Some(uhd_profile(&temp.0)), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: Some(4 * CHUNK_BYTES as u64) },
         Vec::new(),
     )) else {
         panic!("connect")
@@ -4513,7 +4518,7 @@ fn ea_13_the_control_path_never_allocates_and_the_sink_arms_the_refill() {
 
 fn connected_response(dir: &Path, profile: serde_json::Value, initial: Initial) -> (Server, Response) {
     let mut server = greeted(dir);
-    let response = ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let response = ok(handle(&mut server, Request::Connect { profile: Some(profile), initial, session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     (server, response)
 }
 
@@ -4561,7 +4566,7 @@ fn ea_10e_connected_gives_each_radio_its_envelope() {
     profile["bindings"]["radio"]["selector"]["rx_replay"] = json!(true);
     profile["bindings"]["radio"]["selector"]["link_gbps"] = json!([10]);
     let Response::Connected { envelopes, .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -4602,7 +4607,7 @@ fn uhd_feed_session(dir: &Path, selector: serde_json::Value) -> (u64, u64) {
     }
     let mut server = replay_fake_server(dir);
     let Response::Connected { profile: used, .. } =
-        ok(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        ok(handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     else {
         panic!("connect")
     };
@@ -4634,14 +4639,14 @@ fn ea_10e_a_receive_replay_feed_is_lengthened() {
     let refusals = [json!({ "rx_replay": true, "link_gbps": [10] }), json!({ "link_gbps": [10] })].map(|selector| {
         let profile = feed_profile(&temp.0, selector, 0, "rx0_sc16");
         let mut server = greeted(&temp.0);
-        err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
+        err(handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()))
     });
     assert_eq!(refusals[0].kind, refusals[1].kind);
     assert!(format!("{:?}", refusals[0]).contains("SB-17"), "{:?}", refusals[0]);
     // A binding or a feed written as an array parses, but cannot be lengthened: refused with the capacity, not a panic; one long enough connects.
     let connect = |profile| {
         let mut server = greeted(&temp.0);
-        let request = Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
+        let request = Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
         let reply = handle(&mut server, request, Vec::new());
         (server, reply)
     };
@@ -4660,7 +4665,7 @@ fn ea_10e_a_receive_replay_feed_is_lengthened() {
     // A feed whose port is not one of the radio's receive ports is left alone: the connect fails at plan, and the binding it records keeps 64.
     let profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [10] }), 64, "tx0");
     let mut server = greeted(&temp.0);
-    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), lease: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
     assert_eq!(error.kind, ErrorKind::Ended);
     let written: Manifest = serde_json::from_str(&std::fs::read_to_string(server.dir().unwrap().join("manifest.json")).unwrap()).unwrap();
     assert_eq!(recorded_feed_capacity(&written.binding.body), 64);

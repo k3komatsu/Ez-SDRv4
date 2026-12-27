@@ -8,7 +8,6 @@ use ezsdr_kernel::event::{Event, EventSource, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::{EventsSection, Manifest};
-use ezsdr_kernel::run::Lease;
 use ezsdr_kernel::session::InitialRequests;
 use ezsdr_kernel::spec::{Key, Scalar};
 use serde_json::Value;
@@ -64,7 +63,7 @@ pub fn session_run(temp: &TempDir, profile: &Value) -> RunHandle {
 
 /// A Session that asks for `initial` at `connect` (RS-12).
 pub fn session_run_with(_temp: &TempDir, profile: &Value, assembly: Assembly, initial: &InitialRequests) -> RunHandle {
-    coordinator::connect(profile, initial, assembly, Lease::attached()).expect("Session connects")
+    coordinator::connect(profile, initial, assembly).expect("Session connects")
 }
 
 pub fn root(run: &RunHandle) -> ClockDomainId {

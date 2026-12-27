@@ -1,5 +1,5 @@
-//! The Run state machine, cleanup and the Lease —
-//! `04-run-and-session.md` RS-1…RS-11, RS-21…RS-25 (Vision §50, §53).
+//! The Run state machine and cleanup —
+//! `04-run-and-session.md` RS-1…RS-11 (Vision §50, §53).
 
 mod cleanup;
 mod machine;
@@ -49,17 +49,15 @@ pub enum Stage {
     Run,
 }
 
-/// Why a Run stopped (RS-3, RS-23, RS-26).
+/// Why a Run stopped (RS-3, RS-26, KC-36).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StopCause {
     /// The client asked (RS-3).
     Client {},
-    /// An `Attached` Lease's client went away (RS-23).
+    /// The client went away (spec 06 KC-36).
     ClientDisconnect {},
-    /// A `Detached` Lease's TTL ran out (RS-23).
-    LeaseExpiry {},
     /// The Policy table reacted to an event (RS-26).
     Policy {
         /// Which event kind triggered it.
@@ -83,7 +81,7 @@ pub enum StopCause {
 pub enum Termination {
     /// It ran to completion.
     Completed {},
-    /// It was stopped (RS-3, RS-23).
+    /// It was stopped (RS-3, KC-36).
     Stopped {
         /// Why.
         cause: StopCause,
@@ -102,7 +100,6 @@ impl fmt::Display for StopCause {
         match self {
             StopCause::Client {} => f.write_str("by the client"),
             StopCause::ClientDisconnect {} => f.write_str("because the client disconnected"),
-            StopCause::LeaseExpiry {} => f.write_str("because the lease expired"),
             StopCause::Policy { event } => write!(f, "by the policy on {event}"),
             StopCause::Abort { message } => write!(f, "by an abort: {message}"),
         }
@@ -176,18 +173,11 @@ impl RunState {
     }
 }
 
-/// Why a Run operation was refused (RS-18, RS-21, RS-24, RS-32, RS-39).
+/// Why a Run operation was refused (RS-18, RS-32, RS-39).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RunError {
     /// An Action arrived while the Run was not `Running` (RS-18).
     RunNotRunning,
-    /// A `Detached` Lease was requested without a TTL (RS-21).
-    LeaseTtlRequired,
-    /// `Renew` on a non-renewable Lease (RS-24).
-    LeaseNotRenewable,
-    /// `Adopt` with the wrong token. Adoption by run id alone would let any client
-    /// seize a live transmitter (RS-24).
-    AdoptRejected,
     /// The kind is not registered (RS-27, SB-18).
     UnknownEventKind {
         /// The kind named.
@@ -233,9 +223,6 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::RunNotRunning => f.write_str("the Run is not Running"),
-            RunError::LeaseTtlRequired => f.write_str("a Detached Lease needs a TTL"),
-            RunError::LeaseNotRenewable => f.write_str("this Lease is not renewable"),
-            RunError::AdoptRejected => f.write_str("the adoption token does not match"),
             RunError::UnknownEventKind { kind } => {
                 write!(f, "event kind {kind:?} is not registered")
             }
@@ -261,203 +248,29 @@ impl std::error::Error for RunError {}
 
 // ---------------------------------------------------------------- the host clock
 
-/// The wall clock a Lease runs on, injected so that tests can advance it.
+/// The host's wall clock, injected so that tests can set it.
 ///
-/// Run time would be wrong in both directions: a paused simulation would keep a
-/// detached transmitter alive forever, and a simulation running faster than wall
-/// clock would expire it early. A Lease is about a client's absence, which is a
-/// wall-clock fact.
-///
-/// Rule: RS-22, decision R4.
+/// Rule: RS-5.
 pub trait HostClock: Send + Sync {
-    /// Milliseconds on the host monotonic clock (RS-22).
-    fn monotonic_millis(&self) -> u64;
-    /// The corresponding UTC time, in nanoseconds since 1970, which is recorded
-    /// beside every transition (RS-5, RS-22).
+    /// The UTC time, in nanoseconds since 1970, which is recorded beside every
+    /// transition (RS-5).
     fn utc_nanos(&self) -> i64;
 }
 
-/// The real host clock (RS-22).
-pub struct SystemHostClock {
-    base: std::time::Instant,
-}
-
-impl Default for SystemHostClock {
-    fn default() -> Self {
-        SystemHostClock::new()
-    }
-}
+/// The real host clock (RS-5).
+#[derive(Default)]
+pub struct SystemHostClock;
 
 impl SystemHostClock {
-    /// A clock anchored at construction (RS-22).
+    /// The system's clock (RS-5).
     pub fn new() -> SystemHostClock {
-        SystemHostClock { base: std::time::Instant::now() }
+        SystemHostClock
     }
 }
 
 impl HostClock for SystemHostClock {
-    fn monotonic_millis(&self) -> u64 {
-        self.base.elapsed().as_millis() as u64
-    }
-
     fn utc_nanos(&self) -> i64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0)
-    }
-}
-
-// ---------------------------------------------------------------- the Lease
-
-/// Whether a Run survives its client's disconnection (RS-21).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LeaseMode {
-    /// The Run ends when the client disconnects. The default (RS-21, RS-23).
-    Attached {},
-    /// The Run survives the disconnect until the TTL expires (RS-21, RS-23).
-    Detached {
-        /// How long, on the host monotonic clock (RS-22).
-        ttl_ms: u64,
-        /// Whether `Renew` is allowed (RS-24).
-        renewable: bool,
-    },
-}
-
-/// Who holds a Run, and for how long (RS-21…RS-25).
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Lease {
-    /// Attached or Detached (RS-21).
-    pub mode: LeaseMode,
-    /// Issued at grant for a Detached Lease; only `Adopt { token }` reclaims it
-    /// (RS-24, decision R5).
-    pub token: Option<String>,
-    /// Who holds it now, uninterpreted by the Kernel (RS-24).
-    pub holder: Option<String>,
-    /// When it expires, on the host monotonic clock (RS-22).
-    pub expires_at_host: Option<u64>,
-    /// How many times it has been adopted (RS-24).
-    pub adoptions: u32,
-    /// Whether it has been released (RS-6, `release_and_write_manifest`).
-    pub released: bool,
-}
-
-/// What the Manifest records of a Lease: its mode and whether it was released. The
-/// token and the expiry deadline are runtime state only: the token is the credential
-/// adoption checks (R5), and the deadline is a host monotonic instant with no
-/// meaning outside the process (RS-22).
-///
-/// Rule: RS-38.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LeaseRecord {
-    /// Attached or Detached (RS-21).
-    pub mode: LeaseMode,
-    /// Whether it has been released (RS-6, `release_and_write_manifest`).
-    pub released: bool,
-}
-
-impl Default for Lease {
-    fn default() -> Self {
-        Lease::attached()
-    }
-}
-
-impl Lease {
-    /// The Manifest's record of this Lease (RS-38).
-    pub fn record(&self) -> LeaseRecord {
-        LeaseRecord { mode: self.mode, released: self.released }
-    }
-
-    /// The default: the Run ends when its client disconnects (RS-21).
-    pub fn attached() -> Lease {
-        Lease { mode: LeaseMode::Attached {}, token: None, holder: None, expires_at_host: None, adoptions: 0, released: false }
-    }
-
-    /// A Detached Lease with its token. A `Detached` Lease without a TTL is
-    /// `LeaseTtlRequired` (RS-21, RS-24).
-    pub fn detached(ttl_ms: u64, renewable: bool, token: impl Into<String>, clock: &dyn HostClock) -> Result<Lease, RunError> {
-        if ttl_ms == 0 {
-            return Err(RunError::LeaseTtlRequired);
-        }
-        let _ = clock;
-        Ok(Lease {
-            mode: LeaseMode::Detached { ttl_ms, renewable },
-            token: Some(token.into()),
-            holder: None,
-            // Not armed here: RS-22 makes a Lease "about a client's **absence**",
-            // and `on_disconnect` is the only thing that establishes one. Arming at
-            // the grant expires a Run whose client never left.
-            expires_at_host: None,
-            adoptions: 0,
-            released: false,
-        })
-    }
-
-    /// RS-21's shape rule, for a Lease that did not come through
-    /// [`Lease::detached`] — one read back from a document, or built field by
-    /// field. A `Detached` Lease without a TTL is `LeaseTtlRequired`.
-    ///
-    /// ponytail: Phase 1 has no Run-admission seam to call this from, because the
-    /// coordinator is Phase 2. It is public and tested so that the seam has
-    /// something to call. Raised as finding D20.
-    ///
-    /// Rule: RS-21.
-    pub fn validate(&self) -> Result<(), RunError> {
-        match self.mode {
-            LeaseMode::Detached { ttl_ms: 0, .. } => Err(RunError::LeaseTtlRequired),
-            _ => Ok(()),
-        }
-    }
-
-    /// Starts the TTL running, as a disconnect does (RS-23).
-    pub fn on_disconnect(&mut self, clock: &dyn HostClock) -> Option<StopCause> {
-        match self.mode {
-            LeaseMode::Attached {} => Some(StopCause::ClientDisconnect {}),
-            LeaseMode::Detached { ttl_ms, .. } => {
-                self.holder = None;
-                // `Lease` is a document type (OV-10), so `ttl_ms` is whatever a
-                // profile wrote. An unchecked add panicked in debug and, in release,
-                // wrapped to a small instant so `expired()` was true at once and the
-                // Run was killed immediately — the opposite of a long TTL's intent.
-                self.expires_at_host = Some(clock.monotonic_millis().saturating_add(ttl_ms));
-                None
-            }
-        }
-    }
-
-    /// Whether the TTL has run out (RS-23).
-    pub fn expired(&self, clock: &dyn HostClock) -> bool {
-        matches!(self.mode, LeaseMode::Detached { .. }) && self.expires_at_host.is_some_and(|at| clock.monotonic_millis() >= at)
-    }
-
-    /// Reclaims a Detached Lease. A wrong token is `AdoptRejected` (RS-24).
-    pub fn adopt(&mut self, token: &str, holder: impl Into<String>) -> Result<(), RunError> {
-        match &self.token {
-            Some(t) if t == token => {
-                self.holder = Some(holder.into());
-                self.adoptions += 1;
-                self.expires_at_host = None;
-                Ok(())
-            }
-            _ => Err(RunError::AdoptRejected),
-        }
-    }
-
-    /// Extends the TTL. A `Renew` on a non-renewable Lease is `LeaseNotRenewable`
-    /// (RS-24).
-    pub fn renew(&mut self, clock: &dyn HostClock) -> Result<(), RunError> {
-        match self.mode {
-            LeaseMode::Detached { ttl_ms, renewable: true } => {
-                // Only an armed Lease has a deadline to push out; renewing an
-                // attached one is a no-op rather than a new expiry (RS-22, RS-24).
-                if self.expires_at_host.is_some() {
-                    self.expires_at_host = Some(clock.monotonic_millis().saturating_add(ttl_ms));
-                }
-                Ok(())
-            }
-            _ => Err(RunError::LeaseNotRenewable),
-        }
     }
 }
 
@@ -487,8 +300,8 @@ pub enum CleanupStep {
     /// 6. The cut: drain the event path, seal the delivery bound and read the
     ///    counters, then read the links' drop counts (RS-6, RS-34a, RS-35).
     FlushEvents,
-    /// 7. Release the Lease and write the Manifest (RS-6, RS-11).
-    ReleaseAndWriteManifest,
+    /// 7. Write the Manifest (RS-6, RS-11).
+    WriteManifest,
 }
 
 impl CleanupStep {

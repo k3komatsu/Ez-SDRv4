@@ -32,9 +32,9 @@ pub(crate) use log::SessionLog;
 /// The Session action envelope: a closed set, and **not** the Kernel Action set.
 ///
 /// The Kernel's Actions are what a Reactor emits into the real-time path, while a
-/// lease operation or a recorder request is a control-path act with no real-time
+/// lifecycle operation or a recorder request is a control-path act with no real-time
 /// meaning. Each Session Action compiles to zero or more Kernel Actions, or to a
-/// Lease or Run operation.
+/// Run operation.
 ///
 /// Only the lifecycle verbs are the Kernel's; a domain verb is
 /// a `vocabulary` Session action, and the Vocabulary that registers the verb
@@ -81,16 +81,6 @@ pub enum SessionAction {
         /// The resource, or the Run when absent.
         target: Option<Target>,
     },
-    /// Give up the Lease (RS-14).
-    Release {},
-    /// Reclaim a Detached Lease. Adoption by run id alone would let any client
-    /// seize a live transmitter (RS-24).
-    Adopt {
-        /// The token issued at grant; empty in a log entry, which keeps no secret.
-        token: String,
-    },
-    /// Extend a renewable Lease (RS-24).
-    Renew {},
     /// Create a child Run (RS-14, RS-25).
     RunChild {
         /// The child's Spec, by hash (RS-45).
@@ -154,7 +144,7 @@ pub(crate) struct Compiled {
     /// What the Action compiled to (RS-14): finished Actions and class-pending
     /// parameter changes, the one `event::PendingAction` admission takes.
     pub(crate) items: Vec<crate::event::PendingAction>,
-    /// The Lease or Run operation it is instead (RS-14).
+    /// The Run operation it is instead (RS-14).
     pub(crate) control: Option<ControlOp>,
     /// RS-19's record of an "as soon as possible" that was resolved (RS-19).
     pub(crate) coercions: Vec<Coercion>,
@@ -162,21 +152,12 @@ pub(crate) struct Compiled {
     pub(crate) untimed: bool,
 }
 
-/// A Session Action that is a Lease or Run operation rather than a Kernel Action
+/// A Session Action that is a Run operation rather than a Kernel Action
 /// (RS-13, RS-14).
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum ControlOp {
     /// Stop the Run (RS-50).
     StopRun,
-    /// Give up the Lease (RS-14).
-    Release,
-    /// Reclaim a Detached Lease (RS-24).
-    Adopt {
-        /// The token offered.
-        token: String,
-    },
-    /// Extend a renewable Lease (RS-24).
-    Renew,
     /// Create a child Run (RS-25, RS-25a).
     RunChild {
         /// The child's Spec, by hash.
@@ -191,8 +172,7 @@ pub(crate) enum ControlOp {
 /// The Kernel's own compilations are: `SetParameter` to a `PendingUpdate` for the
 /// key — a parameter change states its class at admission, where the declaration
 /// is read (KC-24 step 5); `Stop { target }` to a Kernel `Stop` addressed to that
-/// resource and `Stop {}` to the Run's own stop; `Release`, `Adopt` and `Renew` to
-/// Lease operations; `RunChild` to the creation of a child Run. A `Vocabulary`
+/// resource and `Stop {}` to the Run's own stop; `RunChild` to the creation of a child Run. A `Vocabulary`
 /// action compiles as its registering Vocabulary declares. A verb whose namespace
 /// no loaded Vocabulary claims is rejected and logged.
 ///
@@ -286,9 +266,6 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
             out.items.push(crate::event::PendingAction::Action(Action::Stop { target: Some(t.clone()) }));
         }
         SessionAction::Stop { target: None } => out.control = Some(ControlOp::StopRun),
-        SessionAction::Release {} => out.control = Some(ControlOp::Release),
-        SessionAction::Adopt { token } => out.control = Some(ControlOp::Adopt { token: token.clone() }),
-        SessionAction::Renew {} => out.control = Some(ControlOp::Renew),
         SessionAction::RunChild { spec_hash, binding_hash } => out.control = Some(ControlOp::RunChild { spec_hash: spec_hash.clone(), binding_hash: binding_hash.clone() }),
     }
     Ok(out)
@@ -691,15 +668,12 @@ mod tests {
 
     #[test]
     fn rs_13_every_session_action_compiles_to_its_kernel_form() {
-        // RS-13: the four actions that produce a **control operation** rather than an
-        // Action, and `Stop {}`, which produces the Run's own stop.
+        // RS-13: `RunChild` and `Stop {}` produce a **control operation** rather than an
+        // Action.
         let reg = registry();
         let hash = ContentHash::of_bytes(b"child-spec");
         let profile_hash = ContentHash::of_bytes(b"child-profile");
         let cases: Vec<(SessionAction, ControlOp)> = vec![
-            (SessionAction::Release {}, ControlOp::Release),
-            (SessionAction::Adopt { token: "tok".to_owned() }, ControlOp::Adopt { token: "tok".to_owned() }),
-            (SessionAction::Renew {}, ControlOp::Renew),
             (SessionAction::RunChild { spec_hash: hash.clone(), binding_hash: profile_hash.clone() }, ControlOp::RunChild { spec_hash: hash.clone(), binding_hash: profile_hash }),
             (SessionAction::Stop { target: None }, ControlOp::StopRun),
         ];

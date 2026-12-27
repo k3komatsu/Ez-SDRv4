@@ -283,16 +283,6 @@
   "new2": ""
  },
  {
-  "id": "G30",
-  "name": "the Lease deadline not checked by the data thread",
-  "file": "crates/ezsdr-kernel/src/coordinator/paced.rs",
-  "old": "if deadline.is_some_and(|at| shared.ctx.host_clock.monotonic_millis() >= at) {",
-  "new": "if false && deadline.is_some_and(|at| shared.ctx.host_clock.monotonic_millis() >= at) {",
-  "crate": "ezsdr-kernel",
-  "test_bin": "device_paced",
-  "filter": "kg_02_a_detached_lease_expires_while_no_call_runs"
- },
- {
   "id": "G32",
   "name": "a failed instance stepped again",
   "file": "crates/ezsdr-kernel/src/coordinator/paced.rs",
@@ -1350,16 +1340,6 @@
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kc_29_an_end_the_data_thread_requested_is_cleaned_up_at_the_next_call"
- },
- {
-  "id": "C07",
-  "name": "KC-36: Renew and Adopt do not update the deadline the data thread checks (exit review)",
-  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "    run.sync_lease();\n    // KC-24a: from the first admission through the last dispatch.\n",
-  "new": "    // KC-24a: from the first admission through the last dispatch.\n",
-  "crate": "ezsdr-kernel",
-  "test_bin": "device_paced",
-  "filter": "kc_36_"
  },
  {
   "id": "C08",

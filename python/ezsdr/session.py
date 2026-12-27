@@ -1521,7 +1521,7 @@ class Session(_Readers):
         inputs: Iterable[Tuple[dict, bytes]] = (),
         duration: Optional[float] = None,
     ) -> RunResult:
-        """Runs ``spec`` as a child Run under this Session's Lease (Vision §54): for
+        """Runs ``spec`` as a child Run for this Session (Vision §54): for
         ``duration`` seconds after its start, or until its schedule stops it. A scheduled action the radio refuses at run
         time raises nothing: it is a ``radio.COMMAND_REJECTED`` event in the Manifest."""
         request, body = _run_request("run_child", spec, profile, inputs, duration)
@@ -1740,7 +1740,6 @@ def connect(
     *,
     server: Optional[str] = None,
     runs_dir: Optional[str] = None,
-    lease: Optional[dict] = None,
     radio: Optional[str] = None,
     rx: Optional[Mapping[Union[int, str], Union[Stream, Sequence[int]]]] = None,
     tx: Optional[Mapping[Union[int, str], Union[Stream, Sequence[int]]]] = None,
@@ -1751,9 +1750,8 @@ def connect(
     """Opens a Session (Vision §3): the server's default profile when ``profile`` is
     ``None``. The Session stands at T0, the instant its devices start. The server runs in a
     session of its own, so a signal to this process's group (a terminal's Ctrl-C) does not reach
-    it; a wrapper that starts it (``ssh``) must not prompt. ``lease`` must be Attached, the
-    default: the server ends its Session when its input ends, so it refuses a Detached Lease
-    with ``ServerError`` ``refused`` (EA-10, EA-15). An exception during ``connect`` ends the
+    it; a wrapper that starts it (``ssh``) must not prompt. The server ends its Session when its
+    input ends (EA-15). An exception during ``connect`` ends the
     server, which finishes the Session it had begun and waits (up to 30 s) for it.
 
     ``rx`` and ``tx`` set the radio ``radio`` (default ``"radio"``) up: each maps a stream,
@@ -1783,8 +1781,6 @@ def connect(
         request["initial"] = {("radio" if radio is None else radio): {"rx": _stream_inits("rx", rx, names), "tx": _stream_inits("tx", tx, names)}}
     if profile is not None:
         request["profile"] = profile
-    if lease is not None:
-        request["lease"] = lease
     if session_spec is not None:
         request["session_spec"] = session_spec
     pairs = list(inputs)

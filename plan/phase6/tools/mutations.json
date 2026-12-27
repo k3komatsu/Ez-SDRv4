@@ -110,17 +110,6 @@
   "filter": "kf_03_a_child_run_is_admitted_logged_run_and_recorded"
  },
  {
-  "id": "F12",
-  "name": "KC-37a the child gets a fresh Attached Lease",
-  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "run.lease.clone",
-  "new": "Lease::attached",
-  "scope": "fn run_child",
-  "crate": "ezsdr-kernel",
-  "test_bin": "coordinator",
-  "filter": "kf_03_a_child_inherits_the_lease"
- },
- {
   "id": "F13",
   "name": "KC-45 run.children not written",
   "file": "crates/ezsdr-kernel/src/coordinator/ending.rs",
@@ -355,16 +344,6 @@
   "filter": "kf_02_wait_for_with_no_kinds_is_advance_to"
  },
  {
-  "id": "G03",
-  "name": "KC-37a the parent's Lease is not checked after the child",
-  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
-  "old": "    run.check_lease();\n    run.settle();\n    Ok((entry, Some(manifest)))",
-  "new": "    run.settle();\n    Ok((entry, Some(manifest)))",
-  "crate": "ezsdr-kernel",
-  "test_bin": "coordinator",
-  "filter": "kf_03_a_lease_that_expires_during_a_child_ends_the_child_first"
- },
- {
   "id": "G04",
   "name": "KC-45 run.children records seq 0",
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
@@ -378,7 +357,7 @@
   "id": "G05",
   "name": "KC-29b the prologue skipped",
   "file": "crates/ezsdr-kernel/src/coordinator/stepping.rs",
-  "old": "self.check_lease();\n        self.ensure_live()?;\n        let",
+  "old": "self.ensure_live()?;\n        let",
   "new": "let",
   "scope": "fn wait_for",
   "crate": "ezsdr-kernel",
@@ -413,7 +392,7 @@
   "new": "",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
-  "filter": "kf_03_a_lease_that_expires_during_a_child_ends_the_child_first"
+  "filter": "kf_03_a_child_records_the_parents_host_clock"
  },
  {
   "id": "G09",

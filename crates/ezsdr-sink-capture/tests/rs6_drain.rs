@@ -19,7 +19,7 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::{ArtifactRef, Manifest};
 use ezsdr_kernel::module_api::{Endpoint, Factories, ModuleError, PrepareContext, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
-use ezsdr_kernel::run::{CleanupMode, Lease, RunState, Stage, StopCause, Termination};
+use ezsdr_kernel::run::{CleanupMode, RunState, Stage, StopCause, Termination};
 use ezsdr_kernel::session::{Outcome, SessionAction};
 use ezsdr_kernel::spec::Ident;
 use ezsdr_kernel::stream::{BackPressure, BlockRef, ContinuityMap, DataLink, DropCarry, Gap, GapCause, PublishOutcome, Segment};
@@ -179,7 +179,7 @@ fn start_with(probe: &Probe, radio: ThreadedProvider, allow: u64, carry: Option<
         // A recorder with a `feed` is the Session's output (EA-10); no Spec output names it.
         profile["bindings"]["rec"]["feed"] = spec["outputs"][0]["feed"].clone();
         let session_spec = serde_json::json!({ "version": 1, "graph": { "components": {} } });
-        return (connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly, Lease::attached()).expect("the Session connects"), counts);
+        return (connect_session_spec(&profile, &Default::default(), Some(&session_spec), assembly).expect("the Session connects"), counts);
     }
     (start_spec_run(&spec, &profile, assembly).expect("the Run starts"), counts)
 }
