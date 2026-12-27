@@ -1089,8 +1089,8 @@
   "id": "J104",
   "name": "SB-24: the Authority fragment repeats its selector, un-namespaced",
   "file": "crates/ezsdr-kernel/src/plan/compile.rs",
-  "old": "            role: Role::Authority,\n            content: serde_json::Value::Null,",
-  "new": "            role: Role::Authority,\n            content: serde_json::json!({ \"selector\": profile.bindings[&authority].selector }),",
+  "old": "role: Role::Authority, content: serde_json::Value::Null",
+  "new": "role: Role::Authority, content: serde_json::json!({ \"selector\": profile.bindings[&authority].selector })",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_24_authority_is_named_and_rides_or_stands_alone"
@@ -1722,36 +1722,6 @@
   "filter": "kc_08_each_instance_is_given_its_source_root"
  },
  {
-  "id": "J168",
-  "name": "SB-39 (spec 27 §2): a need missing from `needs` passes the guard",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "            let Some(node) = resolved.and_then(|needs| needs.get(need)) else {\n                return Err(not_this_runs(format!(\n                    \"{name}'s need {need} has no matched node\"\n                )));\n            };",
-  "new": "            let Some(node) = resolved.and_then(|needs| needs.get(need)) else {\n                continue;\n            };",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_39_the_guard_covers_every_matched_entry"
- },
- {
-  "id": "J169",
-  "name": "SB-39 (spec 27 §2): an extra need under a resource passes the guard",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "            .find(|need| !req.needs.contains_key(*need))",
-  "new": "            .find(|_| false)",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_39_the_guard_covers_every_matched_entry"
- },
- {
-  "id": "J170",
-  "name": "SB-39 (spec 27 §2): a `needs` key that is no resource passes the guard",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "        .chain(admission.needs.keys())",
-  "new": "        .chain(admission.matched.keys())",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_39_the_guard_covers_every_matched_entry"
- },
- {
   "id": "J171",
   "name": "RS-39 (decision 2): a section overwrites another instance's section of the same name",
   "file": "crates/ezsdr-kernel/src/manifest.rs",
@@ -2059,16 +2029,6 @@
   "filter": "ma_37_a_component_declares_each_parameter_key_once"
  },
  {
-  "id": "J205",
-  "name": "SB-30 joins a need's Eq values to its resource's requested configuration (item 3 removes it)",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "        requested.insert(name.clone(), eq_values(&r.requires).into_iter().collect());",
-  "new": "        let mut values: BTreeMap<Key, Value> = BTreeMap::new();\n        for need in r.needs.values() {\n            values.extend(eq_values(&need.requires));\n        }\n        values.extend(eq_values(&r.requires));\n        requested.insert(name.clone(), values);",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_30_the_check_sees_each_fragment_s_own_value"
- },
- {
   "id": "J206",
   "name": "an output's params value skips its KeyDecl kind check (item 3)",
   "file": "crates/ezsdr-kernel/src/plan/validation.rs",
@@ -2168,17 +2128,6 @@
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_24_component_update_classes_belong_to_the_target"
- },
- {
-  "id": "J218",
-  "name": "keyed_entries drops the needs[].requires position (review P2-1)",
-  "file": "crates/ezsdr-kernel/src/spec.rs",
-  "old": "{\n            req.requires\n                .iter()\n                .map(|(key, constraint)| KeyedEntry::Constraint { key, constraint })\n                .chain(req.needs.values().flat_map(|sub| sub.requires.iter().map(|(key, constraint)| KeyedEntry::Constraint { key, constraint })))\n        }",
-  "new": "req.requires.iter().map(|(key, constraint)| KeyedEntry::Constraint { key, constraint })",
-  "scope": "fn keyed_entries",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_02_the_ext_owner_is_checked_at_every_key_position"
  },
  {
   "id": "J219",
@@ -2568,26 +2517,6 @@
   "old": "all",
   "new": "any",
   "scope": "fn domains_connect",
-  "crate": "ezsdr-kernel",
-  "test_bin": "module_api",
-  "filter": "ma_39_resource_endpoint_domain_sets_use_one_rule"
- },
- {
-  "id": "J266",
-  "name": "equal producer and consumer domains are not directly reachable (MA-39)",
-  "file": "crates/ezsdr-kernel/src/plan/islands.rs",
-  "old": "            producer == consumer\n",
-  "new": "            false\n",
-  "crate": "ezsdr-kernel",
-  "test_bin": "module_api",
-  "filter": "ma_39_resource_endpoint_domain_sets_use_one_rule"
- },
- {
-  "id": "J267",
-  "name": "Link.connects pairs are treated as directional (MA-39)",
-  "file": "crates/ezsdr-kernel/src/plan/islands.rs",
-  "old": "                || connects.iter().any(|(a, b)| (a == producer && b == consumer) || (a == consumer && b == producer))",
-  "new": "                || connects.iter().any(|(a, b)| a == producer && b == consumer)",
   "crate": "ezsdr-kernel",
   "test_bin": "module_api",
   "filter": "ma_39_resource_endpoint_domain_sets_use_one_rule"
@@ -3184,8 +3113,8 @@
   "id": "J328",
   "name": "SB-39: a Sink fragment's content is null instead of its OutputReq (decision 6)",
   "file": "crates/ezsdr-kernel/src/plan/compile.rs",
-  "old": "to_value(output).map_err(|e| SpecError::Structural { reason: format!(\"SB-39: {}'s fragment: {e}\", output.id) })?,\n            after: Vec::new(),",
-  "new": "Value::Null, after: Vec::new()",
+  "old": "to_value(output).map_err(|e| SpecError::Structural { reason: format!(\"SB-39: {}'s fragment: {e}\", output.id) })?,",
+  "new": "Value::Null,",
   "scope": "fn plan",
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
@@ -3283,16 +3212,6 @@
   "crate": "ezsdr-kernel",
   "test_bin": "stream_contract",
   "filter": "sc_31_continuity_causes"
- },
- {
-  "id": "T08",
-  "name": "SB-13: `placements` and `executor` are not scanned in a Spec",
-  "file": "crates/ezsdr-kernel/src/spec.rs",
-  "old": "\"placements\", \"placement\", \"executor\"",
-  "new": "\"placement\"",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_13_placement_in_spec_refused"
  },
  {
   "id": "T09",
@@ -6612,37 +6531,6 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_a_block_s_channels_are_planar_cf32"
- },
- {
-  "id": "T46",
-  "name": "SB-34: a need whose satisfying nodes are all bound is refused as NoSingleInstance, not NodeAlreadyBound",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "// resource is (SB-34), naming the binder.",
-  "new": "// resource is (SB-34), naming the binder.\n                (None, Some(_)) if true => return Err(SpecError::NoSingleInstance { name: need_name.clone(), constraint: format!(\"needs {}\", need.kind) }),",
-  "scope": "fn validate",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_34_a_need_whose_satisfying_nodes_are_bound_is_refused_with_node_already_bound"
- },
- {
-  "id": "T47",
-  "name": "SB-34: a need takes the first free-or-shareable node, so a bound shareable node beats a later free one",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "                if !taken.contains_key(&n.id) {",
-  "new": "                if n.shareable || !taken.contains_key(&n.id) {",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_34_a_need_takes_a_free_node_before_a_bound_shareable_one"
- },
- {
-  "id": "T48",
-  "name": "SB-34: a need never shares a shareable node",
-  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
-  "old": "                if n.shareable {",
-  "new": "                if false {",
-  "crate": "ezsdr-kernel",
-  "test_bin": "spec_binding",
-  "filter": "sb_34_needs_share_a_shareable_node_when_more_needs_than_nodes"
  },
  {
   "id": "P623",
@@ -41926,16 +41814,6 @@
   "filter": "sb_9_a_session_spec_member_outside_the_four_is_refused"
  },
  {
-  "id": "PCP14",
-  "name": "SB-13: a session_spec is parsed without the placement scan",
-  "file": "crates/ezsdr-kernel/src/session.rs",
-  "old": "crate::spec::check_no_placement(doc)?;",
-  "new": "",
-  "crate": "ezsdr-kernel",
-  "test_bin": "coordinator",
-  "filter": "sb_9_a_session_spec_member_outside_the_four_is_refused"
- },
- {
   "id": "PCP15",
   "name": "SB-10: a session_spec is parsed without the version check",
   "file": "crates/ezsdr-kernel/src/session.rs",
@@ -64958,5 +64836,65 @@
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_36_attached_disconnect_ends_the_run"
+ },
+ {
+  "id": "LNK-1",
+  "name": "MA-39: the reverse of a declared pair is accepted",
+  "file": "crates/ezsdr-kernel/src/plan/islands.rs",
+  "old": "consumers.iter().any(|consumer| connects.contains(&(*producer, *consumer)))",
+  "new": "consumers.iter().any(|consumer| connects.contains(&(*producer, *consumer)) || connects.contains(&(*consumer, *producer)))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "module_api",
+  "filter": "ma_39_a_link_carries_only_the_ordered_pairs_it_declares"
+ },
+ {
+  "id": "LNK-2",
+  "name": "MA-39: equal domains are accepted without asking the Link",
+  "file": "crates/ezsdr-kernel/src/plan/islands.rs",
+  "old": "connects.contains(&(*producer, *consumer))",
+  "new": "producer == consumer || connects.contains(&(*producer, *consumer))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "module_api",
+  "filter": "ma_39_a_link_carries_only_the_ordered_pairs_it_declares"
+ },
+ {
+  "id": "ARM-1",
+  "name": "MR-2: the Mock takes the removed selector key arm_after",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "[\"id\", \"block_len_jitter\", \"rx_test_pattern\"]",
+  "new": "[\"id\", \"block_len_jitter\", \"rx_test_pattern\", \"arm_after\"]",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02_from_binding_refusals"
+ },
+ {
+  "id": "GRD-1",
+  "name": "SB-39: a `matched` key that is no resource passes the guard",
+  "file": "crates/ezsdr-kernel/src/plan/validation.rs",
+  "old": "admission.matched.keys().find(|k| !spec.resources.contains_key(*k))",
+  "new": "admission.matched.keys().find(|_| false)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_39_the_guard_covers_every_matched_entry"
+ },
+ {
+  "id": "ARM-2",
+  "name": "SB-39: the plan does not keep an instance's fragments together",
+  "file": "crates/ezsdr-kernel/src/plan/compile.rs",
+  "old": "(order_index.get(&instance(&f.id)).copied(), f.id.clone())",
+  "new": "(f.id.clone(), order_index.get(&instance(&f.id)).copied())",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_08_an_instance_of_two_names_stops_and_cleans_up_in_the_reverse_of_its_arming"
+ },
+ {
+  "id": "ARM-3",
+  "name": "SB-39: two Islands of one Executor are two instances",
+  "file": "crates/ezsdr-kernel/src/plan/compile.rs",
+  "old": "let first = executors_first.entry(executor).or_insert_with(|| fragment.clone()).clone();",
+  "new": "let first = fragment.clone();",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_39_two_islands_of_one_executor_are_ordered_together"
  }
 ]

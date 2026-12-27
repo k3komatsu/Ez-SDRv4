@@ -112,7 +112,7 @@
       "description": "The Sink kind (MA-25)."
     },
     "memory_domains": {
-      "description": "The memory domains it can read a block from; a feed whose producer is placed\nelsewhere needs a selected Link that `connects` the pair (MA-25, MA-39, D81).",
+      "description": "The memory domains it can read a block from; a feed whose producer is placed\nelsewhere, or in the same domain, needs a selected Link that `connects` that ordered pair (MA-25, MA-39, D81).",
       "items": {
         "$ref": "#/$defs/MemoryDomainId"
       },

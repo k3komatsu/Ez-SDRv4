@@ -94,7 +94,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "An Island declaration: an Executor instance, the components placed on it, and\nits optional affinity and real-time policy. Where it lives and\nthe requirement that every component be placed exactly once are SB-13 and SB-25.\n\nRule: MA-38.",
+  "description": "An Island declaration: an Executor instance, the components placed on it, and\nits optional affinity and real-time policy. Where it lives and\nthe requirement that every component be placed exactly once are SB-9 and SB-25.\n\nRule: MA-38.",
   "properties": {
     "affinity": {
       "description": "CPU affinity, when declared (MA-38).",

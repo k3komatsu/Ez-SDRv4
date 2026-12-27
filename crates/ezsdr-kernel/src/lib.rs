@@ -26,7 +26,7 @@
 #![cfg_attr(not(feature = "testing"), warn(unnameable_types))]
 #![warn(missing_docs)]
 
-/// BindingProfile, the generic matcher and the admission-check hook (SB-6…SB-36).
+/// BindingProfile, the generic matcher and the admission-check hook (SB-6…SB-35).
 pub mod binding;
 /// The DataContract registry and Port (SC-1…SC-5).
 pub mod contract;

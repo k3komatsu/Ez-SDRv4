@@ -479,14 +479,12 @@ fn sb_41_the_reports_follow_plan_order() {
 
 #[test]
 fn kc_13_arm_and_start_follow_instance_order_cleanup_reverses_it() {
-    let (spec, profile) = distinct_resource_docs(&["a", "b", "c"]);
+    let (spec, mut profile) = distinct_resource_docs(&["a", "b", "c"]);
+    profile["environment"]["ezsdr.arm_order"] = serde_json::json!([{ "before": "a", "after": "b" }]);
     let probe = Probe::new();
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
     for name in ["a", "b", "c"] {
-        let mut inner = TestProvider::new(name, 2);
-        if name == "b" {
-            inner = inner.arm_after(ezsdr_kernel::id::ResourceId::parse("a").unwrap());
-        }
+        let inner = TestProvider::new(name, 2);
         assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(SteppedProvider::new(name, inner, &probe)));
     }
     let run = start_spec_run(&spec, &profile, assembly).expect("entry creates a Run");
@@ -499,16 +497,40 @@ fn kc_13_arm_and_start_follow_instance_order_cleanup_reverses_it() {
 }
 
 #[test]
+fn rs_08_an_instance_of_two_names_stops_and_cleans_up_in_the_reverse_of_its_arming() {
+    // `a` and `z` are one instance, `b` another between them by name (SB-39): with an edge or without, stop and cleanup
+    // are the exact inverse of arming.
+    for edges in [serde_json::json!([{ "before": "a", "after": "b" }]), serde_json::json!([])] {
+        let (mut spec, mut profile) = distinct_resource_docs(&["a", "b", "z"]);
+        spec["resources"]["z"] = serde_json::json!({ "kind": "test.line" });
+        profile["bindings"]["z"]["selector"] = profile["bindings"]["a"]["selector"].clone();
+        profile["environment"]["ezsdr.arm_order"] = edges.clone();
+        let probe = Probe::new();
+        let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+        for name in ["a", "b"] {
+            let inner = TestProvider::new(name, 2);
+            assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(SteppedProvider::new(name, inner, &probe)));
+        }
+        let manifest = start_spec_run(&spec, &profile, assembly).expect("entry creates a Run").finish_checked();
+        let planned: Vec<_> = manifest.plan.as_ref().unwrap_or_else(|| panic!("{}", failure(&manifest))).fragments.iter().map(|fragment| fragment.id.as_str()).collect();
+        assert_eq!(planned, ["a", "z", "b"], "{edges}");
+        let lines = probe.lines();
+        let order = |what: &str| lines.iter().filter_map(|line| line.strip_suffix(what)).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(order(":arm"), ["a", "b"], "{edges}");
+        assert_eq!(order(":stop:Orderly"), ["b", "a"], "{edges}");
+        assert_eq!(order(":cleanup"), ["b", "a"], "{edges}");
+    }
+}
+
+#[test]
 fn rs_08_cleanup_reverses_a_dependency_chain() {
     // `a` after `c`, `b` after `a`: neither the names' order nor its reverse.
-    let (spec, profile) = distinct_resource_docs(&["a", "b", "c"]);
+    let (spec, mut profile) = distinct_resource_docs(&["a", "b", "c"]);
+    profile["environment"]["ezsdr.arm_order"] = serde_json::json!([{ "before": "c", "after": "a" }, { "before": "a", "after": "b" }]);
     let probe = Probe::new();
     let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
-    for (name, after) in [("a", Some("c")), ("b", Some("a")), ("c", None)] {
-        let mut inner = TestProvider::new(name, 2);
-        if let Some(after) = after {
-            inner = inner.arm_after(ezsdr_kernel::id::ResourceId::parse(after).unwrap());
-        }
+    for name in ["a", "b", "c"] {
+        let inner = TestProvider::new(name, 2);
         assembly.providers.insert(Ident::parse(name).unwrap(), Box::new(SteppedProvider::new(name, inner, &probe)));
     }
     let _ = start_spec_run(&spec, &profile, assembly).expect("entry creates a Run").finish_checked();
@@ -7931,11 +7953,11 @@ fn parse_error(fragment: &serde_json::Value) -> SpecError {
     connect_session_spec(&fed_profile(), &Default::default(), Some(fragment), output_assembly(&probe, None, None)).err().expect("a refused session_spec is no Run")
 }
 
-// T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed.
-const GOLDEN_PLAIN_HASH: &str = "sha256:d915d68154827575e13fbda61be769fb013561c8c8f52b916d6a403541142533";
-const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{}}},"schedule":[],"version":1}"#;
-const GOLDEN_INITIAL_HASH: &str = "sha256:4bbac935c2ae0d607eca43e85da4e6bdf72df060fb21dd62c3388919b264e4ab";
-const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"extensions":{},"kind":"test.device","needs":{},"requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
+// T1: the goldens were captured from HEAD (75131d34) through `connect`, before `session_spec` existed; taken again when `ResourceReq.needs` left the Spec (pre-freeze A9).
+const GOLDEN_PLAIN_HASH: &str = "sha256:cc17e5a2036d88688456dddc9e501f23ffb8fd4c67c53c3bbbbce3857b95f367";
+const GOLDEN_PLAIN_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[]},"resources":{"radio":{"extensions":{},"kind":"test.device","requires":{}}},"schedule":[],"version":1}"#;
+const GOLDEN_INITIAL_HASH: &str = "sha256:c63cc24358ac55d549c3ede4541d7fe707ccb5206aacc55e84e860b7ebcd5f86";
+const GOLDEN_INITIAL_BODY: &str = r#"{"extensions":{},"graph":{"components":{},"links":[]},"inputs":[],"outputs":[{"feed":{"capacity":4,"policy":"drop_oldest","port":{"component":"radio","port":"rx"}},"id":"rec","kind":"test.capture","params":{}}],"policies":{"coercion":{},"failure":{},"generated_waveforms":"count"},"requirements":{"vocabularies":[{"id":"test","major":1}]},"resources":{"radio":{"extensions":{},"kind":"test.device","requires":{"test.count":{"kind":"eq","value":2}}}},"schedule":[],"version":1}"#;
 
 #[test]
 fn rs_12_a_session_without_session_spec_hashes_as_it_did() {
@@ -8074,10 +8096,10 @@ fn sb_9_a_session_spec_member_outside_the_four_is_refused() {
     assert!(matches!(parse_error(&serde_json::json!({ "version": 2 })), SpecError::UnsupportedVersion { found: 2, supported } if supported == [1]));
     let mut graph = c1_graph();
     graph["components"]["c1"]["island"] = serde_json::json!({ "node": 0, "local": 0 });
-    assert_eq!(parse_error(&with("graph", graph)), SpecError::PlacementInSpec { path: "graph.components.c1.island".to_owned() }, "SB-13 names the placement, not serde's unknown field");
+    assert!(matches!(parse_error(&with("graph", graph)), SpecError::Structural { reason } if reason.starts_with("SB-9: unknown field `island`")));
     let mut graph = c1_graph();
     graph["environment"] = serde_json::json!({});
-    assert_eq!(parse_error(&with("graph", graph)), SpecError::EnvironmentInSpec { path: "graph.environment".to_owned() });
+    assert!(matches!(parse_error(&with("graph", graph)), SpecError::Structural { reason } if reason.starts_with("SB-9: unknown field `environment`")));
 }
 
 #[test]

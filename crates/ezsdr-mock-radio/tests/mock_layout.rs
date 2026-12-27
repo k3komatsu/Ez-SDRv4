@@ -310,8 +310,7 @@ fn build_layout(options: Layout<'_>, extra: &[(&str, BackPressure, usize)], inpu
         ctx
     };
     let requested = Requested { resource: rid(options.id), constraints: constraints.iter().map(|(name, constraint)| (key(name), constraint.clone())).collect() };
-    let fragment =
-        Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }), after: Vec::new() };
+    let fragment = Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }) };
     let prepared = mock.prepare(&fragment, ctx)?;
     Ok(Harness { mock, clocks, auth, events, actions, links, effective: prepared.effective })
 }

@@ -52,10 +52,7 @@ pub struct CompileInputs<'a> {
 /// Rule: SB-30.
 pub(super) fn requested_violations(spec: &ExperimentSpec, profile: &BindingProfile, inputs: &CompileInputs<'_>) -> Vec<Violation> {
     // SB-30 (KA-4): one entry per fragment, never merged, so that two fragments naming
-    // one key are each judged by their own value. A need's `Eq` values do not join its
-    // resource's entry (item 3): a need is a resolution to a node, not a value this
-    // fragment requests, and joining it let a need's value stand in a check's input
-    // for a fragment that never asked for it.
+    // one key are each judged by their own value.
     let mut requested: BTreeMap<Ident, BTreeMap<Key, Value>> = BTreeMap::new();
     let eq_values = |requires: &BTreeMap<Key, Constraint>| -> Vec<(Key, Value)> {
         requires
@@ -133,45 +130,6 @@ pub fn validate(spec: &ExperimentSpec, profile: &BindingProfile, inputs: &Compil
         taken.insert(node.id.clone(), name.clone());
         out.matched.insert(name.clone(), node.id.clone());
         super::matching::match_constraints(name, req, node, *provider, inputs, &mut out)?;
-
-        // `needs` may resolve to a sub-resource of another bound instance (SB-36).
-        for (need_name, need) in &req.needs {
-            // SB-34 applies here too: a need consumes the node it resolves to
-            // unless the Provider declared it shareable, so two needs of two
-            // resources take two lines when there are two.
-            // Only the instances bound to this Spec's resources: an instance handed
-            // in under a name no resource binds is never read (SB-22, SB-36).
-            let mut matching = inputs
-                .providers
-                .iter()
-                .filter(|(bound, _)| spec.resources.contains_key(*bound))
-                .flat_map(|(_, p)| p.instance().tree.walk_iter())
-                .filter(|n| n.kind == need.kind && super::matching::need_satisfied(need, n));
-            // A free node first, else the first shareable one already bound (SB-34).
-            let (mut first_taken, mut first_shared, mut free) = (None, None, None);
-            for n in matching.by_ref() {
-                if !taken.contains_key(&n.id) {
-                    free = Some(n);
-                    break;
-                }
-                if n.shareable {
-                    first_shared.get_or_insert(n);
-                }
-                first_taken.get_or_insert(n);
-            }
-            let resolved = free.or(first_shared);
-            let resolved = match (resolved, first_taken) {
-                (Some(n), _) => n,
-                // Every satisfying node is taken and exclusive: refused as a
-                // resource is (SB-34), naming the binder.
-                (None, Some(n)) => return Err(SpecError::NodeAlreadyBound { node: n.id.to_string(), first: taken[&n.id].clone(), second: need_name.clone() }),
-                (None, None) => return Err(SpecError::NoSingleInstance { name: need_name.clone(), constraint: format!("needs {}", need.kind) }),
-            };
-            taken.insert(resolved.id.clone(), need_name.clone());
-            // SB-36: a need's name is scoped to its resource, so the resolution is
-            // filed under both.
-            out.needs.entry(name.clone()).or_default().insert(need_name.clone(), resolved.id.clone());
-        }
     }
 
     // The registered admission checks, against the requested configuration (SB-30).
@@ -324,8 +282,8 @@ pub(super) fn check_bindings(spec: &ExperimentSpec, profile: &BindingProfile, in
     }
 
     // SB-3: a `ResourceId` carries no instance qualification, so two bound instances
-    // declaring one node path are one address — for the matcher's `taken` set, for
-    // `arm_after` resolution and for `Event.source` attribution alike. Identity is the
+    // declaring one node path are one address — for the matcher's `taken` set and for
+    // `Event.source` attribution alike. Identity is the
     // **binding description** `(resolved module, selector, profile name)`: two bindings with equal
     // descriptions are one instance (SB-23 reads `instances: 2` that way) and must
     // report one `instance().id`, or the runtime handed the Kernel two objects for one
@@ -549,41 +507,24 @@ pub(crate) fn not_registered(name: &Ident, why: &str) -> SpecError {
 }
 
 /// SB-39's guard: an `AdmissionResult` is this Run's only if `matched` holds exactly
-/// this Spec's resources and `needs` exactly their needs, each resource's node is one
-/// its bound instance declares, and each need's node is one an instance bound to a
-/// resource of this Spec declares (SB-36). "Admitted" alone is satisfied by an empty
-/// result, and a stale one names nodes of an instance this profile no longer binds
-/// (D99). The Manifest records the whole result (SB-38), so an entry `plan()` does not
-/// read is still checked (D107).
+/// this Spec's resources and each resource's node is one its bound instance declares.
+/// "Admitted" alone is satisfied by an empty result, and a stale one names nodes of an
+/// instance this profile no longer binds (D99). The Manifest records the whole result
+/// (SB-38), so an entry `plan()` does not read is still checked (D107).
 ///
-/// Rule: SB-39, SB-36, SB-30.
+/// Rule: SB-39, SB-30.
 pub(super) fn admission_is_this_runs(spec: &ExperimentSpec, inputs: &CompileInputs<'_>, admission: &AdmissionResult) -> Result<(), String> {
     let declares = |resource: &Ident, node: &ResourceId| inputs.providers.get(resource).is_some_and(|p| p.instance().tree.walk_iter().any(|n| n.id == *node));
     let not_this_runs = |why: String| format!("this `AdmissionResult` is not this Run's: {why}");
-    for (name, req) in &spec.resources {
+    for name in spec.resources.keys() {
         let Some(node) = admission.matched.get(name) else {
             return Err(not_this_runs(format!("{name} has no matched node")));
         };
         if !declares(name, node) {
             return Err(not_this_runs(format!("{name}'s matched node {node} is not one its bound instance declares")));
         }
-        let resolved = admission.needs.get(name);
-        for need in req.needs.keys() {
-            let Some(node) = resolved.and_then(|needs| needs.get(need)) else {
-                return Err(not_this_runs(format!("{name}'s need {need} has no matched node")));
-            };
-            if !spec.resources.keys().any(|r| declares(r, node)) {
-                return Err(not_this_runs(format!(
-                    "{name}'s need {need} names node {node}, which no instance bound to this \
-                     Spec's resources declares"
-                )));
-            }
-        }
-        if let Some(extra) = resolved.into_iter().flat_map(|needs| needs.keys()).find(|need| !req.needs.contains_key(*need)) {
-            return Err(not_this_runs(format!("{extra} is not a need of {name}")));
-        }
     }
-    if let Some(extra) = admission.matched.keys().chain(admission.needs.keys()).find(|k| !spec.resources.contains_key(*k)) {
+    if let Some(extra) = admission.matched.keys().find(|k| !spec.resources.contains_key(*k)) {
         return Err(not_this_runs(format!("{extra} is not a resource of this Spec")));
     }
     Ok(())

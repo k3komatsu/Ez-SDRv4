@@ -858,14 +858,6 @@
           "$ref": "#/$defs/Namespace",
           "description": "The kind of resource wanted (SB-12)."
         },
-        "needs": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SubResourceReq"
-          },
-          "default": {},
-          "description": "Capabilities this resource needs from elsewhere (SB-36).",
-          "type": "object"
-        },
         "requires": {
           "additionalProperties": {
             "$ref": "#/$defs/Constraint"
@@ -1015,28 +1007,6 @@
       "required": [
         "clock",
         "offset_ticks"
-      ],
-      "type": "object"
-    },
-    "SubResourceReq": {
-      "additionalProperties": false,
-      "description": "A capability this resource needs from somewhere, possibly another instance (SB-36).",
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/Namespace",
-          "description": "The kind of node that can satisfy it."
-        },
-        "requires": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Constraint"
-          },
-          "default": {},
-          "description": "What it must declare.",
-          "type": "object"
-        }
-      },
-      "required": [
-        "kind"
       ],
       "type": "object"
     },

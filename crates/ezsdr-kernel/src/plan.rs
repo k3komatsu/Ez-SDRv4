@@ -61,9 +61,6 @@ pub struct Fragment {
     /// Sink fragment's `OutputReq`, an Island fragment's `IslandDecl`, and an Authority
     /// fragment's `null` (SB-24).
     pub content: serde_json::Value,
-    /// Fragments that must be prepared and armed first (SB-39).
-    #[serde(default)]
-    pub after: Vec<Ident>,
 }
 
 /// What `plan(spec, binding)` produces (SB-39).
@@ -75,7 +72,8 @@ pub struct ExecutionPlan {
     /// The DataLink declarations: the graph's links, then the output feeds, numbered
     /// on from them (SC-19, MA-27a, D75).
     pub links: Vec<DataLinkDecl>,
-    /// The dependency edges, `(before, after)` (SB-39).
+    /// The `ezsdr.arm_order` entries as written, `(before, after)`: each orders the whole
+    /// instance of its first name before the whole instance of its second (SB-39).
     pub deps: Vec<(Ident, Ident)>,
     /// Which binding keeps time (SB-24).
     pub authority: Ident,

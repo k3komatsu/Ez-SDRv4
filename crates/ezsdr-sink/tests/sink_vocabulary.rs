@@ -198,7 +198,6 @@ impl NullProvider {
                 },
                 fidelity: ezsdr_kernel::module_api::Fidelity::NONE,
                 driving: ezsdr_kernel::module_api::Driving { stepped: true },
-                arm_after: Vec::new(),
                 min_command_lead: None,
                 sections: std::collections::BTreeMap::new(),
             },

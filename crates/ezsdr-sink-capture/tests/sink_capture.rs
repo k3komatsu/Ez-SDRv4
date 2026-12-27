@@ -434,7 +434,6 @@ fn fragment_with(output: &str, params: BTreeMap<Key, Value>, capacity: u32) -> F
         instance: ModuleRef { id: descriptor.id, version: descriptor.version },
         role: ezsdr_kernel::module_api::Role::Sink,
         content: serde_json::to_value(request).expect("OutputReq JSON"),
-        after: Vec::new(),
     }
 }
 

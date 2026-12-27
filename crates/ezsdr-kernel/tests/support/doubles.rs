@@ -387,7 +387,6 @@ impl TestProvider {
                 },
                 fidelity: Fidelity::NONE,
                 driving: Driving { stepped: false },
-                arm_after: Vec::new(),
                 min_command_lead: None,
                 sections: BTreeMap::new(),
             },
@@ -506,15 +505,6 @@ impl TestProvider {
     /// SB-44's malformed report, from the `validate` side (MA-44, SB-44).
     pub fn with_stray_coercion(mut self) -> TestProvider {
         self.stray_coercion = true;
-        self
-    }
-
-    /// Declares `test.grid` on both `test.line` sub-resources, as the device root does,
-    /// so that a Spec's `needs` can constrain it (SB-30, KA-4).
-    pub fn with_line_grid(mut self) -> TestProvider {
-        for line in &mut self.instance.tree.children {
-            line.capabilities.insert(key("test.grid"), CapabilityValue::AnyOf { values: vec![Scalar::try_from(20.0).unwrap(), Scalar::try_from(40.0).unwrap(), Scalar::try_from(100.0).unwrap()] });
-        }
         self
     }
 
@@ -656,12 +646,6 @@ impl TestProvider {
     /// Fails at the named phase (MA-44).
     pub fn failing_at(mut self, phase: FailAt) -> TestProvider {
         self.fail_at = phase;
-        self
-    }
-
-    /// Declares that this instance must be armed after `other` (SB-39).
-    pub fn arm_after(mut self, other: ResourceId) -> TestProvider {
-        self.instance.arm_after.push(other);
         self
     }
 
@@ -1070,7 +1054,7 @@ pub fn test_link_descriptor() -> LinkDescriptor {
     LinkDescriptor {
         module: mref("ezsdr.test.link"),
         kind: ns("test.link"),
-        connects: vec![(MemoryDomainId::local(0), MemoryDomainId::local(1)), (MemoryDomainId::local(1), MemoryDomainId::local(0))],
+        connects: [(0, 0), (0, 1), (1, 0), (2, 2)].map(|(a, b)| (MemoryDomainId::local(a), MemoryDomainId::local(b))).to_vec(),
         policies: vec![ezsdr_kernel::stream::BackPressure::Block, ezsdr_kernel::stream::BackPressure::DropOldest, ezsdr_kernel::stream::BackPressure::DropNewest],
         cross_process: false,
     }

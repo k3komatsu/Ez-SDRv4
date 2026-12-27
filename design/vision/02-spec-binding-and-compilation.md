@@ -57,15 +57,15 @@ Provider instance
     └── sensors             temperature, lock status, ...
 ```
 
-A Spec states requirements per resource under Vocabulary-owned layout keys: `radio.rx.c<n>.stream` assigns logical channels to streams, while `radio.rx.s<k>.sample_rate_hz` and `radio.tx.s<k>.sample_rate_hz` state direction-specific rates. A four-channel sensing array can state each channel's membership and retune-phase behavior; a single count cannot. The generic matcher compares these requirements with the declared capabilities of the node the binding chose, asking the Provider's `coerce` only whether a value can be coerced. A Spec resource binds to exactly one Provider instance, and a node to at most one resource unless its Provider declares it shareable, so coherence is declared by the instance that owns the channels and never assembled across instances (§25). A resource's `needs` are resolved by the Kernel to a sub-resource of a bound instance, possibly another one, which is how a peripheral reaches a radio's GPIO bank with no Module dependency (§39). Fragments are armed in dependency order from each instance's `arm_after` and the `ezsdr.arm_order` section, so the device that sources PPS is armed first — a v3 start-up failure mode.
+A Spec states requirements per resource under Vocabulary-owned layout keys: `radio.rx.c<n>.stream` assigns logical channels to streams, while `radio.rx.s<k>.sample_rate_hz` and `radio.tx.s<k>.sample_rate_hz` state direction-specific rates. A four-channel sensing array can state each channel's membership and retune-phase behavior; a single count cannot. The generic matcher compares these requirements with the declared capabilities of the node the binding chose, asking the Provider's `coerce` only whether a value can be coerced. A Spec resource binds to exactly one Provider instance, and a node to at most one resource unless its Provider declares it shareable, so coherence is declared by the instance that owns the channels and never assembled across instances (§25). Fragments are armed in dependency order from the `ezsdr.arm_order` section, so the device that sources PPS is armed first — a v3 start-up failure mode.
 
-Normative: [design/03-spec-and-binding.md](../03-spec-and-binding.md), rules SB-2, SB-6…SB-8, SB-12, SB-33…SB-36, SB-39.
+Normative: [design/03-spec-and-binding.md](../03-spec-and-binding.md), rules SB-2, SB-6…SB-8, SB-12, SB-33…SB-35, SB-39.
 
 ## BindingProfile = bindings + placements + environment
 
 A BindingProfile is the closed set `version`, `bindings`, `authority`, `placements`, `environment`. One `bindings` map fills every role slot — a resource's Provider, an output's Sink, an Island's Executor — with an exact Module `{ id, version }`; `authority` names the Time Authority and is mandatory; `placements` assigns components, memory domains and Link Modules (§20); and `environment` holds namespaced sections, the only place for a channel model, a fault schedule, a time class, a clock distribution or a site limit. The ExperimentSpec contains none of them: it states requirements, and a Spec that named an Executor could not be promoted to a host without that Executor.
 
-Normative: [design/03-spec-and-binding.md](../03-spec-and-binding.md), rules SB-13, SB-21…SB-27.
+Normative: [design/03-spec-and-binding.md](../03-spec-and-binding.md), rules SB-9, SB-21…SB-27.
 
 ```yaml
 # laboratory

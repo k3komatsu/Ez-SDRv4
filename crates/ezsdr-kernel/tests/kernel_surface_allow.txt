@@ -152,7 +152,6 @@ spec::ExperimentSpec = ExperimentSpec envelope
 spec::Requirements = NEW: SB-11's Vocabulary majors, the only content of `requirements`.
 spec::VocabularyReq = NEW: SB-11's one Vocabulary major a Spec's keys draw on.
 spec::ResourceReq = NEW: SB-12's per-resource requirement, direction asymmetry flattened into keys.
-spec::SubResourceReq = NEW: SB-36's `needs`, a capability a resource wants from elsewhere.
 spec::SpecGraph = ExperimentSpec envelope
 spec::SpecPolicies = ExperimentSpec envelope
 spec::GeneratedWaveforms = ExperimentSpec envelope
@@ -161,7 +160,7 @@ spec::ScheduleEntry = NEW: SB-16's scheduled ActionTemplate.
 spec::OutputReq = NEW: SB-17's declared artifact, whose source must have a placed Sink.
 spec::SinkFeed = NEW: SB-17's link into a bound Sink: the source port plus SC-19's mandatory policy and capacity.
 spec::LinkReq = NEW: SB-15's graph link, with the policy and capacity SC-19 makes mandatory.
-spec::SpecError = NEW: the closed refusal set of SB-9 to SB-13 and SB-47.
+spec::SpecError = NEW: the closed refusal set of SB-9 to SB-12 and SB-47.
 
 # --- admission checks (audit §13 `spec/binding`) -----------------------------
 binding::AdmissionCheck = environment

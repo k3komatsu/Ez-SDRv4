@@ -1,6 +1,6 @@
 //! Builds a deterministic `ExecutionPlan` from a Spec and its bindings (SB-39).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::binding::{AdmissionResult, Binding, BindingProfile, arm_order_entry, island_fragment};
 use crate::contract::{DataContractId, PortRef};
@@ -29,11 +29,11 @@ fn provider_content(name: &Ident, binding: &Binding, spec: &ExperimentSpec, admi
 /// `plan(spec, binding)` adds the fragments, the DataLink declarations, the
 /// dependency edges, the Authority and the derived ExecutionClass.
 ///
-/// Dependency edges come from the explicit `ezsdr.arm_order` section and from each
-/// Provider instance's declared `arm_after`, which is how the device that sources
-/// PPS is armed before the devices that consume it. A cycle is `ArmCycle`.
-/// Fragments with no edge between them are ordered by their `Ident`, so a plan is
-/// deterministic.
+/// Dependency edges come from the explicit `ezsdr.arm_order` section, which is how
+/// the device that sources PPS is armed before the devices that consume it. A cycle
+/// is `ArmCycle`.
+/// The order is of instances, each instance's fragments together in name order; instances
+/// with no edge between them are ordered by their first name, so a plan is deterministic.
 ///
 /// `plan` does not presume that `validate()` ran: it runs `validate()`'s structural
 /// and endpoint checks again, through the same functions, and takes from `admission`
@@ -76,21 +76,9 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     };
     let mut fragments: Vec<Fragment> = Vec::new();
     let mut edges: Vec<(Ident, Ident)> = Vec::new();
-    // If multiple resource names bind one Provider instance, the first name in
-    // BTreeMap key order is the one its arm-after edges refer to (SB-3, SB-23).
-    let mut resources_by_instance = BTreeMap::new();
-    for name in spec.resources.keys() {
-        if let Some(provider) = inputs.providers.get(name) {
-            resources_by_instance.entry(provider.instance().id.clone()).or_insert_with(|| name.clone());
-        }
-    }
     for name in spec.resources.keys() {
         let binding = super::supplied(&profile.bindings, name, "binding")?;
-        let after = arm_after_of(name, inputs, &resources_by_instance);
-        for before in &after {
-            edges.push((before.clone(), name.clone()));
-        }
-        fragments.push(Fragment { id: name.clone(), instance: bound(name)?, role: Role::Provider, content: provider_content(name, binding, spec, admission)?, after });
+        fragments.push(Fragment { id: name.clone(), instance: bound(name)?, role: Role::Provider, content: provider_content(name, binding, spec, admission)? });
     }
     // SB-24: an Authority that is a slot of its own gets a fragment of role
     // Authority. It has no lifecycle (MA-2), so this is a record: it is how the
@@ -100,7 +88,7 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     // ponytail: no ordering edges; whether Providers arm after it is TM-16a/MA-30's
     // Phase 2 call, plan content rather than schema.
     if !spec.resources.contains_key(&authority) {
-        fragments.push(Fragment { id: authority.clone(), instance: bound(&authority)?, role: Role::Authority, content: serde_json::Value::Null, after: Vec::new() });
+        fragments.push(Fragment { id: authority.clone(), instance: bound(&authority)?, role: Role::Authority, content: serde_json::Value::Null });
     }
     // One fragment per bound output: a Sink is prepared, armed and stepped like any
     // other Module instance (MA-25, MA-30), and it is bound rather than placed, so
@@ -111,7 +99,6 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
             instance: bound(&output.id)?,
             role: Role::Sink,
             content: serde_json::to_value(output).map_err(|e| SpecError::Structural { reason: format!("SB-39: {}'s fragment: {e}", output.id) })?,
-            after: Vec::new(),
         });
     }
     for island in &profile.placements.islands {
@@ -123,7 +110,6 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
             instance: bound(&island.executor)?,
             role: Role::Executor,
             content: serde_json::to_value(island).map_err(|e| SpecError::Structural { reason: format!("SB-39: {}'s fragment: {e}", island_fragment(island)) })?,
-            after: Vec::new(),
         });
     }
 
@@ -186,6 +172,23 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
     // source second — the exact v3 failure — with no diagnostic anywhere. This
     // follows MA-41's clause for the sections the Kernel reads: ignoring a
     // misspelling turns it into agreement.
+    //
+    // The plan orders instances (KC-13 arms one once, at its first fragment): `instance_of` names the instance of each fragment
+    // that shares one, by that instance's first fragment in name order; every other fragment is its own.
+    let mut instance_of: BTreeMap<Ident, Ident> = BTreeMap::new();
+    let mut radios: BTreeMap<super::Description, &Ident> = BTreeMap::new();
+    for name in spec.resources.keys() {
+        let description = super::binding_description(inputs.registry, super::supplied(&profile.bindings, name, "binding")?)?;
+        instance_of.insert(name.clone(), (*radios.entry(description).or_insert(name)).clone());
+    }
+    let mut islands: Vec<(Ident, &Ident)> = profile.placements.islands.iter().map(|island| (island_fragment(island), &island.executor)).collect();
+    islands.sort();
+    let mut executors_first: BTreeMap<&Ident, Ident> = BTreeMap::new();
+    for (fragment, executor) in islands {
+        let first = executors_first.entry(executor).or_insert_with(|| fragment.clone()).clone();
+        instance_of.insert(fragment, first);
+    }
+    let instance = |name: &Ident| instance_of.get(name).unwrap_or(name).clone();
     if let Some(section) = profile.section("ezsdr.arm_order") {
         let items = section.as_array().ok_or_else(|| SpecError::Structural { reason: "SB-39: ezsdr.arm_order is present and is not an array".to_owned() })?;
         for item in items {
@@ -204,10 +207,12 @@ pub fn plan(spec: &ExperimentSpec, profile: &BindingProfile, admission: &Admissi
         }
     }
 
-    let names: Vec<Ident> = fragments.iter().map(|f| f.id.clone()).collect();
-    let order = super::graph::arm_order(&names, &edges)?;
+    // A name no fragment has stays itself, so `arm_order` refuses it; an entry inside one instance is a self-edge, a cycle.
+    let between: Vec<(Ident, Ident)> = edges.iter().map(|(before, after)| (instance(before), instance(after))).collect();
+    let nodes: Vec<Ident> = fragments.iter().map(|f| instance(&f.id)).collect::<BTreeSet<_>>().into_iter().collect();
+    let order = super::graph::arm_order(&nodes, &between)?;
     let order_index: BTreeMap<&Ident, usize> = order.iter().enumerate().map(|(index, name)| (name, index)).collect();
-    fragments.sort_by_key(|f| order_index.get(&f.id).copied().unwrap_or(usize::MAX));
+    fragments.sort_by_cached_key(|f| (order_index.get(&instance(&f.id)).copied(), f.id.clone()));
 
     // The plan carries every data link a Link Module is created for (MA-27a): the
     // graph's, then the output feeds', numbered on from them so no two share an id
@@ -291,19 +296,6 @@ fn derive_class(profile: &BindingProfile, pacing: Pacing) -> Result<ExecutionCla
         }
     }
     Ok(derived)
-}
-
-/// The instances this one must be armed after, mapped from `ResourceId`s back to
-/// binding names (SB-39).
-fn arm_after_of(name: &Ident, inputs: &CompileInputs<'_>, resources_by_instance: &BTreeMap<ResourceId, Ident>) -> Vec<Ident> {
-    let Some(provider) = inputs.providers.get(name) else {
-        return Vec::new();
-    };
-    // Only resource slots' Providers are read (SB-22); an entry naming an instance
-    // this profile does not bind contributes no edge (SB-39, D49).
-    let mut out: Vec<Ident> = provider.instance().arm_after.iter().filter_map(|rid| resources_by_instance.get(rid)).cloned().collect();
-    out.sort();
-    out
 }
 
 /// The DataLink declarations the plan carries (SB-39, SC-19).

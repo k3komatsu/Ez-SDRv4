@@ -79,7 +79,7 @@ Smart Antenna
 
 This preserves Mock substitution and experiment portability.
 
-On a USRP the GPIO bank is a **sub-resource of the radio device** (§8): it shares the device's timekeeper, and whether it can be timed depends on the device generation. It is therefore provided by the same Module instance that provides the radio, and the Core resolves a peripheral's generic GPIO requirement to that sub-resource. Binding to a sub-resource of another Module's device is not a cross-module dependency; the peripheral still knows only the GPIO capability.
+On a USRP the GPIO bank is a **sub-resource of the radio device** (§8): it shares the device's timekeeper, and whether it can be timed depends on the device generation. It is therefore provided by the same Module instance that provides the radio, and a Spec resource may bind to that sub-resource of the radio's instance. That is not a cross-module dependency: the peripheral still knows only the GPIO capability. How a peripheral is given it comes with the Peripheral Vocabulary after v4.0.
 
 ---
 

@@ -17,7 +17,7 @@ use ezsdr_kernel::module_api::{
 use ezsdr_kernel::plan::{CompileInputs, PrepareReport, arm_order, coercion_policy, collect_prepare, plan, validate};
 use ezsdr_kernel::policy::{EventKindRegistry, Reaction};
 use ezsdr_kernel::spec::{
-    CapabilityValue, CoercionPolicy, Constraint, ExperimentSpec, Ident, Key, KeyDecl, Namespace, OutputReq, ResourceReq, ScheduleEntry, SinkFeed, SpecError, SpecTime, SubResourceReq, Value, ValueKind,
+    CapabilityValue, CoercionPolicy, Constraint, ExperimentSpec, Ident, Key, KeyDecl, Namespace, OutputReq, ResourceReq, ScheduleEntry, SinkFeed, SpecError, SpecTime, Value, ValueKind,
 };
 use ezsdr_kernel::stream::{BackPressure, LatePolicy};
 use support::{FailAt, ScalarOnlyCheck, TestLimitsCheck, TestProvider, TestSink, id, key, mid, mref, ns, rid, some_hash, test_provider_descriptor, test_sink_descriptor, test_vocabulary};
@@ -65,7 +65,7 @@ fn spec_with(resources: BTreeMap<Ident, ResourceReq>) -> ExperimentSpec {
 }
 
 fn resource(kind: &str, requires: &[(&str, Constraint)]) -> ResourceReq {
-    ResourceReq { kind: ns(kind), requires: requires.iter().map(|(k, c)| (key(k), c.clone())).collect(), needs: BTreeMap::new(), extensions: BTreeMap::new() }
+    ResourceReq { kind: ns(kind), requires: requires.iter().map(|(k, c)| (key(k), c.clone())).collect(), extensions: BTreeMap::new() }
 }
 
 /// Marks the named bindings as **distinct instances** by giving each a selector of
@@ -131,7 +131,7 @@ impl<'a> Fixture<'a> {
             // The test Provider's Authority descriptor under each name a fixture's
             // first resource takes (`profile_binding`). SB-22 reads only the one
             // `authority` names, so the others are inert.
-            authorities: ["radio", "a", "cap", "line", "peripheral", "pps", "zsource"]
+            authorities: ["radio", "a", "cap", "line", "peripheral", "pps", "zsource", "island"]
                 .into_iter()
                 .map(|n| (id(n), AuthorityDescriptor { module: mref("ezsdr.test.provider"), governs: vec![ClockDomainId::HOST_MONOTONIC], pacing: Pacing::FreeRunning }))
                 .collect(),
@@ -411,40 +411,119 @@ fn sb_14_compute_expression_refused() {
     assert!(matches!(validate(&spec, &profile_binding(&["radio"]), &fx.inputs(&providers)), Err(SpecError::KeyShape { .. })));
 }
 
-#[test]
-fn sb_13_placement_in_spec_refused() {
-    let doc = serde_json::json!({ "version": 1, "graph": { "placement": {} } });
-    assert_eq!(ExperimentSpec::from_json(&doc), Err(SpecError::PlacementInSpec { path: "graph.placement".to_owned() }));
-    let doc = serde_json::json!({
+/// A Spec with an object at every closed position it has, and one at each free position.
+fn every_position_spec() -> serde_json::Value {
+    let input = serde_json::json!({ "id": "w", "kind": "test.waveform", "uri": "mem:w", "hash": ContentHash::of_bytes(b"w"), "size_bytes": 1, "channels": 1, "contract": "complex.sc16" });
+    let at = serde_json::json!({ "clock": "radio", "offset_ticks": 0 });
+    let port = |c: &str| serde_json::json!({ "component": c, "port": "rx" });
+    let entry = |action: serde_json::Value| serde_json::json!({ "at": at, "action": action });
+    serde_json::json!({
         "version": 1,
-        "resources": { "radio": { "kind": "test.device", "memory_domain": 0 } }
-    });
-    assert_eq!(ExperimentSpec::from_json(&doc), Err(SpecError::PlacementInSpec { path: "resources.radio.memory_domain".to_owned() }));
-    // `placements` and `executor` are two of SB-13's five names, and the scan runs over
-    // the raw document **before** the shapes: a Spec that names an Executor inside a
-    // scheduled Action's object is refused here, not after the types have had a chance
-    // to drop the field. Both are refused by the scan, which names the path.
-    let doc = serde_json::json!({
-        "version": 1,
-        "schedule": [{ "at": { "clock": "radio", "offset_ticks": 0 },
-                       "action": { "kind": "stop", "executor": "fpga" } }]
-    });
-    assert_eq!(ExperimentSpec::from_json(&doc), Err(SpecError::PlacementInSpec { path: "schedule[0].action.executor".to_owned() }));
-    let doc = serde_json::json!({
-        "version": 1,
-        "schedule": [{ "at": { "clock": "radio", "offset_ticks": 0 },
-                       "action": { "kind": "stop", "placements": { "islands": [] } } }]
-    });
-    assert_eq!(ExperimentSpec::from_json(&doc), Err(SpecError::PlacementInSpec { path: "schedule[0].action.placements".to_owned() }));
+        "requirements": { "vocabularies": [{ "id": "test", "major": 1 }] },
+        "resources": { "radio": { "kind": "test.device", "requires": {
+            "test.a": { "kind": "eq", "value": 1 }, "test.b": { "kind": "range", "min": 1, "max": 2 }, "test.c": { "kind": "set", "values": [1] },
+            "test.d": { "kind": "min", "value": 1 }, "test.e": { "kind": "max", "value": 1 }, "test.f": { "kind": "present" }
+        }, "extensions": { "ext.a": {} } } },
+        "inputs": [input],
+        "graph": {
+            "components": { "c": {
+                "id": "c", "kind": "processor", "ports": [{ "name": "in", "direction": "in", "contract": "complex.sc16" }],
+                "params": [{ "key": "proc.p", "schema": {}, "update_class": "hardware_timed", "default": {} }],
+                "timing": { "budget": { "duration": { "domain": { "node": 0, "local": 1 }, "ticks": 1 } } }, "requires": { "executor_kind": "any" },
+                "impl": { "kind": "test.impl", "id": "x", "hash": ContentHash::of_bytes(b"c") }
+            } },
+            "links": [{ "from": port("radio"), "to": port("c"), "policy": "block", "capacity": 1 }]
+        },
+        "schedule": [
+            entry(serde_json::json!({ "kind": "tx_burst", "target": { "kind": "resource", "resource": "radio", "path": "" }, "waveform": input, "repeat": false, "late_policy": "drop_and_flag", "metadata": { "test.m": {} } })),
+            entry(serde_json::json!({ "kind": "set_timer", "target": { "kind": "component", "component": "c" }, "token": 1 })),
+            entry(serde_json::json!({ "kind": "update_parameter", "target": { "kind": "output", "output": "rec" }, "key": "test.a", "value": {} })),
+            entry(serde_json::json!({ "kind": "command", "target": { "kind": "resource", "resource": "radio" }, "ns": "test", "verb": "go", "params": { "test.p": {} } })),
+            entry(serde_json::json!({ "kind": "stop", "target": null }))
+        ],
+        "outputs": [{ "id": "rec", "kind": "test.capture", "feed": { "port": port("radio"), "policy": "drop_oldest", "capacity": 1 }, "params": { "test.p": {} } }],
+        "policies": { "failure": { "test.LOST": "continue" }, "coercion": { "test.a": "warn" }, "generated_waveforms": "count" },
+        "extensions": { "ext.a": {} }
+    })
+}
+
+/// The JSON pointers of `v`'s objects.
+fn object_pointers(v: &serde_json::Value, at: String, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(map) => {
+            out.push(at.clone());
+            map.iter().for_each(|(k, child)| object_pointers(child, format!("{at}/{k}"), out));
+        }
+        serde_json::Value::Array(items) => items.iter().enumerate().for_each(|(i, child)| object_pointers(child, format!("{at}/{i}"), out)),
+        _ => {}
+    }
 }
 
 #[test]
-fn sb_13_environment_in_spec_refused() {
-    let doc = serde_json::json!({
-        "version": 1,
-        "resources": { "radio": { "kind": "test.device", "environment": {} } }
-    });
-    assert_eq!(ExperimentSpec::from_json(&doc), Err(SpecError::EnvironmentInSpec { path: "resources.radio.environment".to_owned() }));
+fn sb_09_the_placement_words_are_refused_at_every_closed_position() {
+    // The shapes alone, with no look at the words: each of SB-13's withdrawn six, added as a member, is accepted only where a member is a name or content.
+    let doc = every_position_spec();
+    serde_json::from_value::<ExperimentSpec>(doc.clone()).expect("the document itself parses");
+    let mut pointers = Vec::new();
+    object_pointers(&doc, String::new(), &mut pointers);
+    let words = ["placements", "placement", "executor", "memory_domain", "island", "environment"];
+    let mut free = std::collections::BTreeSet::new();
+    for pointer in &pointers {
+        for word in words {
+            // A map refuses a value of the wrong shape, so every sibling's shape is tried too.
+            let siblings = doc.pointer(pointer).and_then(|o| o.as_object()).expect("an object").values().cloned();
+            let accepted = siblings.chain([serde_json::json!(1), serde_json::json!({})]).any(|value| {
+                let mut with = doc.clone();
+                with.pointer_mut(pointer).and_then(|o| o.as_object_mut()).expect("an object").insert(word.to_owned(), value);
+                serde_json::from_value::<ExperimentSpec>(with).is_ok()
+            });
+            if accepted {
+                free.insert(pointer.clone());
+            }
+        }
+    }
+    let expected = [
+        "/extensions",                          // namespaced content, keyed by name
+        "/extensions/ext.a",                    // and its content
+        "/graph/components",                    // component names
+        "/graph/components/c/params/0/default", // a `Value` map's keys
+        "/graph/components/c/params/0/schema",  // opaque content (MA-36)
+        "/outputs/0/params/test.p",             // `Value` maps
+        "/resources",                           // resource names
+        "/resources/radio/extensions",
+        "/resources/radio/extensions/ext.a",
+        "/schedule/0/action/metadata/test.m",
+        "/schedule/2/action/value",
+        "/schedule/3/action/params/test.p",
+    ];
+    assert_eq!(free.iter().map(String::as_str).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn sb_09_a_placement_word_is_an_ordinary_name() {
+    // A name of the document is the author's: a resource `island`, a component `environment` with a port `executor`.
+    let mut doc = every_position_spec();
+    let radio = doc["resources"]["radio"].clone();
+    let mut component = doc["graph"]["components"]["c"].clone();
+    component["id"] = serde_json::json!("environment");
+    component["ports"][0]["name"] = serde_json::json!("executor");
+    doc["resources"] = serde_json::json!({ "island": radio });
+    doc["graph"] = serde_json::json!({ "components": { "environment": component } });
+    let spec = ExperimentSpec::from_json(&doc).expect("names, not placement");
+    assert!(spec.resources.contains_key(&id("island")) && spec.graph.components.contains_key(&id("environment")));
+
+    let spec = spec_with([(id("island"), resource("test.device", &[]))].into_iter().collect());
+    let fx = Fixture::new();
+    let p = TestProvider::new("radio", 2);
+    let providers = one_provider("island", &p);
+    validate_then_plan(&spec, &profile_binding(&["island"]), &fx.inputs(&providers)).expect("the resource binds and plans");
+}
+
+#[test]
+fn sb_09_a_spec_writing_needs_is_refused() {
+    let doc = serde_json::json!({ "version": 1, "resources": { "radio": { "kind": "test.device", "needs": {} } } });
+    let refused = ExperimentSpec::from_json(&doc);
+    assert!(matches!(&refused, Err(SpecError::Structural { reason }) if reason.starts_with("SB-9: unknown field `needs`")), "{refused:?}");
 }
 
 #[test]
@@ -696,37 +775,11 @@ fn sb_34_two_resources_one_instance() {
 }
 
 #[test]
-fn sb_36_two_needs_of_the_same_name_do_not_collapse() {
-    // SB-36's own example names a need `gpio`, which two peripherals would share.
-    let need = |kind: &str| SubResourceReq { kind: ns(kind), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(2) })].into_iter().collect() };
-    let mut a = resource("test.device", &[]);
-    a.needs.insert(id("clk"), need("test.line"));
-    let mut b = resource("test.device", &[]);
-    b.needs.insert(id("clk"), need("test.line"));
-    let spec = spec_with([(id("a"), a), (id("b"), b)].into_iter().collect());
-    let fx = Fixture::new();
-    // Two devices, because SB-34 refuses one exclusive root bound twice: the Spec
-    // asked for two `test.device` resources, so the profile must bind two
-    // instances. The rule this test is about — that two needs of the same name do
-    // not collapse — is unaffected (finding D27).
-    let p1 = TestProvider::new("radio", 2);
-    let p2 = TestProvider::new("radio2", 2);
-    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &p1 as &dyn Provider), (id("b"), &p2 as &dyn Provider)].into_iter().collect();
-    let two = distinct_instances(profile_binding(&["a", "b"]), &["a", "b"]);
-    let result = validate(&spec, &two, &fx.inputs(&providers)).expect("validates");
-    assert_eq!(result.matched.len(), 2, "resources only");
-    // SB-36: each need is filed under its own resource, and each consumed its own line.
-    assert_ne!(result.needs[&id("a")][&id("clk")], result.needs[&id("b")][&id("clk")]);
-}
-
-#[test]
 fn sb_39_the_guard_covers_every_matched_entry() {
-    // SB-39's guard over `matched` and `needs` as wholes, since the Manifest records
-    // both (SB-38): each need's entry is present and names a node of an instance this
-    // Spec binds, no `matched` key is not a resource and no `needs` entry not a need (D107).
-    let mut req = resource("test.device", &[]);
-    req.needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: BTreeMap::new() });
-    let spec = spec_with([(id("peripheral"), req)].into_iter().collect());
+    // SB-39's guard over `matched` as a whole, since the Manifest records it (SB-38):
+    // each resource has an entry naming a node its instance declares, and no key is
+    // not a resource (D107).
+    let spec = spec_with([(id("peripheral"), resource("test.device", &[]))].into_iter().collect());
     let fx = Fixture::new();
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("peripheral", &p);
@@ -739,35 +792,22 @@ fn sb_39_the_guard_covers_every_matched_entry() {
         edit(&mut a);
         a
     };
-    // SB-39 walks `needs` resource by resource, need by need.
     for (stale, want) in [
         (
             tampered(&|a| {
-                a.needs.get_mut(&id("peripheral")).unwrap().remove(&id("line"));
+                a.matched.remove(&id("peripheral"));
             }),
-            "peripheral's need line has no matched node",
+            "peripheral has no matched node",
         ),
         (
             tampered(&|a| {
-                a.needs.get_mut(&id("peripheral")).unwrap().insert(id("line"), rid("elsewhere/0"));
+                a.matched.insert(id("peripheral"), rid("elsewhere/0"));
             }),
-            "which no instance bound to this Spec's resources declares",
-        ),
-        (
-            tampered(&|a| {
-                a.needs.get_mut(&id("peripheral")).unwrap().insert(id("spare"), rid("radio/1"));
-            }),
-            "spare is not a need of peripheral",
+            "is not one its bound instance declares",
         ),
         (
             tampered(&|a| {
                 a.matched.insert(id("spare"), rid("radio/1"));
-            }),
-            "spare is not a resource of this Spec",
-        ),
-        (
-            tampered(&|a| {
-                a.needs.insert(id("spare"), BTreeMap::new());
             }),
             "spare is not a resource of this Spec",
         ),
@@ -817,112 +857,6 @@ fn sb_41_sink_reports_are_required() {
     assert!(matches!(err, ezsdr_kernel::plan::PrepareError::Violations(v)
         if v.iter().any(|x| x.reason == "SB-41: no PrepareReport for fragment rec")));
     collect_prepare(vec![report("radio"), report("rec")], &spec, &profile, &fx.inputs(&providers), &admission).expect("complete reports are accepted");
-}
-
-#[test]
-fn sb_36_needs_resolves_across_instances() {
-    let mut req = resource("test.device", &[]);
-    req.needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(2) })].into_iter().collect() });
-    let spec = spec_with([(id("peripheral"), req)].into_iter().collect());
-    let fx = Fixture::new();
-    let p = TestProvider::new("radio", 2);
-    let providers = one_provider("peripheral", &p);
-    let result = validate(&spec, &profile_binding(&["peripheral"]), &fx.inputs(&providers)).expect("validates");
-    // SB-36 records the resolution in `needs`, under its resource; `matched` holds
-    // resources only.
-    assert_eq!(result.needs[&id("peripheral")][&id("line")], rid("radio/0"));
-    assert_eq!(result.matched.keys().collect::<Vec<_>>(), [&id("peripheral")]);
-
-    // An unresolvable `needs` fails validate.
-    let mut req = resource("test.device", &[]);
-    req.needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(99) })].into_iter().collect() });
-    let spec = spec_with([(id("peripheral"), req)].into_iter().collect());
-    assert!(matches!(validate(&spec, &profile_binding(&["peripheral"]), &fx.inputs(&providers)), Err(SpecError::NoSingleInstance { .. })));
-
-    // Across instances: `peripheral`'s own lines have `test.count` 0, so its need for
-    // a count-5 line resolves onto the instance bound to the other resource, `radio`.
-    let mut req = resource("test.device", &[]);
-    req.needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(5) })].into_iter().collect() });
-    let across = spec_with([(id("peripheral"), req), (id("radio"), resource("test.device", &[]))].into_iter().collect());
-    let bare = TestProvider::new("gpio", 0);
-    let radio = TestProvider::new("radio", 5);
-    let both: BTreeMap<Ident, &dyn Provider> = [(id("peripheral"), &bare as &dyn Provider), (id("radio"), &radio as &dyn Provider)].into_iter().collect();
-    let profile = distinct_instances(profile_binding(&["peripheral", "radio"]), &["peripheral", "radio"]);
-    let result = validate(&across, &profile, &fx.inputs(&both)).expect("validates");
-    assert_eq!(result.needs[&id("peripheral")][&id("line")].path(), "radio/0");
-    // But not onto an instance that was handed in under a name no resource binds: it
-    // would never be prepared, armed or stopped (SB-22).
-    let mut lone = across.clone();
-    lone.resources.remove(&id("radio"));
-    let mut lone_profile = profile.clone();
-    lone_profile.bindings.remove(&id("radio"));
-    let refused = validate(&lone, &lone_profile, &fx.inputs(&both));
-    assert!(matches!(&refused, Err(SpecError::NoSingleInstance { .. })), "{refused:?}");
-}
-
-#[test]
-fn sb_34_a_need_whose_satisfying_nodes_are_bound_is_refused_with_node_already_bound() {
-    // Only `radio`'s two lines have `test.count` 5, and each need takes one of them;
-    // the third need finds both taken by exclusive bindings: refused as a resource
-    // is, naming the first binder of the first such node.
-    let need = |count: i64| SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(count) })].into_iter().collect() };
-    let device = |n: &str, count: i64| {
-        let mut r = resource("test.device", &[]);
-        r.needs.insert(id(n), need(count));
-        r
-    };
-    let fx = Fixture::new();
-    let gpio_x = TestProvider::new("gpio_x", 0);
-    let gpio_y = TestProvider::new("gpio_y", 0);
-    let radio = TestProvider::new("radio", 5);
-    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &gpio_x as &dyn Provider), (id("cap"), &gpio_y as &dyn Provider), (id("peripheral"), &radio as &dyn Provider)].into_iter().collect();
-    let profile = distinct_instances(profile_binding(&["a", "cap", "peripheral"]), &["a", "cap", "peripheral"]);
-    let spec = spec_with([(id("a"), device("nx", 5)), (id("cap"), device("ny", 5)), (id("peripheral"), device("nz", 5))].into_iter().collect());
-    let err = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("two lines, three needs");
-    let SpecError::NodeAlreadyBound { node, first, second } = err else { panic!("expected NodeAlreadyBound, got {err:?}") };
-    assert_eq!(node, rid("radio/0").to_string());
-    assert_eq!(first, id("nx"));
-    assert_eq!(second, id("nz"));
-
-    // A need that no node satisfies is still `NoSingleInstance`.
-    let none = spec_with([(id("a"), device("nx", 99)), (id("cap"), resource("test.device", &[])), (id("peripheral"), resource("test.device", &[]))].into_iter().collect());
-    let refused = validate(&none, &profile, &fx.inputs(&providers));
-    assert!(matches!(&refused, Err(SpecError::NoSingleInstance { .. })), "{refused:?}");
-}
-
-/// `n` devices, each with one count-5 need, validated against a radio (the last
-/// device) whose two count-5 lines are shareable.
-fn needs_on_shareable_lines(n: usize) -> Result<ezsdr_kernel::binding::AdmissionResult, SpecError> {
-    let names = ["a", "cap", "peripheral"];
-    let device = |n: &str| {
-        let mut r = resource("test.device", &[]);
-        r.needs.insert(id(n), SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(5) })].into_iter().collect() });
-        r
-    };
-    let fx = Fixture::new();
-    // The last device is the radio itself; the others are bare Providers.
-    let bare: Vec<TestProvider> = names[..n - 1].iter().map(|b| TestProvider::new(b, 0)).collect();
-    let radio = TestProvider::new("radio", 5).with_shareable_lines();
-    let providers: BTreeMap<Ident, &dyn Provider> = names[..n - 1].iter().zip(&bare).map(|(b, p)| (id(b), p as &dyn Provider)).chain([(id(names[n - 1]), &radio as &dyn Provider)]).collect();
-    let spec = spec_with(names[..n].iter().map(|b| (id(b), device(&format!("n_{b}")))).collect());
-    let profile = distinct_instances(profile_binding(&names[..n]), &names[..n]);
-    validate(&spec, &profile, &fx.inputs(&providers))
-}
-
-#[test]
-fn sb_34_needs_share_a_shareable_node_when_more_needs_than_nodes() {
-    // Two shareable lines, three needs: the third shares one rather than failing.
-    let result = needs_on_shareable_lines(3).expect("shareable nodes may be bound twice");
-    assert_eq!(result.needs.len(), 3);
-}
-
-#[test]
-fn sb_34_a_need_takes_a_free_node_before_a_bound_shareable_one() {
-    // radio/0 is bound (shareable) by the first need; the second must take the free
-    // radio/1 although radio/0 comes first in the walk.
-    let result = needs_on_shareable_lines(2).expect("validates");
-    assert_eq!(result.needs[&id("a")][&id("n_a")], rid("radio/0"));
-    assert_eq!(result.needs[&id("cap")][&id("n_cap")], rid("radio/1"));
 }
 
 #[test]
@@ -1149,43 +1083,6 @@ fn sb_39_arm_cycle_refused() {
     let nodes = vec![id("a"), id("b")];
     let edges = vec![(id("a"), id("b")), (id("b"), id("a"))];
     assert!(matches!(arm_order(&nodes, &edges), Err(SpecError::ArmCycle { .. })));
-}
-
-#[test]
-fn sb_39_arm_after_from_the_provider_declaration() {
-    // The device that sources PPS is armed first, because the other declares
-    // `arm_after` on it.
-    #[allow(unused_mut)]
-    let spec = spec_with([(id("pps"), resource("test.device", &[])), (id("slave"), resource("test.device", &[]))].into_iter().collect());
-    let fx = Fixture::new();
-    let pps = TestProvider::new("pps", 2);
-    let slave = TestProvider::new("slave", 2).arm_after(rid("pps"));
-    let providers: BTreeMap<Ident, &dyn Provider> = [(id("pps"), &pps as &dyn Provider), (id("slave"), &slave as &dyn Provider)].into_iter().collect();
-    let mut profile = distinct_instances(profile_binding(&["pps", "slave"]), &["pps", "slave"]);
-    // SB-24: `authority` names a *binding*. The earlier `radio` here named none,
-    // and `plan()` accepted it.
-    profile.authority = id("pps");
-    let mut fx = fx;
-    fx.authorities.insert(id("pps"), AuthorityDescriptor { module: mref("ezsdr.test.provider"), governs: Vec::new(), pacing: Pacing::FreeRunning });
-    let _ = &spec;
-    let plan = validate_then_plan(&spec, &profile, &fx.inputs(&providers)).expect("plans");
-    let names: Vec<&str> = plan.fragments.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(names, vec!["pps", "slave"]);
-    assert!(plan.deps.contains(&(id("pps"), id("slave"))));
-}
-
-#[test]
-fn sb_39_arm_after_resolves_a_shared_instance_to_its_first_resource_name() {
-    let resources = [(id("a"), resource("test.line", &[])), (id("b"), resource("test.line", &[])), (id("c"), resource("test.device", &[]))].into_iter().collect();
-    let spec = spec_with(resources);
-    let shared = TestProvider::new("radio", 2);
-    let c = TestProvider::new("c", 2).arm_after(rid("radio"));
-    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &shared as &dyn Provider), (id("b"), &shared as &dyn Provider), (id("c"), &c as &dyn Provider)].into_iter().collect();
-    let profile = distinct_instances(profile_binding(&["a", "b", "c"]), &["c"]);
-    let fx = Fixture::new();
-    let plan = validate_then_plan(&spec, &profile, &fx.inputs(&providers)).expect("plans");
-
-    assert_eq!(plan.deps, vec![(id("a"), id("c"))]);
 }
 
 #[test]
@@ -3449,41 +3346,6 @@ fn sb_02_an_ext_key_parses_for_every_module_id_grammar() {
 }
 
 #[test]
-fn sb_36_a_need_and_a_resource_of_one_joined_name_do_not_collide() {
-    // `needs` is filed by resource, then by need, so `a`'s need `b` and a resource
-    // `a_b` are two entries in two maps, not one key `a_b`.
-    let mut a = resource("test.device", &[]);
-    a.needs.insert(id("b"), ezsdr_kernel::spec::SubResourceReq { kind: ns("test.line"), requires: BTreeMap::new() });
-    let spec = spec_with([(id("a"), a), (id("a_b"), resource("test.line", &[]))].into_iter().collect());
-    let fx = Fixture::new();
-    let p = TestProvider::new("radio", 2);
-    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &p as &dyn Provider), (id("a_b"), &p as &dyn Provider)].into_iter().collect();
-    let result = validate(&spec, &profile_binding(&["a", "a_b"]), &fx.inputs(&providers)).expect("validates");
-    assert!(result.matched.contains_key(&id("a_b")));
-    assert!(result.needs[&id("a")].contains_key(&id("b")));
-}
-
-#[test]
-fn sb_36_needs_whose_joined_names_are_equal_do_not_collide() {
-    // `a`/`b_c` and `a_b`/`c` joined to one `a_b_c` before needs were filed by
-    // resource; now each resolves under its own resource.
-    let need = |count| SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(count) })].into_iter().collect() };
-    let mut a = resource("test.device", &[]);
-    a.needs.insert(id("b_c"), need(2));
-    let mut ab = resource("test.device", &[]);
-    ab.needs.insert(id("c"), need(4));
-    let spec = spec_with([(id("a"), a), (id("a_b"), ab)].into_iter().collect());
-    let fx = Fixture::new();
-    let p1 = TestProvider::new("radio", 2);
-    let p2 = TestProvider::new("radio2", 4);
-    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &p1 as &dyn Provider), (id("a_b"), &p2 as &dyn Provider)].into_iter().collect();
-    let profile = distinct_instances(profile_binding(&["a", "a_b"]), &["a", "a_b"]);
-    let result = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
-    assert_ne!(result.needs[&id("a")][&id("b_c")], result.needs[&id("a_b")][&id("c")]);
-    plan(&spec, &profile, &result, &fx.inputs(&providers)).expect("SB-39 walks both");
-}
-
-#[test]
 fn sb_39_two_islands_on_one_executor_is_not_a_cycle() {
     // An affinity split is the ordinary reason for it, and the operator must not be
     // told there is a cycle in an unnamed set of fragments.
@@ -3531,33 +3393,6 @@ fn sb_06_any_of_checks_later_values_after_a_match() {
     malformed_after_match(Constraint::Set { values: vec![Scalar::from(1), Scalar::from("wrong kind".to_owned())] }, CapabilityValue::AnyOf { values: vec![Scalar::from(1)] });
     // Here the inner AnyOf fold must continue after its first capability matches.
     malformed_after_match(Constraint::Set { values: vec![Scalar::from(1)] }, capability_any());
-}
-
-#[test]
-fn sb_13_an_opaque_parameter_schema_is_not_a_placement() {
-    // B3 weighed the false negative (smuggling into `extensions`) and not this false
-    // positive: a Vocabulary must be able to describe a parameter whose object has
-    // an `island` property.
-    let doc = serde_json::json!({
-        "version": 1,
-        "graph": { "components": { "proc": {
-            "id": "proc",
-            "kind": "processor",
-            "ports": [],
-            "params": [{
-                "key": "test.flag",
-                "schema": { "type": "object", "properties": { "island": { "type": "string" } } },
-                "update_class": "block_boundary",
-                "default": true
-            }],
-            "requires": { "executor_kind": "any" },
-            "impl": { "kind": "test.impl", "id": "proc", "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
-        } } }
-    });
-    assert!(ExperimentSpec::from_json(&doc).is_ok(), "an opaque schema is not a placement");
-    // A real placement field is still refused.
-    let doc = serde_json::json!({ "version": 1, "resources": { "r": { "kind": "test.device", "island": 1 } } });
-    assert!(matches!(ExperimentSpec::from_json(&doc), Err(SpecError::PlacementInSpec { .. })));
 }
 
 /// `doc` with `value` written at `pointer`.
@@ -4096,6 +3931,58 @@ fn sb_39_a_malformed_arm_order_entry_is_refused() {
     let admission = validate(&spec, &profile, &fx2.inputs(&providers)).expect("validates");
     let err = plan(&spec, &profile, &admission, &fx2.inputs(&providers)).expect_err("an unknown member is refused");
     assert!(matches!(&err, SpecError::Structural { reason } if reason.contains("SB-39") && reason.contains("carries the member `aftr`, which is not before or after")), "{err:?}");
+}
+
+#[test]
+fn sb_39_an_arm_order_edge_holds_for_the_whole_instance() {
+    // KC-13: the plan orders instances. `a` (the radio) and `z` (a line of it) carry one binding description, so they are one
+    // instance, and `b` is another, between them by name.
+    let spec = spec_with([(id("a"), resource("test.device", &[])), (id("z"), resource("test.line", &[])), (id("b"), resource("test.device", &[]))].into_iter().collect());
+    let radio = TestProvider::new("radio", 2);
+    let other = TestProvider::new("other", 2);
+    let providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &radio as &dyn Provider), (id("z"), &radio as &dyn Provider), (id("b"), &other as &dyn Provider)].into_iter().collect();
+    let fx = Fixture::new();
+    let planned = |edges: serde_json::Value| {
+        let mut profile = distinct_instances(profile_binding(&["a", "z", "b"]), &["b"]);
+        profile.environment.insert(ns("ezsdr.arm_order"), edges);
+        validate_then_plan(&spec, &profile, &fx.inputs(&providers))
+    };
+    let order = |edges| planned(edges).expect("plans").fragments.iter().map(|f| f.id.to_string()).collect::<Vec<_>>();
+    assert_eq!(order(serde_json::json!([])), ["a", "z", "b"], "an instance's fragments are together");
+    assert_eq!(order(serde_json::json!([{ "before": "a", "after": "b" }])), ["a", "z", "b"], "the edge from one of its names");
+    assert_eq!(order(serde_json::json!([{ "before": "b", "after": "z" }])), ["b", "a", "z"], "the edge onto its second name");
+    for edges in [
+        serde_json::json!([{ "before": "a", "after": "b" }, { "before": "b", "after": "z" }]),
+        serde_json::json!([{ "before": "z", "after": "a" }]),
+        serde_json::json!([{ "before": "b", "after": "b" }]),
+    ] {
+        let refused = planned(edges.clone());
+        assert!(matches!(refused, Err(SpecError::ArmCycle { .. })), "{edges}: {refused:?}");
+    }
+    let unknown = planned(serde_json::json!([{ "before": "ghost", "after": "z" }]));
+    assert!(matches!(&unknown, Err(SpecError::Structural { reason }) if reason.contains("unknown fragment")), "{unknown:?}");
+}
+
+#[test]
+fn sb_39_two_islands_of_one_executor_are_ordered_together() {
+    // `island_0` and `island_2` are one Executor's, `island_1` another's.
+    let spec = minimal_spec();
+    let radio = TestProvider::new("radio", 2);
+    let providers = one_provider("radio", &radio);
+    let mut fx = Fixture::new();
+    let exec = fx.executors[&id("exec")].clone();
+    fx.executors.insert(id("exec2"), exec);
+    let mut profile = profile_binding(&["radio"]);
+    bind_exec(&mut profile);
+    profile.bindings.insert(id("exec2"), bind("ezsdr.test.executor"));
+    profile.placements.islands = [(2, "exec"), (1, "exec2"), (0, "exec")].into_iter().map(|(n, executor)| IslandDecl { components: Vec::new(), ..island(n, executor) }).collect();
+    let order = |edges: serde_json::Value| {
+        let mut profile = profile.clone();
+        profile.environment.insert(ns("ezsdr.arm_order"), edges);
+        validate_then_plan(&spec, &profile, &fx.inputs(&providers)).expect("plans").fragments.iter().map(|f| f.id.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(order(serde_json::json!([])), ["island_0", "island_2", "island_1", "radio"]);
+    assert_eq!(order(serde_json::json!([{ "before": "island_1", "after": "island_2" }])), ["island_1", "island_0", "island_2", "radio"]);
 }
 
 #[test]
@@ -4649,15 +4536,6 @@ fn sb_02_the_ext_owner_is_checked_at_every_key_position() {
     });
     let err = validate(&output, &profile, &fx.inputs(&providers)).expect_err("no Module owns the prefix");
     assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Module")), "{err:?}");
-    // P2-1: the `needs[].requires` position.
-    let mut need = minimal_spec();
-    need.resources
-        .get_mut(&id("radio"))
-        .expect("radio")
-        .needs
-        .insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("ext.nobody.mod.x"), Constraint::Present {})].into_iter().collect() });
-    let err = validate(&need, &profile, &fx.inputs(&providers)).expect_err("no Module owns the prefix");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Module")), "{err:?}");
     // P2-1: the schedule `{resource}` position.
     let mut scheduled = minimal_spec();
     scheduled.schedule.push(ScheduleEntry {
@@ -5034,26 +4912,6 @@ fn sb_22_the_runtime_is_read_only_under_slot_names() {
     // The same object under a slot's name is read, and refused.
     let as_slot = one_provider("radio", &ghost);
     assert!(validate(&spec, &profile, &fx.inputs(&as_slot)).is_err());
-    // `arm_after` resolves against resource slots only: naming an instance handed in
-    // under a non-slot name adds no edge, which would otherwise name no fragment.
-    let spare = TestProvider::new("spare_dev", 2);
-    let arms = TestProvider::new("radio", 2).arm_after(rid("spare_dev"));
-    let with_spare: BTreeMap<Ident, &dyn Provider> = [(id("radio"), &arms as &dyn Provider), (id("spare"), &spare as &dyn Provider)].into_iter().collect();
-    let built = validate_then_plan(&spec, &profile, &fx.inputs(&with_spare)).expect("no edge to a non-slot");
-    assert!(built.deps.is_empty(), "{:?}", built.deps);
-    // A link endpoint resolves against resource slots only: a need key is in `matched`
-    // but is no endpoint, even with a Provider handed in under its name.
-    let mut needy = spec.clone();
-    needy.resources.get_mut(&id("radio")).expect("radio").needs.insert(id("gpio"), SubResourceReq { kind: ns("test.line"), requires: BTreeMap::new() });
-    needy.outputs.push(ezsdr_kernel::spec::OutputReq { feed: ezsdr_kernel::spec::SinkFeed { port: PortRef { component: id("radio_gpio"), port: id("rx") }, ..radio_feed(4) }, ..output("rec") });
-    let mut rec = profile.clone();
-    rec.bindings.insert(id("rec"), bind("ezsdr.test.sink"));
-    let sink = cf32_sink();
-    let mut fx_rec = Fixture::new();
-    fx_rec.sinks = [(id("rec"), &sink as &dyn ezsdr_kernel::module_api::Sink)].into_iter().collect();
-    let under_need: BTreeMap<Ident, &dyn Provider> = [(id("radio"), &radio as &dyn Provider), (id("radio_gpio"), &radio as &dyn Provider)].into_iter().collect();
-    let reason = refusal(validate(&needy, &rec, &fx_rec.inputs(&under_need)));
-    assert!(reason.contains("SB-17: output rec names source port radio_gpio:rx, which does not exist"), "{reason}");
 }
 
 #[test]
@@ -5528,28 +5386,6 @@ fn sb_30_the_check_sees_each_fragment_s_own_value() {
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("runs");
     assert!(names_a(&admission.violations), "{:?}", admission.violations);
 
-    // A need's `Eq` values are its resource's fragment's too (SB-30, KA-4).
-    let mut with_need = spec_with([(id("a"), resource("test.device", &[])), (id("b"), grid(20.0))].into_iter().collect());
-    with_need
-        .resources
-        .get_mut(&id("a"))
-        .expect("a")
-        .needs
-        .insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.grid"), Constraint::Eq { value: Scalar::try_from(40.0).unwrap() })].into_iter().collect() });
-    let pa_lines = TestProvider::new("a", 2).with_line_grid();
-    let need_providers: BTreeMap<Ident, &dyn Provider> = [(id("a"), &pa_lines as &dyn Provider), (id("b"), &pb as &dyn Provider)].into_iter().collect();
-    // A need's `Eq` values are **not** joined to its resource's entry (item 3,
-    // owner 2026-10-11): a need is a resolution to a node, and a check judges the
-    // fragment's own request. The 40.0 lives in the need's `requires` and not in
-    // `a`'s own (which is empty), so nothing is refused; the need still resolves.
-    let admission = validate(&with_need, &profile, &fx.inputs(&need_providers)).expect("runs");
-    assert!(
-        !admission.violations.iter().any(|v| v.check == ns("test.limits") && v.reason.starts_with("a: ")),
-        "the need's value is not its resource's requested configuration: {:?}",
-        admission.violations
-    );
-    assert!(admission.needs.contains_key(&id("a")), "the need still resolves: {:?}", admission.needs);
-
     // 2. prepare: one entry per report.
     let admitted_spec = spec_with([(id("a"), grid(20.0)), (id("b"), grid(20.0))].into_iter().collect());
     let admission = validate(&admitted_spec, &profile, &fx.inputs(&providers)).expect("runs");
@@ -5696,7 +5532,7 @@ fn ma_41_ezsdr_time_is_a_closed_set() {
 }
 
 #[test]
-fn sb_02_needs_constraints_are_checked_against_key_decl() {
+fn sb_02_requires_constraints_are_checked_against_key_decl() {
     let fx = Fixture::new();
     let provider = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &provider);
@@ -5711,33 +5547,27 @@ fn sb_02_needs_constraints_are_checked_against_key_decl() {
         ("ext.ezsdr.test.providerx.count", Scalar::from(2), false),
     ] {
         let mut spec = clean.clone();
-        spec.resources.get_mut(&id("radio")).unwrap().needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key(name), Constraint::Eq { value })].into_iter().collect() });
+        spec.resources.get_mut(&id("radio")).unwrap().requires.insert(key(name), Constraint::Eq { value });
         let errors = [validate(&spec, &profile, &inputs).unwrap_err(), plan(&spec, &profile, &admission, &inputs).unwrap_err()];
         for error in errors {
             assert!(if shape { matches!(error, SpecError::KeyShape { .. }) } else { matches!(error, SpecError::UnknownKeyPrefix { .. }) }, "{name}: {error:?}");
         }
     }
     let mut valid = clean;
-    valid
-        .resources
-        .get_mut(&id("radio"))
-        .unwrap()
-        .needs
-        .insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.count"), Constraint::Eq { value: Scalar::from(2) })].into_iter().collect() });
+    valid.resources.get_mut(&id("radio")).unwrap().requires.insert(key("test.count"), Constraint::Eq { value: Scalar::from(2) });
     let admission = validate(&valid, &profile, &inputs).unwrap();
     plan(&valid, &profile, &admission, &inputs).unwrap();
 }
 
 // ------------------------------------------------- SB-2a, the numbered key
 
-/// A Spec with the numbered key `test.item0` at the four key positions that need no
-/// schedule entry: a resource's `requires`, a `needs[].requires`, an output's
-/// `params` and a `policies.coercion` key (SB-2a).
+/// A Spec with the numbered key `test.item0` at the three key positions that need no
+/// schedule entry: a resource's `requires`, an output's `params` and a
+/// `policies.coercion` key (SB-2a).
 fn numbered_key_spec() -> ExperimentSpec {
     let mut spec = minimal_spec();
     let radio = spec.resources.get_mut(&id("radio")).expect("radio");
     radio.requires.insert(key("test.item0"), Constraint::Eq { value: Scalar::from(3) });
-    radio.needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.item0"), Constraint::Eq { value: Scalar::from(3) })].into_iter().collect() });
     spec.outputs.push(OutputReq { params: [(key("test.item0"), Value::from(3))].into_iter().collect(), ..output("rec") });
     spec.policies.coercion.insert(key("test.item0"), CoercionPolicy::Reject);
     spec
@@ -5810,11 +5640,9 @@ fn sb_02a_the_declaration_s_own_spelling_is_no_key() {
         let refused = validate(&required(name), &profile, &fx.inputs(&providers)).expect_err("{name} is no key");
         assert!(matches!(&refused, SpecError::UnknownKeyPrefix { key } if key.starts_with(name)), "{name}: {refused:?}");
     }
-    // The spelling is no key at the other four positions either: SB-2's structural
+    // The spelling is no key at the other three positions either: SB-2's structural
     // check runs them through one iterator (item 3), so a numbered declaration is
     // resolved at every one of them or at none.
-    let mut needs = minimal_spec();
-    needs.resources.get_mut(&id("radio")).unwrap().needs.insert(id("line"), SubResourceReq { kind: ns("test.line"), requires: [(key("test.item"), Constraint::Present {})].into_iter().collect() });
     let mut params = minimal_spec();
     params.outputs.push(OutputReq { params: [(key("test.item"), Value::from(3))].into_iter().collect(), ..output("rec") });
     let mut coercion = minimal_spec();
@@ -5824,13 +5652,7 @@ fn sb_02a_the_declaration_s_own_spelling_is_no_key() {
         at: SpecTime { clock: id("radio"), offset_ticks: 0 },
         action: ActionTemplate::UpdateParameter { target: support::target("radio"), key: key("test.item"), value: Value::from(3) },
     });
-    for (position, spec) in [
-        ("a resource's `requires`", required("test.item")),
-        ("a `needs[].requires`", needs),
-        ("an output's `params`", params),
-        ("a `policies.coercion` key", coercion),
-        ("a schedule entry's update", schedule),
-    ] {
+    for (position, spec) in [("a resource's `requires`", required("test.item")), ("an output's `params`", params), ("a `policies.coercion` key", coercion), ("a schedule entry's update", schedule)] {
         let refused = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("the spelling is no key");
         assert!(matches!(&refused, SpecError::UnknownKeyPrefix { key } if key.starts_with("test.item")), "{position}: {refused:?}");
     }

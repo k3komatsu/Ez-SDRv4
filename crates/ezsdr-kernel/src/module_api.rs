@@ -509,10 +509,6 @@ pub struct ProviderInstance {
     pub fidelity: Fidelity,
     /// Whether the coordinator steps it (MA-15, MA-30).
     pub driving: Driving,
-    /// Instances that must be armed before this one, which is how the device that
-    /// sources PPS is armed first (SB-39).
-    #[serde(default)]
-    pub arm_after: Vec<ResourceId>,
     /// The least lead this instance needs from the coordinator's dispatch of a timed
     /// Action to that Action's instant, the time the instance takes to receive it
     /// included, in `host.monotonic`; absent means zero. A Provider that is not
@@ -730,7 +726,7 @@ pub struct SinkDescriptor {
     /// The Sink kind (MA-25).
     pub kind: Namespace,
     /// The memory domains it can read a block from; a feed whose producer is placed
-    /// elsewhere needs a selected Link that `connects` the pair (MA-25, MA-39, D81).
+    /// elsewhere, or in the same domain, needs a selected Link that `connects` that ordered pair (MA-25, MA-39, D81).
     pub memory_domains: Vec<MemoryDomainId>,
     /// The contracts it consumes (SC-3).
     pub contracts: Vec<DataContractId>,
@@ -749,7 +745,7 @@ pub struct LinkDescriptor {
     pub module: ModuleRef,
     /// The Link kind (MA-27).
     pub kind: Namespace,
-    /// Memory-domain pairs it joins (MA-39).
+    /// The ordered `(producer, consumer)` memory-domain pairs it carries; an equal pair is declared like any other (MA-39).
     pub connects: Vec<(MemoryDomainId, MemoryDomainId)>,
     /// The policies it implements (SC-19, MA-28).
     pub policies: Vec<BackPressure>,
@@ -886,7 +882,7 @@ pub struct ComponentPlacement {
 
 /// An Island declaration: an Executor instance, the components placed on it, and
 /// its optional affinity and real-time policy. Where it lives and
-/// the requirement that every component be placed exactly once are SB-13 and SB-25.
+/// the requirement that every component be placed exactly once are SB-9 and SB-25.
 ///
 /// Rule: MA-38.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]

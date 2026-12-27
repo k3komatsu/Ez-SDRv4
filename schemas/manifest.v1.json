@@ -26,17 +26,6 @@
           "description": "Spec resource name to the node it was matched to (SB-34).",
           "type": "object"
         },
-        "needs": {
-          "additionalProperties": {
-            "additionalProperties": {
-              "$ref": "#/$defs/ResourceId"
-            },
-            "type": "object"
-          },
-          "default": {},
-          "description": "Spec resource name to its needs, each need's name to the node it resolved to\n(SB-36).",
-          "type": "object"
-        },
         "rejected": {
           "default": [],
           "description": "Constraints the bound instance could not satisfy (SB-38).",
@@ -1244,7 +1233,7 @@
           "description": "Derived from the environment and cross-checked against the Authority's\npacing (MA-41, SB-39)."
         },
         "deps": {
-          "description": "The dependency edges, `(before, after)` (SB-39).",
+          "description": "The `ezsdr.arm_order` entries as written, `(before, after)`: each orders the whole\ninstance of its first name before the whole instance of its second (SB-39).",
           "items": {
             "maxItems": 2,
             "minItems": 2,
@@ -1327,14 +1316,6 @@
       "additionalProperties": false,
       "description": "One unit of work handed to one Module at `prepare`, in dependency order (SB-39).",
       "properties": {
-        "after": {
-          "default": [],
-          "description": "Fragments that must be prepared and armed first (SB-39).",
-          "items": {
-            "$ref": "#/$defs/Ident"
-          },
-          "type": "array"
-        },
         "content": {
           "description": "What to do, by role (SB-39): a Provider fragment's `{ selector, requested }`, a\nSink fragment's `OutputReq`, an Island fragment's `IslandDecl`, and an Authority\nfragment's `null` (SB-24)."
         },
@@ -3274,7 +3255,6 @@
       "default": {
         "coercions_preview": [],
         "matched": {},
-        "needs": {},
         "rejected": [],
         "violations": [],
         "warnings": []

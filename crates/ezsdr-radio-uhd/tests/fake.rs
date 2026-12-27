@@ -1673,7 +1673,6 @@ fn ur_10_instance() {
     let instance = radio.instance();
     assert!(!instance.driving.stepped);
     assert_eq!(instance.min_command_lead, Some(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000)));
-    assert!(instance.arm_after.is_empty());
     assert_eq!(instance.profile.as_ref().unwrap().name, "x3xx");
     assert_eq!(instance.id, ResourceId::parse("usrp").unwrap());
     assert_eq!(instance.tree.memory_domains, [ezsdr_hostmem::HOST_MEMORY]);
@@ -1784,13 +1783,8 @@ fn direct_prepare_events(
         ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
         ctx
     };
-    let fragment = Fragment {
-        id: Ident::parse("radio").unwrap(),
-        instance: ezsdr_radio_uhd::module_ref(),
-        role: Role::Provider,
-        content: json!({ "selector": {}, "requested": request(constraints) }),
-        after: Vec::new(),
-    };
+    let fragment =
+        Fragment { id: Ident::parse("radio").unwrap(), instance: ezsdr_radio_uhd::module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": request(constraints) }) };
     (radio.prepare(&fragment, ctx).map(|_| ()), published)
 }
 
@@ -1942,13 +1936,8 @@ impl Direct {
         if radio.instance().tree.capabilities.contains_key(&Key::parse("radio.rx.c0.stream").unwrap()) && !constraints.iter().any(|(name, _)| *name == "radio.rx.c0.stream") {
             constraints.push(("radio.rx.c0.stream", Scalar::from(0)));
         }
-        let fragment = Fragment {
-            id: Ident::parse("radio").unwrap(),
-            instance: ezsdr_radio_uhd::module_ref(),
-            role: Role::Provider,
-            content: json!({ "selector": {}, "requested": request(&constraints) }),
-            after: Vec::new(),
-        };
+        let fragment =
+            Fragment { id: Ident::parse("radio").unwrap(), instance: ezsdr_radio_uhd::module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": request(&constraints) }) };
         radio.prepare(&fragment, ctx).unwrap();
         radio.arm().unwrap();
         // Last, so that no error or unwind path above holds a live registration; the Authority's first read (5 s), `prepare` and `arm` stay outside it.

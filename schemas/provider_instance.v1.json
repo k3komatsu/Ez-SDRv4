@@ -501,14 +501,6 @@
   "additionalProperties": false,
   "description": "One bound Provider instance (MA-10).",
   "properties": {
-    "arm_after": {
-      "default": [],
-      "description": "Instances that must be armed before this one, which is how the device that\nsources PPS is armed first (SB-39).",
-      "items": {
-        "$ref": "#/$defs/ResourceId"
-      },
-      "type": "array"
-    },
     "driving": {
       "$ref": "#/$defs/Driving",
       "description": "Whether the coordinator steps it (MA-15, MA-30)."

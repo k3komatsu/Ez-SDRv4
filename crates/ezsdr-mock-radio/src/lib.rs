@@ -676,7 +676,7 @@ impl MockRadio {
         if binding.feed.is_some() {
             return Err(reject("Provider binding cannot carry a feed"));
         }
-        let allowed: Vec<&str> = ["id", "block_len_jitter", "rx_test_pattern", "arm_after"]
+        let allowed: Vec<&str> = ["id", "block_len_jitter", "rx_test_pattern"]
             .into_iter()
             .chain(x3xx::SELECTOR_KEYS.into_iter().filter(|_| kind == ProfileKind::X3xx))
             .chain(["devices"].into_iter().filter(|_| kind == ProfileKind::X3xx))
@@ -700,17 +700,6 @@ impl MockRadio {
             None => "zero".to_owned(),
             Some(Value::Scalar(Scalar::Str(value))) if value == "zero" || value == "ramp" => value.clone(),
             _ => return Err(reject("selector `rx_test_pattern` must be `zero` or `ramp`")),
-        };
-        let arm_after = match selector_value("arm_after") {
-            None => Vec::new(),
-            Some(Value::List(values)) => values
-                .iter()
-                .map(|value| match value {
-                    Scalar::Str(raw) => ResourceId::parse(raw).map_err(|_| reject("selector `arm_after` contains an invalid resource id")),
-                    _ => Err(reject("selector `arm_after` must contain resource path strings")),
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(reject("selector `arm_after` must be a list")),
         };
         // MR-2: the number of X3xx devices the one radio holds (an `ideal` binding is refused the key above).
         let devices = match selector_value("devices") {
@@ -753,7 +742,6 @@ impl MockRadio {
             tree: profile.tree(&id, HOST_MEMORY),
             fidelity: profile.fidelity(),
             driving: Driving { stepped: true },
-            arm_after,
             min_command_lead: (timing.min_timed_command_lead_ns > 0).then(|| Duration::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)),
             sections,
         };
@@ -4208,8 +4196,7 @@ mod view_tests {
             resource: ResourceId::parse("radio").unwrap(),
             constraints: BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.rx.c0.stream").unwrap(), ezsdr_kernel::spec::Constraint::Eq { value: Scalar::from(0) })]),
         };
-        let fragment =
-            Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }), after: Vec::new() };
+        let fragment = Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }) };
         radio.prepare(&fragment, ctx).unwrap();
         radio.arm().unwrap();
         radio.start(Some(TimePoint::new(root, 0))).unwrap();
@@ -4258,8 +4245,7 @@ mod view_tests {
                 (ezsdr_kernel::spec::Key::parse("radio.tx.c0.stream").unwrap(), ezsdr_kernel::spec::Constraint::Eq { value: Scalar::from(0) }),
             ]),
         };
-        let fragment =
-            Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }), after: Vec::new() };
+        let fragment = Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": requested }) };
         radio.prepare(&fragment, ctx).unwrap();
         radio.arm().unwrap();
         radio.start(Some(TimePoint::new(root, 0))).unwrap();

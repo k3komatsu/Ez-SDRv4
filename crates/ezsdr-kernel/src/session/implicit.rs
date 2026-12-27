@@ -66,7 +66,7 @@ pub fn implicit_spec(
         if module.roles.contains(&Role::Provider) {
             let provider = providers.get(name).ok_or_else(|| missing("Provider instance", name))?;
             let requires = initial.get(name).into_iter().flatten().map(|(key, value)| (key.clone(), Constraint::Eq { value: value.clone() })).collect();
-            spec.resources.insert(name.clone(), ResourceReq { kind: provider.instance().tree.kind.clone(), requires, needs: BTreeMap::new(), extensions: BTreeMap::new() });
+            spec.resources.insert(name.clone(), ResourceReq { kind: provider.instance().tree.kind.clone(), requires, extensions: BTreeMap::new() });
         }
         // Rows 4 and 5 add nothing: the Authority's own slot comes from `authority`
         // (SB-22b), and a binding with no slot is `validate`'s to refuse (SB-22d).

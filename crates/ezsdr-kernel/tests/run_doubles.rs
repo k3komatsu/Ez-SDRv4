@@ -23,7 +23,7 @@ fn ma_44_the_run_doubles_record_their_calls() {
     let host_budget = RelativeBudget::new(Duration::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 1_000_000_000)).expect("a host-monotonic test budget");
     let mut context = PrepareContext::testing(support::node_source("radio"), time, clocks, events, queue, submitter);
     context.host_budget = host_budget;
-    let fragment = Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: ezsdr_kernel::module_api::Role::Provider, content: serde_json::json!({}), after: Vec::new() };
+    let fragment = Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: ezsdr_kernel::module_api::Role::Provider, content: serde_json::json!({}) };
     let t0 = TimePoint::new(root, 0);
     let mut provider = SteppedProvider::new("p", TestProvider::new("radio", 2), &probe);
     provider.prepare(&fragment, context).expect("prepares");

@@ -92,14 +92,6 @@
   "additionalProperties": false,
   "description": "One unit of work handed to one Module at `prepare`, in dependency order (SB-39).",
   "properties": {
-    "after": {
-      "default": [],
-      "description": "Fragments that must be prepared and armed first (SB-39).",
-      "items": {
-        "$ref": "#/$defs/Ident"
-      },
-      "type": "array"
-    },
     "content": {
       "description": "What to do, by role (SB-39): a Provider fragment's `{ selector, requested }`, a\nSink fragment's `OutputReq`, an Island fragment's `IslandDecl`, and an Authority\nfragment's `null` (SB-24)."
     },

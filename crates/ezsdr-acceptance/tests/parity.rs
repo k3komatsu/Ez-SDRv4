@@ -130,13 +130,7 @@ fn with_rx0<'a>(provider: &dyn ezsdr_kernel::module_api::Provider, constraints: 
 }
 
 fn fragment(module: ModuleRef, constraints: &[(&str, Constraint)]) -> Fragment {
-    Fragment {
-        id: Ident::parse("radio").unwrap(),
-        instance: module,
-        role: ezsdr_kernel::module_api::Role::Provider,
-        content: json!({ "selector": {}, "requested": requested(constraints) }),
-        after: Vec::new(),
-    }
+    Fragment { id: Ident::parse("radio").unwrap(), instance: module, role: ezsdr_kernel::module_api::Role::Provider, content: json!({ "selector": {}, "requested": requested(constraints) }) }
 }
 
 // ---------------------------------------------------------------- the Mock's rig

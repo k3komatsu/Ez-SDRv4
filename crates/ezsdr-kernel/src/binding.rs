@@ -1,5 +1,5 @@
 //! The BindingProfile, the generic matcher and the admission-check hook —
-//! `03-spec-and-binding.md` SB-6…SB-8, SB-21…SB-36 (Vision §8, §31, §52).
+//! `03-spec-and-binding.md` SB-6…SB-8, SB-21…SB-35 (Vision §8, §31, §52).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -134,8 +134,7 @@ pub const KERNEL_SECTIONS: &[&str] = &["ezsdr.time", "ezsdr.rf_path", "ezsdr.cap
 
 impl BindingProfile {
     /// Parses and validates the envelope: the version (SB-47) and the closed
-    /// top-level set (SB-21). Unlike a Spec, a profile is where placement and
-    /// environment belong, so no field scan runs (SB-13).
+    /// top-level set (SB-21).
     pub fn from_json(doc: &serde_json::Value) -> Result<BindingProfile, SpecError> {
         check_version(doc, &[1])?;
         check_top_level(doc, BINDING_TOP_LEVEL)?;
@@ -500,10 +499,6 @@ pub struct AdmissionResult {
     /// Spec resource name to the node it was matched to (SB-34).
     #[serde(default)]
     pub matched: BTreeMap<Ident, ResourceId>,
-    /// Spec resource name to its needs, each need's name to the node it resolved to
-    /// (SB-36).
-    #[serde(default)]
-    pub needs: BTreeMap<Ident, BTreeMap<Ident, ResourceId>>,
     /// Constraints the bound instance could not satisfy (SB-38).
     #[serde(default)]
     pub rejected: Vec<RejectedConstraint>,

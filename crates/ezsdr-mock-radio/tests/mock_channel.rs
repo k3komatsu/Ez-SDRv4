@@ -273,8 +273,7 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
         constraints.push((key("radio.rx.c0.stream"), Constraint::Eq { value: Scalar::Int(0) }));
     }
     let requested = Requested { resource: rid(&id), constraints: constraints.into_iter().collect() };
-    let fragment =
-        Fragment { id: Ident::parse(options.fragment).unwrap(), instance: module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": requested }), after: Vec::new() };
+    let fragment = Fragment { id: Ident::parse(options.fragment).unwrap(), instance: module_ref(), role: Role::Provider, content: json!({ "selector": {}, "requested": requested }) };
     let report = mock.prepare(&fragment, ctx)?;
     Ok(Radio { mock, id, report, events, actions, link, link16, _link1: link1 })
 }

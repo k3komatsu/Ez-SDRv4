@@ -491,7 +491,6 @@ fn ma_12_prepare_matches_coerce() {
             "selector": {},
             "requested": serde_json::to_value(&request).expect("serialises"),
         }),
-        after: Vec::new(),
     };
     let report = p.prepare(&fragment, h.ctx()).expect("prepares");
     // MA-12/SB-44's whole content is the equality: a dry run and a real run must
@@ -509,8 +508,7 @@ fn ma_12_prepare_that_disagrees_with_coerce_is_visible() {
     let request = Requested { resource: rid("radio"), constraints: [(key("test.grid"), Constraint::Eq { value: Scalar::try_from(19.5).unwrap() })].into_iter().collect() };
     let from_coerce = p.coerce(&request).expect("coerces");
     let h = Harness::new(TestSubmitter::new());
-    let fragment =
-        ezsdr_kernel::plan::Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: Role::Provider, content: serde_json::to_value(&request).expect("serialises"), after: Vec::new() };
+    let fragment = ezsdr_kernel::plan::Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: Role::Provider, content: serde_json::to_value(&request).expect("serialises") };
     let report = p.prepare(&fragment, h.ctx()).expect("prepares");
     assert_ne!(report.coercions, from_coerce.coercions, "MA-12 would catch this Provider");
 }
@@ -562,7 +560,7 @@ fn ma_07_lifecycle_order_and_cleanup() {
     for phase in [FailAt::Prepare, FailAt::Arm, FailAt::Start] {
         let mut p = TestProvider::new("radio", 2).failing_at(phase);
         let h = Harness::new(TestSubmitter::new());
-        let fragment = ezsdr_kernel::plan::Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: Role::Provider, content: serde_json::Value::Null, after: Vec::new() };
+        let fragment = ezsdr_kernel::plan::Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: Role::Provider, content: serde_json::Value::Null };
         let mut failed = false;
         failed |= p.prepare(&fragment, h.ctx()).is_err();
         if !failed {
@@ -979,19 +977,32 @@ fn resource_link_result(case: &str, producer_domains: &[u32], consumer_domains: 
 #[test]
 fn ma_39_resource_endpoint_domain_sets_use_one_rule() {
     for case in ["resource_component", "component_resource", "resource_resource", "resource_sink"] {
-        assert!(resource_link_result(case, &[1], &[1], &[]).is_ok(), "{case}: same domain");
+        assert!(resource_link_result(case, &[1], &[1], &[(1, 1)]).is_ok(), "{case}: same domain");
         assert!(resource_link_result(case, &[1], &[2], &[(1, 2)]).is_ok(), "{case}: selected Link");
-        assert!(resource_link_result(case, &[1], &[2], &[(2, 1)]).is_ok(), "{case}: symmetric Link");
         assert!(resource_link_result(case, &[1], &[2], &[]).is_err(), "{case}: impossible");
         if matches!(case, "component_resource" | "resource_resource" | "resource_sink") {
             assert!(resource_link_result(case, &[1], &[2, 3], &[(1, 3)]).is_ok(), "{case}: a later consumer is reachable");
-            assert!(resource_link_result(case, &[1], &[1, 2], &[]).is_ok(), "{case}: an equal consumer satisfies the producer");
+            assert!(resource_link_result(case, &[1], &[1, 2], &[(1, 1)]).is_ok(), "{case}: an equal consumer satisfies the producer");
         }
         if case != "component_resource" {
             assert!(resource_link_result(case, &[0, 1], &[2], &[(0, 2)]).is_err(), "{case}: every producer domain must connect");
             let consumers = if case == "resource_component" { &[2][..] } else { &[2, 3][..] };
             let connects = if case == "resource_component" { &[(0, 2), (1, 2)][..] } else { &[(0, 2), (1, 3)][..] };
             assert!(resource_link_result(case, &[0, 1], consumers, connects).is_ok(), "{case}: every producer reaches some consumer");
+        }
+    }
+}
+
+#[test]
+fn ma_39_a_link_carries_only_the_ordered_pairs_it_declares() {
+    for case in ["resource_component", "component_resource", "resource_resource", "resource_sink"] {
+        // Domain 0 is host memory, domain 1 a device's.
+        let reversed = resource_link_result(case, &[1], &[0], &[(0, 1)]).expect_err("a one-way Link refuses the reverse");
+        assert!(reversed.message.ends_with("pairs [(local:mem#1, local:mem#0)]; it declares [(local:mem#0, local:mem#1)]"), "{case}: {reversed}");
+        assert!(resource_link_result(case, &[1], &[1], &[(0, 0)]).is_err(), "{case}: a host-to-host Link refuses device to device");
+        assert!(resource_link_result(case, &[1], &[1], &[]).is_err(), "{case}: equal domains pass no unasked");
+        for (from, to) in [(0, 1), (1, 0)] {
+            assert!(resource_link_result(case, &[from], &[to], &[(0, 1), (1, 0)]).is_ok(), "{case}: both declared admit {from} to {to}");
         }
     }
 }
@@ -1373,13 +1384,12 @@ fn ma_39_a_cross_domain_link_inside_one_island_needs_a_registered_link() {
     let err = admit_islands(&ctx).expect_err("two domains, no Link");
     assert!(err.message.contains("no registered Link descriptor"), "{err}");
 
-    // A Link that joins the pair admits it — and the check is symmetric, so a Link
-    // declaring the reverse direction serves as well.
-    for connects in [vec![(MemoryDomainId::local(0), MemoryDomainId::local(1))], vec![(MemoryDomainId::local(1), MemoryDomainId::local(0))]] {
-        let joined = [(selected.clone(), descriptor(connects))].into_iter().collect();
-        let ctx = IslandContext { links: &joined, ..ctx_clone(&ctx) };
-        admit_islands(&ctx).expect("a registered Link joins the two domains");
-    }
+    // A Link that declares the pair (producer domain 0, consumer domain 1) admits it; the reverse pair does not.
+    let forward = [(selected.clone(), descriptor(vec![(MemoryDomainId::local(0), MemoryDomainId::local(1))]))].into_iter().collect();
+    admit_islands(&IslandContext { links: &forward, ..ctx_clone(&ctx) }).expect("a registered Link joins the two domains");
+    let backward = [(selected.clone(), descriptor(vec![(MemoryDomainId::local(1), MemoryDomainId::local(0))]))].into_iter().collect();
+    let err = admit_islands(&IslandContext { links: &backward, ..ctx_clone(&ctx) }).expect_err("the reverse pair");
+    assert!(err.message.contains("pairs [(local:mem#0, local:mem#1)]; it declares [(local:mem#1, local:mem#0)]"), "{err}");
 
     // Another version of the same Module id joining the pair cannot satisfy this
     // placement: the profile's selected Module version is the one whose descriptor
@@ -1427,22 +1437,18 @@ fn ma_39_a_cross_domain_link_inside_one_island_needs_a_registered_link() {
         d.policies.push(BackPressure::DropOldest);
         [(selected.clone(), d)].into_iter().collect::<BTreeMap<_, _>>()
     };
-    let joins_0_1 = both(vec![(MemoryDomainId::local(0), MemoryDomainId::local(1))]);
-    let feed_ctx = |sinks| IslandContext { links: &joins_0_1, link_placements: &with_feed, feed_links: &feeds, sinks, ..ctx_clone(&ctx) };
-    admit_islands(&feed_ctx(&host_sink)).expect("the Link joins domain 1 to the Sink's domain 0");
+    // `a` (domain 0) to `b` (domain 1), then `b`'s feed to the Sink.
+    let joined = both(vec![(MemoryDomainId::local(0), MemoryDomainId::local(1)), (MemoryDomainId::local(1), MemoryDomainId::local(0))]);
+    let feed_ctx = |links, sinks| IslandContext { links, link_placements: &with_feed, feed_links: &feeds, sinks, ..ctx_clone(&ctx) };
+    admit_islands(&feed_ctx(&joined, &host_sink)).expect("the Link carries domain 1 to the Sink's domain 0");
     let gpu_sink: BTreeMap<Ident, SinkDescriptor> = [(id("rec"), sink_in(2))].into_iter().collect();
-    let err = admit_islands(&feed_ctx(&gpu_sink)).expect_err("no selected Link joins domain 1 to a Sink reading domain 2");
+    let err = admit_islands(&feed_ctx(&joined, &gpu_sink)).expect_err("no selected Link joins domain 1 to a Sink reading domain 2");
     assert!(err.message.contains("output rec's Sink reads"), "{err}");
     let same: BTreeMap<Ident, SinkDescriptor> = [(id("rec"), sink_in(1))].into_iter().collect();
-    // The selected Link joins 0↔1 only, which does not join domain 1 to a Sink
-    // reading domain 1; what admits the feed is the shared domain itself.
-    admit_islands(&feed_ctx(&same)).expect("a Sink reading the producer's own domain needs no join");
-    // The Link declares only (0, 1): `a` (domain 0) feeding a Sink reading domain 1
-    // is joined in the declared direction, the case above in the reverse one.
-    let forward_feeds = vec![(PortRef { component: id("a"), port: id("out") }, PortRef { component: id("rec"), port: id("in") }, BackPressure::DropOldest)];
-    let forward_placed = vec![place(&selected, ("a", "out"), ("b", "in")), place(&selected, ("a", "out"), ("rec", "in"))];
-    let reads_1: BTreeMap<Ident, SinkDescriptor> = [(id("rec"), sink_in(1))].into_iter().collect();
-    admit_islands(&IslandContext { feed_links: &forward_feeds, link_placements: &forward_placed, ..feed_ctx(&reads_1) }).expect("joined in the Link's declared direction");
+    // A shared domain is a pair like any other: (1, 1) must be declared.
+    admit_islands(&feed_ctx(&joined, &same)).expect_err("equal domains are not asked for free");
+    let with_same = both(vec![(MemoryDomainId::local(0), MemoryDomainId::local(1)), (MemoryDomainId::local(1), MemoryDomainId::local(1))]);
+    admit_islands(&feed_ctx(&with_same, &same)).expect("(1, 1) is declared");
 }
 
 /// SB-22e, MA-33: exactly one registered version satisfies a requirement, or it is refused.

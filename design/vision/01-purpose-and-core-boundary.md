@@ -329,7 +329,7 @@ Smart Antenna Provider
 
 > **Modules communicate only through Kernel-defined Resources, Ports, Events, Actions, Capabilities and DataContracts.**
 
-This is essential for Mock substitution. Binding to a sub-resource of another Module's device (a USRP GPIO bank used by a smart-antenna Plugin) is resolved by the Core through a generic capability and is not a cross-module dependency (§39).
+This is essential for Mock substitution. Binding to a sub-resource of another Module's device (a USRP GPIO bank used by a smart-antenna Plugin) is a Spec resource bound to a sub-resource of that device's instance and is not a cross-module dependency; how a peripheral is given it comes with the Peripheral Vocabulary after v4.0 (§39).
 
 ---
 

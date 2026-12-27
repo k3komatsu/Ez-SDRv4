@@ -1,11 +1,11 @@
-//! Matches resource requests against bound Provider capabilities (SB-6, SB-34, SB-36).
+//! Matches resource requests against bound Provider capabilities (SB-6, SB-34).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::binding::{AdmissionResult, PreviewedCoercion, Violation, satisfies};
 use crate::id::ResourceId;
 use crate::module_api::{Provider, Requested, Resource};
-use crate::spec::{Ident, Key, Namespace, RejectedConstraint, ResourceReq, SpecError, SubResourceReq, Value};
+use crate::spec::{Ident, Key, Namespace, RejectedConstraint, ResourceReq, SpecError, Value};
 
 use super::CompileInputs;
 
@@ -42,10 +42,6 @@ pub(super) fn pick_node<'a>(tree: &'a Resource, name: &Ident, req: &ResourceReq,
         return Err(SpecError::NodeAlreadyBound { node: n.id.to_string(), first, second: name.clone() });
     }
     Err(SpecError::NoSingleInstance { name: name.clone(), constraint: format!("kind {}", req.kind) })
-}
-
-pub(super) fn need_satisfied(need: &SubResourceReq, node: &Resource) -> bool {
-    need.requires.iter().all(|(k, c)| node.capabilities.get(k).is_some_and(|cap| satisfies(c, cap).unwrap_or(false)))
 }
 
 /// SB-2 and SB-6: a value the Provider reports is a value a key carries, so a

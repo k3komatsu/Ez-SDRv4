@@ -508,7 +508,7 @@ In `crates/ezsdr-kernel/tests/coordinator.rs` unless named. Each is described by
 | `kc_11_an_island_gets_exactly_its_components` | two Islands, three components | each Executor's `components` is its own two or one | KC-11, MA-19a |
 | `kc_12_a_prepare_failure_stops_the_loop_and_cleans_up_what_was_prepared` | the second of three fragments fails | the third is never prepared; the first two are cleaned up; `Failed { prepare }`, its reason beginning `"KC-12: fragment b: "` | KC-12, MA-7, SB-42 |
 | `kc_14_an_arm_failure_is_failed_arm` | a double failing in `arm` | `Failed { arm }`; the double was stopped and cleaned up | KC-14, MA-7 |
-| `kc_13_arm_and_start_follow_instance_order_cleanup_reverses_it` | `b arm_after a`, `c` unrelated | arm `a, b, c`; cleanup `c, b, a` | KC-13, RS-8 |
+| `kc_13_arm_and_start_follow_instance_order_cleanup_reverses_it` | `ezsdr.arm_order` `a` before `b`, `c` unrelated | arm `a, b, c`; cleanup `c, b, a` | KC-13, RS-8 |
 | `kc_15_t0_is_arm_end_plus_the_lead` | `ezsdr.time: { class: simulation, start_lead_ns: 2_000_000 }` (MA-41 refuses a section without `class`) | `start_instant()` is 2 000 000 ticks after the arm instant | KC-15, KA-8 |
 | `kc_18_a_start_failure_is_failed_arm` | a double failing in `start` | `Failed { arm }`; `Running` never appears in the transitions | KC-18 |
 | `kc_15_a_component_clock_does_not_move_t0` (device_paced) | a stream clock of ratio 2 and a port clock of 3; now 7, lead 1 | T0 is 8, not 12 | KC-15 |
@@ -684,3 +684,4 @@ The threaded driver for RealtimeEmulation. Replay. A Sink completion signal (K12
 | 2026-12-27 | KC-9 | the record of one hash states a `contract` only where every use agrees; a copied capture carries it | pre-freeze finding, owner 2026-12-27 |
 | 2026-12-27 | KC-4, KC-10, KC-37a, KC-45 | grouping, Links and the Manifest use the resolved Module; `components` is what was reported | pre-freeze review A7, owner 2026-12-27 |
 | 2026-12-27 | §3, §4, KC-1, KC-5, KC-28, KC-29, KC-29b, KC-33, KC-35, KC-36, KC-37a, KC-45, KC-46, KC-46b, §12 | the Lease went: `connect` takes none, `check_lease` and the data thread's expiry check are gone, KC-35 withdrawn; a disconnect still ends the Run `Stopped { client_disconnect }`; `Release` went and the cleanup step is `write_manifest` | pre-freeze review A10, owner 2026-12-27 |
+| 2026-12-27 | §12 | the arm-order test row states its order in `ezsdr.arm_order`; `arm_after` is gone | pre-freeze review A19, owner 2026-12-27 |

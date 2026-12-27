@@ -8,9 +8,8 @@ use crate::spec::{Ident, SpecError};
 /// Orders fragments by their dependency edges, breaking ties by `Ident` so that a
 /// plan is deterministic. A cycle is `ArmCycle`.
 ///
-/// Dependency edges come from the explicit `ezsdr.arm_order` section and from each
-/// Provider instance's declared `arm_after`, which is how the device that sources
-/// PPS is armed before the devices that consume it.
+/// Dependency edges come from the explicit `ezsdr.arm_order` section, which is how
+/// the device that sources PPS is armed before the devices that consume it.
 ///
 /// Rule: SB-39, decision B6.
 pub fn arm_order(nodes: &[Ident], edges: &[(Ident, Ident)]) -> Result<Vec<Ident>, SpecError> {

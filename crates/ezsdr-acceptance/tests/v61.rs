@@ -85,7 +85,6 @@ fn v61_04_pps_source_is_armed_first_and_streams_align() {
     pps["selector"]["id"] = json!("pps");
     let mut follow = radio;
     follow["selector"]["id"] = json!("follow");
-    follow["selector"]["arm_after"] = json!(["pps"]);
     let mut rec_pps = recorder.clone();
     rec_pps["selector"]["dir"] = json!(temp.0.join("rec-pps").to_string_lossy().to_string());
     let mut rec_follow = recorder;
@@ -99,6 +98,8 @@ fn v61_04_pps_source_is_armed_first_and_streams_align() {
     second_link["from"]["component"] = json!("follow");
     second_link["to"]["component"] = json!("rec");
     profile["placements"]["links"] = json!([first_link, second_link]);
+    // "follow" sorts before "pps": only the section puts the PPS source first.
+    profile["environment"]["ezsdr.arm_order"] = json!([{ "before": "pps", "after": "follow" }]);
 
     let radio_resource = json!({
         "kind": "radio.device",

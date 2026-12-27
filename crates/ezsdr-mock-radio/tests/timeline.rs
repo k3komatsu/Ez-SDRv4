@@ -622,7 +622,6 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
         instance: module,
         role: Role::Provider,
         content: serde_json::json!({ "selector": {}, "requested": Requested { resource: rid("mock"), constraints: constraints.into_iter().collect() } }),
-        after: Vec::new(),
     };
     let report = mock.prepare(&fragment, ctx).unwrap();
     mock.arm().unwrap();

@@ -410,7 +410,6 @@ impl UhdRadio {
             tree,
             fidelity: device.fidelity(),
             driving: Driving { stepped: false },
-            arm_after: Vec::new(),
             min_command_lead,
             sections,
         };
@@ -1138,7 +1137,6 @@ mod tests {
             instance: crate::module_ref(),
             role: Role::Provider,
             content: json!({ "selector": {}, "requested": Requested { resource: ResourceId::parse("usrp").unwrap(), constraints: BTreeMap::new() } }),
-            after: Vec::new(),
         };
         radio.prepare(&fragment, ctx).unwrap();
         radio.prepared.as_ref().unwrap().core.resume_margin()

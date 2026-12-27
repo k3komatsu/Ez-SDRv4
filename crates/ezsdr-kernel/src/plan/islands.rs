@@ -43,8 +43,8 @@ pub struct IslandContext<'a> {
 /// or the Executor's kind, `impl.kind` is among its `impl_kinds`, and the memory
 /// domain its Island states for it is among its `memory_domains`; every data link —
 /// graph link or output feed — has exactly one `LinkPlacement` naming its ends, whose
-/// selected descriptor supports its policy and each producer domain reaches at least
-/// one consumer domain directly or through its selected Link; MA-22's cycle rule; and
+/// selected descriptor supports its policy and declares, for each producer domain, the
+/// ordered pair to at least one consumer domain; MA-22's cycle rule; and
 /// an Island with an `rt_policy` requires a declared budget on every component.
 ///
 /// Admission **rejects**; it never creates, merges or moves an Island, and a
@@ -132,8 +132,8 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
     let edges: Vec<(Ident, Ident)> = ctx.graph_links.iter().map(|(from, to, _)| (from.component.clone(), to.component.clone())).collect();
     super::graph::check_cycles(&nodes, &edges)?;
 
-    // Every producer domain must reach at least one consumer domain, directly or
-    // through the selected Link (MA-39); component domains come from their Islands.
+    // Every producer domain must reach at least one consumer domain through a pair the
+    // selected Link declares (MA-39); component domains come from their Islands.
     let domains: BTreeMap<&Ident, MemoryDomainId> = ctx.islands.iter().flat_map(|island| &island.components).map(|entry| (&entry.component, entry.memory_domain)).collect();
     let endpoint_domains = |r: &PortRef| ctx.resource_domains.get(&r.component).cloned().or_else(|| domains.get(&r.component).map(|domain| vec![*domain]));
     // One reachability rule for graph links and Sink feeds (MA-39, D31/D81).
@@ -156,9 +156,13 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
             } else {
                 format!("{}:{} has consumer domains [{}]", to.component, to.port, consumer.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))
             };
+            let pairs = |pairs: &mut dyn Iterator<Item = (MemoryDomainId, MemoryDomainId)>| pairs.map(|(a, b)| format!("({a}, {b})")).collect::<Vec<_>>().join(", ");
             return Err(ModuleError::rejected(format!(
-                "MA-39: {producer_label} and {consumer_label}; selected Link Module {} {} does not connect them for every producer domain",
-                placement.id, placement.version
+                "MA-39: {producer_label} and {consumer_label}; selected Link Module {} {} does not connect them: for every producer domain it needs one of the (producer, consumer) pairs [{}]; it declares [{}]",
+                placement.id,
+                placement.version,
+                pairs(&mut producer.iter().flat_map(|p| consumer.iter().map(move |c| (*p, *c)))),
+                pairs(&mut descriptor.connects.iter().copied())
             )));
         }
     }
@@ -166,5 +170,5 @@ pub fn admit_islands(ctx: &IslandContext<'_>) -> Result<(), ModuleError> {
 }
 
 fn domains_connect(producers: &[MemoryDomainId], consumers: &[MemoryDomainId], connects: &[(MemoryDomainId, MemoryDomainId)]) -> bool {
-    producers.iter().all(|producer| consumers.iter().any(|consumer| producer == consumer || connects.iter().any(|(a, b)| (a == producer && b == consumer) || (a == consumer && b == producer))))
+    producers.iter().all(|producer| consumers.iter().any(|consumer| connects.contains(&(*producer, *consumer))))
 }

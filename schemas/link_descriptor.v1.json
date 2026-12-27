@@ -110,7 +110,7 @@
   "description": "What a Link declares. `connects` is the input to the memory-domain reachability\ncheck of MA-39, and `policies` to the selection check of SB-25; `cross_process:\ntrue` is refused in v4.0 (MA-28). The Kernel never plans a transfer (SB-40).",
   "properties": {
     "connects": {
-      "description": "Memory-domain pairs it joins (MA-39).",
+      "description": "The ordered `(producer, consumer)` memory-domain pairs it carries; an equal pair is declared like any other (MA-39).",
       "items": {
         "maxItems": 2,
         "minItems": 2,

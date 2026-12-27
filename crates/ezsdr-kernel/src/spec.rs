@@ -665,17 +665,6 @@ pub struct RejectedConstraint {
 
 // ---------------------------------------------------------------- the envelope
 
-/// A capability this resource needs from somewhere, possibly another instance (SB-36).
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubResourceReq {
-    /// The kind of node that can satisfy it.
-    pub kind: Namespace,
-    /// What it must declare.
-    #[serde(default)]
-    pub requires: BTreeMap<Key, Constraint>,
-}
-
 /// What a Spec requires of one resource, and nothing about how it is met.
 ///
 /// Direction-asymmetric requests are expressed as distinct keys under the
@@ -691,9 +680,6 @@ pub struct ResourceReq {
     /// Per-key constraints (SB-12).
     #[serde(default)]
     pub requires: BTreeMap<Key, Constraint>,
-    /// Capabilities this resource needs from elsewhere (SB-36).
-    #[serde(default)]
-    pub needs: BTreeMap<Ident, SubResourceReq>,
     /// Namespaced opaque content (SB-20).
     #[serde(default)]
     pub extensions: BTreeMap<Namespace, serde_json::Value>,
@@ -891,16 +877,7 @@ pub struct ExperimentSpec {
 /// (SB-9).
 pub(crate) const SPEC_TOP_LEVEL: &[&str] = &["version", "requirements", "resources", "inputs", "graph", "schedule", "outputs", "policies", "extensions"];
 
-/// Field names a Spec may not carry at any depth outside `extensions` and any
-/// `schema` (D19, D30). A Spec naming an Executor cannot be promoted to a host that
-/// lacks one, which is the regression re-review R21 caught (SB-13, decision B3).
-pub(crate) const PLACEMENT_FIELDS: &[&str] = &["placements", "placement", "executor", "memory_domain", "island"];
-
-/// The one field name SB-13 reports as `EnvironmentInSpec` rather than
-/// `PlacementInSpec` (SB-13).
-pub(crate) const ENVIRONMENT_FIELD: &str = "environment";
-
-/// Why a document was refused (SB-9…SB-13, SB-47).
+/// Why a document was refused (SB-9…SB-12, SB-47).
 #[derive(Clone, PartialEq, Debug)]
 pub enum SpecError {
     /// The version is not one Phase 1 supports; it is never interpreted under a
@@ -914,16 +891,6 @@ pub enum SpecError {
     /// A field outside the closed envelope, or a malformed identifier (SB-9, SB-1).
     UnknownField {
         /// Dotted path to the offending field.
-        path: String,
-    },
-    /// A placement field appeared in a Spec (SB-13).
-    PlacementInSpec {
-        /// Dotted path to it.
-        path: String,
-    },
-    /// An environment field appeared in a Spec (SB-13).
-    EnvironmentInSpec {
-        /// Dotted path to it.
         path: String,
     },
     /// The key's prefix belongs to no Vocabulary the document declares (SB-2).
@@ -1006,12 +973,6 @@ impl fmt::Display for SpecError {
                 write!(f, "document version {found} is not supported (supported: {supported:?})")
             }
             SpecError::UnknownField { path } => write!(f, "unknown field {path:?}"),
-            SpecError::PlacementInSpec { path } => {
-                write!(f, "placement field {path:?} belongs in the BindingProfile, not a Spec")
-            }
-            SpecError::EnvironmentInSpec { path } => {
-                write!(f, "environment field {path:?} belongs in the BindingProfile, not a Spec")
-            }
             SpecError::UnknownKeyPrefix { key } => {
                 write!(f, "key {key:?} has a prefix no declared Vocabulary owns")
             }
@@ -1066,45 +1027,10 @@ pub(crate) fn check_top_level(doc: &serde_json::Value, allowed: &[&str]) -> Resu
     }
 }
 
-/// Scans a Spec for placement and environment field names at any depth outside
-/// `extensions` and any `schema`. A field-name scan rather than a schema check: a
-/// Spec could otherwise carry placement inside a Vocabulary section and still
-/// validate (SB-13, decision B3).
-pub(crate) fn check_no_placement(doc: &serde_json::Value) -> Result<(), SpecError> {
-    fn walk(v: &serde_json::Value, path: &str) -> Result<(), SpecError> {
-        match v {
-            serde_json::Value::Object(map) => {
-                for (k, child) in map {
-                    let here = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
-                    if k == "extensions" || k == "schema" {
-                        // SB-20: `extensions` is opaque, and B3 accepts the residual
-                        // risk. A parameter's `schema` is opaque Vocabulary content
-                        // too (MA-36): scanning it refuses a component whose
-                        // parameter object merely *describes* a property called
-                        // `island`, which B3 never weighed. Raised as finding D19.
-                        continue;
-                    }
-                    if k == ENVIRONMENT_FIELD {
-                        return Err(SpecError::EnvironmentInSpec { path: here });
-                    }
-                    if PLACEMENT_FIELDS.contains(&k.as_str()) {
-                        return Err(SpecError::PlacementInSpec { path: here });
-                    }
-                    walk(child, &here)?;
-                }
-                Ok(())
-            }
-            serde_json::Value::Array(items) => items.iter().enumerate().try_for_each(|(i, child)| walk(child, &format!("{path}[{i}]"))),
-            _ => Ok(()),
-        }
-    }
-    walk(doc, "")
-}
-
 impl ExperimentSpec {
     /// Parses and validates a Spec envelope: the version (SB-10, SB-47), the closed
-    /// top-level set (SB-9), the placement and environment scan (SB-13), and then
-    /// the shapes, which the types hold (SB-4, SB-5).
+    /// top-level set (SB-9), and then the shapes, which the types hold (SB-4, SB-5)
+    /// and which refuse every unknown member.
     ///
     /// v3's `CONSTANTS` and `!COMPUTE(...)` are refused here — by SB-9 as unknown
     /// fields and by SB-4 as values that are not scalars. There is no evaluation
@@ -1112,7 +1038,6 @@ impl ExperimentSpec {
     pub fn from_json(doc: &serde_json::Value) -> Result<ExperimentSpec, SpecError> {
         check_version(doc, &[1])?;
         check_top_level(doc, SPEC_TOP_LEVEL)?;
-        check_no_placement(doc)?;
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })
     }
 
@@ -1202,12 +1127,7 @@ impl ExperimentSpec {
     /// declaration check, so a position the one looks at the other cannot miss
     /// (pre-freeze item 3).
     pub(crate) fn keyed_entries(&self) -> impl Iterator<Item = KeyedEntry<'_>> {
-        let resources = self.resources.values().flat_map(|req| {
-            req.requires
-                .iter()
-                .map(|(key, constraint)| KeyedEntry::Constraint { key, constraint })
-                .chain(req.needs.values().flat_map(|sub| sub.requires.iter().map(|(key, constraint)| KeyedEntry::Constraint { key, constraint })))
-        });
+        let resources = self.resources.values().flat_map(|req| req.requires.iter().map(|(key, constraint)| KeyedEntry::Constraint { key, constraint }));
         let outputs = self.outputs.iter().flat_map(|output| output.params.iter().map(|(key, value)| KeyedEntry::Output { key, value }));
         let coercion = self.policies.coercion.keys().map(|key| KeyedEntry::Coercion { key });
         let schedule = self.schedule.iter().filter_map(|entry| match &entry.action {
@@ -1221,7 +1141,7 @@ impl ExperimentSpec {
 /// One key position of a Spec (pre-freeze item 3).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum KeyedEntry<'a> {
-    /// A resource's `requires`, or one of its `needs`' `requires` (SB-12, SB-36).
+    /// A resource's `requires` (SB-12).
     Constraint {
         /// The key.
         key: &'a Key,

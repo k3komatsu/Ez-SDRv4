@@ -291,7 +291,7 @@ fn declare_vocabulary_of(spec: &mut ExperimentSpec, registry: &ModuleRegistry, k
 
 /// What a Session adds to its implicit Spec at `connect`: the four Spec members a Session may state, in one closed document (RS-12a, KC-1). It carries
 /// no `resources`, `schedule`, `outputs` or `requirements` (the derivation owns the first three; `requirements` follows from the keys), and no placement
-/// (SB-13): an Island is the BindingProfile's.
+/// (SB-9): an Island is the BindingProfile's.
 ///
 /// Rule: RS-12a, SB-22c.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -316,11 +316,10 @@ pub struct SessionSpec {
 const SESSION_SPEC_TOP_LEVEL: &[&str] = &["version", "graph", "inputs", "policies", "extensions"];
 
 impl SessionSpec {
-    /// Parses a `session_spec` document as a Spec is parsed: the version (SB-10), the closed top-level set (SB-9), the placement scan (SB-13), then the shapes.
+    /// Parses a `session_spec` document as a Spec is parsed: the version (SB-10), the closed top-level set (SB-9), then the shapes.
     pub fn from_json(doc: &serde_json::Value) -> Result<SessionSpec, SpecError> {
         crate::spec::check_version(doc, &[1])?;
         crate::spec::check_top_level(doc, SESSION_SPEC_TOP_LEVEL)?;
-        crate::spec::check_no_placement(doc)?;
         serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })
     }
 }
@@ -448,7 +447,7 @@ mod tests {
     fn minimal_spec() -> ExperimentSpec {
         let mut spec = ExperimentSpec { version: 1, ..ExperimentSpec::default() };
         spec.requirements.vocabularies = vec![crate::spec::VocabularyReq { id: ns("test"), major: 1 }];
-        spec.resources.insert(id("radio"), ResourceReq { kind: ns("test.device"), requires: BTreeMap::new(), needs: BTreeMap::new(), extensions: BTreeMap::new() });
+        spec.resources.insert(id("radio"), ResourceReq { kind: ns("test.device"), requires: BTreeMap::new(), extensions: BTreeMap::new() });
         spec
     }
 

@@ -375,13 +375,8 @@ impl Harness {
         if mock.instance().tree.capabilities.contains_key(&key("radio.rx.c0.stream")) && !constraints.iter().any(|(name, _)| *name == "radio.rx.c0.stream") {
             constraints.push(("radio.rx.c0.stream", eq(Scalar::from(0))));
         }
-        let fragment = Fragment {
-            id: Ident::parse("radio").unwrap(),
-            instance: module_ref(),
-            role: Role::Provider,
-            content: serde_json::json!({ "selector": {}, "requested": request(&constraints) }),
-            after: Vec::new(),
-        };
+        let fragment =
+            Fragment { id: Ident::parse("radio").unwrap(), instance: module_ref(), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": request(&constraints) }) };
         let prepared = mock.prepare(&fragment, ctx)?;
         Ok(Self { mock, clocks, auth, events, actions, link, effective: prepared.effective, prepare_coercions: prepared.coercions })
     }
@@ -515,13 +510,12 @@ fn mr_02_from_binding_refusals() {
     });
     assert!(MockRadio::from_binding(&b).err().unwrap().message.starts_with("MR-2: "));
     b = binding("ideal");
-    b.selector.insert(Ident::parse("arm_after").unwrap(), Value::List(vec![Scalar::from(4)]));
-    assert!(MockRadio::from_binding(&b).err().unwrap().message.starts_with("MR-2: "));
+    b.selector.insert(Ident::parse("arm_after").unwrap(), Value::List(vec![Scalar::from("pps")]));
+    assert_eq!(MockRadio::from_binding(&b).err().unwrap().message, "MR-2: unsupported selector key `arm_after`");
     // `ideal` uses layout counts from the selector; absent counts default to one RX and no TX.
     b = binding("ideal");
     let defaults = MockRadio::from_binding(&b).unwrap();
     assert_eq!(defaults.instance().id, rid("mock"));
-    assert_eq!(defaults.instance().arm_after, Vec::<ResourceId>::new());
     assert_eq!(defaults.instance().tree.capabilities[&key("radio.rx.c0.stream")], ezsdr_kernel::spec::CapabilityValue::Range { min: Scalar::from(-1), max: Scalar::from(1) });
     b.selector.remove(&Ident::parse("rx").unwrap());
     b.selector.remove(&Ident::parse("tx").unwrap());
@@ -802,7 +796,6 @@ fn mr_04_instance() {
     let radio = MockRadio::from_binding(&binding("x3xx")).unwrap();
     assert!(radio.instance().driving.stepped);
     assert_eq!(radio.instance().min_command_lead.unwrap().ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap(), 5_000_000);
-    assert_eq!(radio.instance().arm_after, Vec::<ResourceId>::new());
     let ideal = MockRadio::from_binding(&binding("ideal")).unwrap();
     assert!(ideal.instance().min_command_lead.is_none());
 }
@@ -920,7 +913,6 @@ fn mr_07_prepare_cases() {
         instance: module_ref(),
         role: Role::Provider,
         content: serde_json::json!({ "selector": {}, "requested": request(&[("radio.rx.c0.stream", eq(Scalar::from(-1))), ("radio.tx.c0.stream", eq(Scalar::from(-1)))]) }),
-        after: Vec::new(),
     };
     let result = second.mock.prepare(&fragment, context);
     let Err(error) = result else { panic!("a second prepare was accepted") };
