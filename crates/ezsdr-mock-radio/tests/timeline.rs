@@ -603,7 +603,7 @@ fn run(profile: &str, sequence: &LayoutSequence) -> Record {
     ezsdr_sim::register(&mut registry, &mut checks, &mut kinds).unwrap();
     let all = kinds.kinds();
     let pairs: Vec<_> = ["mock", "mock/rx/s0", "mock/rx/s1", "mock/tx/s0", "mock/tx/s1"].iter().flat_map(|s| all.iter().map(move |k| (node_src(s), k.clone()))).collect();
-    let events = Arc::new(EventCollector::new(&pairs, &all, 4096, &Policy::default()));
+    let events = Arc::new(EventCollector::new(&pairs, &all, 4096, &Policy::default()).decoding(&kinds));
     let actions = Arc::new(Queue::default());
     let links = [Arc::new(Headers::default()), Arc::new(Headers::default())];
     let faults: Vec<_> = sequence.faults.iter().map(|(at, fault)| serde_json::json!({ "at_ns": at, "fault": name(*fault), "target": "radio" })).collect();

@@ -303,13 +303,20 @@ pub fn vocabulary() -> VocabularyDescriptor {
     }
 }
 
-/// Registers the descriptor, RF-envelope check and event kinds in RM-1 order (RM-1).
+/// `radio.RX_OVERFLOW`'s hot-path decoder (RM-24, RS-32d).
+fn decode_rx_overflow(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    payloads::RxOverflowPayload::from_hot(bytes).and_then(|payload| serde_json::to_value(payload).map_err(|error| error.to_string()))
+}
+
+/// Registers the descriptor, RF-envelope check, event kinds and hot-path decoder in RM-1 order (RM-1).
 pub fn register(registry: &mut ModuleRegistry, checks: &mut AdmissionCheckRegistry, kinds: &mut EventKindRegistry) -> Result<(), ModuleError> {
     registry.register_vocabulary(vocabulary())?;
     checks.register(Arc::new(RfEnvelopeCheck));
     for kind in radio_event_kinds() {
         kinds.register(Some(radio_namespace().clone()), kind).map_err(|error| ModuleError::rejected(format!("RM-1: {error}")))?;
     }
+    let overflow = EventKind::parse(kinds::RX_OVERFLOW).expect("a declared radio event kind is valid");
+    kinds.register_hot_decoder(Some(radio_namespace().clone()), &overflow, decode_rx_overflow).map_err(|error| ModuleError::rejected(format!("RM-1: {error}")))?;
     Ok(())
 }
 
@@ -702,14 +709,6 @@ pub mod payloads {
         pub lost: u64,
     }
 
-    /// `RX_OVERFLOW`'s payload as a Manifest holds it when a Provider emitted it on the
-    /// hot path: the Kernel's drain turns the record's bytes into this array (RS-34).
-    /// Its schema gives a Manifest reader the shape; RM-24 gives the layout, which only
-    /// the Radio Model's own reader interprets.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
-    #[serde(transparent)]
-    pub struct RxOverflowHotPayload(pub [u8; RX_OVERFLOW_HOT_BYTES]);
-
     impl RxOverflowPayload {
         /// The hot-path form: the cause byte (0 overrun, 1 sequence), then `lost` as a
         /// little-endian u64 (RM-24). The Vocabulary owns this layout; the Kernel only queues
@@ -736,22 +735,12 @@ pub mod payloads {
             Ok(RxOverflowPayload { cause, lost })
         }
 
-        /// Reads a delivered event's payload in either form: RM-11's object from the
-        /// control path, or the array of byte values the Kernel's drain makes of a
-        /// hot-path record (RM-24, RS-34).
+        /// Reads a delivered event's payload, RM-11's object (RM-24, RS-32d).
         pub fn from_payload(payload: &serde_json::Value) -> Result<RxOverflowPayload, String> {
-            match payload {
-                serde_json::Value::Array(values) => {
-                    let bytes = values
-                        .iter()
-                        .map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok()))
-                        .collect::<Option<Vec<u8>>>()
-                        .ok_or_else(|| "RM-24: the hot-path form holds byte values only".to_owned())?;
-                    RxOverflowPayload::from_hot(&bytes)
-                }
-                serde_json::Value::Object(_) => serde_json::from_value(payload.clone()).map_err(|error| format!("RM-24: {error}")),
-                _ => Err("RM-24: a payload is an object or an array of bytes".to_owned()),
+            if !payload.is_object() {
+                return Err("RM-24: a payload is an object".to_owned());
             }
+            serde_json::from_value(payload.clone()).map_err(|error| format!("RM-24: {error}"))
         }
     }
 
@@ -903,11 +892,10 @@ pub mod payloads {
     }
 }
 
-/// Generates the thirteen committed Radio Model schemas (RM-20, RM-22, RM-24, RM-35).
+/// Generates the twelve committed Radio Model schemas (RM-20, RM-22, RM-35).
 pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     use payloads::{
-        AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowHotPayload, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorPayload,
-        TxUnderflowPayload,
+        AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorPayload, TxUnderflowPayload,
     };
 
     fn of<T: JsonSchema>() -> serde_json::Value {
@@ -918,7 +906,6 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
         ("envelope", of::<RadioEnvelope>()),
         ("measurement", of::<measurement::Record>()),
         ("rx_overflow_payload", of::<RxOverflowPayload>()),
-        ("rx_overflow_hot_payload", of::<RxOverflowHotPayload>()),
         ("rx_unread_payload", of::<RxUnreadPayload>()),
         ("time_error_payload", of::<TimeErrorPayload>()),
         ("late_command_payload", of::<LateCommandPayload>()),

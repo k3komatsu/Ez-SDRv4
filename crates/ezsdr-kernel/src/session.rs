@@ -99,7 +99,7 @@ pub enum Outcome {
     /// It passed every check and was dispatched (RS-16); one the end discarded before
     /// its Module received it is also in the termination's `undelivered`.
     Admitted {
-        /// What was coerced, including RS-19's "as soon as possible" (SB-44).
+        /// What was coerced (SB-44).
         #[serde(default)]
         coercions: Vec<Coercion>,
         /// Non-fatal notes (SB-46).
@@ -108,6 +108,9 @@ pub enum Outcome {
         /// The Kernel Actions it compiled to (RS-14).
         #[serde(default)]
         dispatched: Vec<ActionId>,
+        /// The instant the Kernel chose for an Action that named none, as its Module received it (RS-19); absent, and not written, otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<TimePoint>,
     },
     /// It was refused and never reached the real-time path (RS-16).
     Rejected {
@@ -146,8 +149,6 @@ pub(crate) struct Compiled {
     pub(crate) items: Vec<crate::event::PendingAction>,
     /// The Run operation it is instead (RS-14).
     pub(crate) control: Option<ControlOp>,
-    /// RS-19's record of an "as soon as possible" that was resolved (RS-19).
-    pub(crate) coercions: Vec<Coercion>,
     /// Whether the Action has no `at` and the Kernel chose its instant (RS-19): every item it compiles to is untimed.
     pub(crate) untimed: bool,
 }
@@ -183,9 +184,7 @@ pub(crate) enum ControlOp {
 /// It therefore needs no `ExperimentSpec`: the class it used to read from one is
 /// admission's own declaration reference.
 ///
-/// `earliest` is the instant an untimed `Vocabulary` action is admitted at: the
-/// applied time is recorded as a coercion of the requested "as soon as possible"
-/// (RS-19).
+/// `earliest` is the instant an untimed `Vocabulary` action is admitted at (RS-19).
 ///
 /// Rule: RS-13a, RS-14, RS-19, RS-50.
 pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earliest: TimePoint, waveform: Option<crate::manifest::InputRef>) -> Result<Compiled, Vec<Violation>> {
@@ -194,9 +193,8 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
     match action {
         SessionAction::SetParameter { target, key, value, at } => {
             // RS-19: the caller's instant goes on as it is. Without one the Action carries
-            // none either and the class applies it at its first permitted instant; no
-            // coercion is recorded, unlike the `Vocabulary` path below, which resolves an
-            // absent `at`.
+            // none either and the class applies it at its first permitted instant, unlike
+            // the `Vocabulary` path below, which resolves an absent `at`.
             //
             // RS-52 (item 3): no class is read here. The declaration is read at
             // admission, so a target that is undeclared or fixed is refused by
@@ -209,15 +207,6 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                 Some(t) => *t,
                 None => {
                     out.untimed = true;
-                    // RS-19: the applied time is recorded as a coercion of the
-                    // requested "as soon as possible", in the caller's own domain.
-                    let ticks = earliest.ticks_in(earliest.domain()).unwrap_or_default(); // own domain: RS-19 records the caller's instant
-                    out.coercions.push(Coercion {
-                        key: Key::parse("ezsdr.action.at").expect("a valid literal"),
-                        requested: Value::from("asap"),
-                        applied: Value::from(ticks),
-                        reason: "RS-19: admitted at the earliest instant the envelope allows".to_owned(),
-                    });
                     earliest
                 }
             };
@@ -228,7 +217,7 @@ pub(crate) fn compile(action: &SessionAction, registry: &ModuleRegistry, earlies
                     // KC-23 refuses an output the Spec does not declare.
                     // RS-14, RS-19: `sink.capture` compiles to a **timed**
                     // UpdateParameter. `at` is either the instant the caller named
-                    // or `earliest`, recorded above as a coercion; dropping it here
+                    // or `earliest`; dropping it here
                     // is what made §61's `capture(n, at:)` lose its time.
                     // The value comes from the action, and the Kernel supplies none.
                     // A default was a Vocabulary meaning living in Core (OV-21), and
@@ -510,7 +499,7 @@ mod tests {
     fn rs_14_capture_compiles_to_a_timed_pending_update() {
         // RS-14, RS-19: `sink.capture` compiles to a **timed** pending update. The
         // instant is what Vision §61's `capture(n, at:)` rests on; an untimed capture
-        // takes `earliest`, recorded as a coercion.
+        // takes `earliest`.
         let reg = registry();
         let action =
             SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: Some(t(100)), params: [(key("test.capture"), Value::from(true))].into_iter().collect() };
@@ -521,7 +510,7 @@ mod tests {
             }
             other => panic!("expected a class-pending update, got {other:?}"),
         }
-        assert!(compiled.coercions.is_empty(), "an explicit time is not a coercion");
+        assert!(!compiled.untimed, "an explicit time is the caller's");
     }
 
     #[test]
@@ -554,7 +543,6 @@ mod tests {
             &compiled.items[0],
             crate::event::PendingAction::Update(pending) if pending.at.is_none()
         ));
-        assert!(compiled.coercions.is_empty(), "nothing was requested to coerce");
 
         // A key whose `KeyDecl` declares no class compiles too: the refusal is
         // admission's own (KC-24 step 5), never compile's.
@@ -576,7 +564,7 @@ mod tests {
         let SessionAction::SetParameter { target, key, value, .. } = action else { unreachable!() };
         let compiled = compile(&SessionAction::SetParameter { target, key, value, at: Some(t(4_242)) }, &registry(), t(9), None).expect("compiles");
         assert!(matches!(&compiled.items[0], crate::event::PendingAction::Update(pending) if pending.at == Some(AbsoluteDeadline::new(t(4_242)))));
-        assert!(compiled.coercions.is_empty() && !compiled.untimed);
+        assert!(!compiled.untimed);
     }
 
     // A component update compiles to the same class-pending form as any other; the
@@ -586,13 +574,11 @@ mod tests {
     // here varied a Spec `compile` no longer takes (review P2-2).
 
     #[test]
-    fn rs_19_capture_asap_records_applied_time() {
+    fn rs_19_capture_asap_is_compiled_at_the_earliest_instant() {
         let reg = registry();
         let action = SessionAction::Vocabulary { ns: ns("test"), verb: id("capture"), target: target("radio"), at: None, params: [(key("test.capture"), Value::from(true))].into_iter().collect() };
         let compiled = compile(&action, &reg, t(4_242), None).expect("compiles");
-        assert_eq!(compiled.coercions.len(), 1);
-        assert_eq!(compiled.coercions[0].requested, Value::from("asap".to_owned()));
-        assert_eq!(compiled.coercions[0].applied, Value::from(4_242));
+        assert!(compiled.untimed);
         assert!(matches!(
             &compiled.items[0],
             crate::event::PendingAction::Update(pending) if pending.at == Some(AbsoluteDeadline::new(t(4_242)))
@@ -610,13 +596,13 @@ mod tests {
             }
             other => panic!("expected a timed Command, got {other:?}"),
         }
-        assert!(compiled.coercions.len() == 1, "the asap resolution is recorded (RS-19)");
+        assert!(compiled.untimed, "RS-19: the Kernel chose the instant");
     }
 
     #[test]
     fn rs_19_vocabulary_action_carries_a_time() {
         // RS-19 (review P2-2): an explicit `at` is the caller's own time, not a
-        // resolved "as soon as possible", so nothing is coerced and the Action carries
+        // resolved "as soon as possible", so it is not marked untimed and the Action carries
         // it. The contrast is `rs_19_an_untimed_command_carries_its_resolved_time`.
         let reg = registry();
         let timed = SessionAction::Vocabulary { ns: ns("test"), verb: id("sweep"), target: target("radio"), at: Some(t(900)), params: BTreeMap::new() };
@@ -628,7 +614,7 @@ mod tests {
             }
             other => panic!("expected a timed Command, got {other:?}"),
         }
-        assert!(compiled.coercions.is_empty(), "an explicit time is not a coercion");
+        assert!(!compiled.untimed, "an explicit time is the caller's");
     }
 
     #[test]
@@ -680,7 +666,6 @@ mod tests {
             let compiled = compile(&action, &reg, t(0), None).unwrap_or_else(|v| panic!("{action:?} compiles: {v:?}"));
             assert_eq!(compiled.control.as_ref(), Some(&want), "{action:?}");
             assert!(compiled.items.is_empty(), "{action:?} dispatches no Action");
-            assert!(compiled.coercions.is_empty(), "{action:?} coerces nothing");
         }
         // The contrast RS-13 draws: `Stop { target }` addresses a resource, so it is
         // an Action and not a control op.

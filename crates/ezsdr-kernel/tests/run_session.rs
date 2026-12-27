@@ -896,7 +896,7 @@ fn rs_12_session_initial_requests_name_a_provider_resource() {
 fn rs_15_log_sequence_is_dense() {
     let mut log = SessionLog::new();
     for i in 0..5 {
-        let outcome = if i == 1 || i == 3 { Outcome::Rejected { violations: Vec::new() } } else { Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() } };
+        let outcome = if i == 1 || i == 3 { Outcome::Rejected { violations: Vec::new() } } else { Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new(), at: None } };
         log.append(t(i), SessionAction::Stop { target: None }, None, outcome);
     }
     let seqs: Vec<u32> = log.entries().iter().map(|e| e.seq).collect();

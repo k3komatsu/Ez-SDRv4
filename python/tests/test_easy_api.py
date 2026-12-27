@@ -1021,6 +1021,10 @@ class EasyApi(unittest.TestCase):
         with self.connect(profile) as sdr:
             events = [sdr.wait_for([overflow, "ezsdr.EVENTS_OMITTED"], 1.5) for _ in range(3)]
         self.assertEqual([event["kind"] for event in events], [overflow, overflow, "ezsdr.EVENTS_OMITTED"])
+        # RS-32d: an event recorded on the hot path reaches the client, and the Manifest, as its kind's named object.
+        self.assertEqual((events[0]["payload"]["cause"], sorted(events[0]["payload"])), ("overrun", ["cause", "lost"]))
+        recorded = [e["payload"] for e in sdr.manifest["events"]["delivered"] if e["kind"] == overflow]
+        self.assertEqual(recorded[0], events[0]["payload"])
         self.assertEqual(events[2]["payload"], {"source": events[0]["source"], "kind": overflow})
 
     def test_ea_16_a_bad_events_bound_ends_the_connect_in_the_plan_stage(self) -> None:

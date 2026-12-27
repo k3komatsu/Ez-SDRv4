@@ -743,21 +743,14 @@ fn rm_24_the_hot_form_round_trips() {
 }
 
 #[test]
-fn rm_24_a_delivered_payload_reads_in_either_form() {
+fn rm_24_a_delivered_payload_is_the_object() {
     let payload = RxOverflowPayload { cause: RxOverflowCause::Sequence, lost: 2_000 };
-    // The control path's object (RM-11) and the Kernel drain's byte array (RS-34).
     assert_eq!(RxOverflowPayload::from_payload(&serde_json::to_value(payload).unwrap()), Ok(payload));
-    let drained = JsonValue::Array(payload.to_hot().iter().map(|byte| json!(byte)).collect());
-    assert_eq!(RxOverflowPayload::from_payload(&drained), Ok(payload));
-    // The drained array is the committed hot-form schema's shape (RM-24's reader schema).
-    let hot: ezsdr_radio::payloads::RxOverflowHotPayload = serde_json::from_value(drained.clone()).unwrap();
-    assert_eq!(hot.0, payload.to_hot());
-    assert!(serde_json::from_value::<ezsdr_radio::payloads::RxOverflowHotPayload>(json!([0, 1, 2])).is_err());
-    let mut not_a_byte = drained.clone();
-    not_a_byte[3] = json!(256);
-    assert!(RxOverflowPayload::from_payload(&not_a_byte).unwrap_err().starts_with("RM-24"));
-    assert!(RxOverflowPayload::from_payload(&json!("overrun")).unwrap_err().starts_with("RM-24"));
-    assert!(RxOverflowPayload::from_payload(&json!({"cause": "overrun", "lost": 3, "restart_gap_ns": 50})).unwrap_err().starts_with("RM-24"));
+    // Neither the hot bytes nor the object's members in order stand for it (RS-32d).
+    let bytes = JsonValue::Array(payload.to_hot().iter().map(|byte| json!(byte)).collect());
+    for refused in [bytes, json!(["sequence", 2_000]), json!("overrun"), json!({"cause": "overrun", "lost": 3, "restart_gap_ns": 50})] {
+        assert!(RxOverflowPayload::from_payload(&refused).unwrap_err().starts_with("RM-24"), "{refused}");
+    }
 }
 
 #[test]

@@ -283,7 +283,7 @@ fn build_layout(options: Layout<'_>, extra: &[(&str, BackPressure, usize)], inpu
     let event_kinds = kinds.kinds();
     let sources: Vec<EventSource> = std::iter::once(rid(options.id)).chain(streams).map(|node| node_src(node.path())).collect();
     let pairs: Vec<_> = sources.into_iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
-    let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()));
+    let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()).decoding(&kinds));
     let links: BTreeMap<String, Arc<MemLink>> = options
         .ports
         .iter()

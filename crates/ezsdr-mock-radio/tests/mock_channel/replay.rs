@@ -687,7 +687,7 @@ fn mr_16_n5_a_period_over_one_second_is_accepted_and_has_no_lease() {
     assert_eq!(records.len(), 1);
     let record = &records[0];
     assert_eq!(record.target.ticks_in(rig.domain(0)).unwrap() - rig.s0, 27_527);
-    assert_eq!(u64::from(record.wraps), record.samples / 1_000_002);
+    assert_eq!(record.wraps, record.samples / 1_000_002);
     assert!(record.wraps >= 2, "{} wraps", record.wraps);
     let events = rig.events();
     assert!(events.iter().all(|event| event.severity != ezsdr_kernel::event::Severity::Error), "no lease, no underflow: {events:?}");
@@ -1179,9 +1179,9 @@ fn run_over_loss(rig: &mut Rig, until: i64) {
 /// The records and `stats.tx_blocks` must agree after a loss: no record counts more blocks than samples, each block has a sample, and the stat is the records' sum.
 fn assert_records_true(rig: &Rig, records: &[BurstRecord]) {
     for record in records {
-        assert!(u64::from(record.blocks) <= record.samples && record.samples > 0, "a record with {} blocks for {} samples: {record:?}", record.blocks, record.samples);
+        assert!(record.blocks <= record.samples && record.samples > 0, "a record with {} blocks for {} samples: {record:?}", record.blocks, record.samples);
     }
-    let blocks: u64 = records.iter().map(|record| u64::from(record.blocks)).sum();
+    let blocks: u64 = records.iter().map(|record| record.blocks).sum();
     assert_eq!(rig.radio.section("stats")["tx_blocks"].as_u64(), Some(blocks), "stats.tx_blocks is the records' blocks");
 }
 

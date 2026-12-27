@@ -90,9 +90,20 @@
           "additionalProperties": false,
           "description": "It passed every check and was dispatched (RS-16); one the end discarded before\nits Module received it is also in the termination's `undelivered`.",
           "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimePoint"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The instant the Kernel chose for an Action that named none, as its Module received it (RS-19); absent, and not written, otherwise."
+            },
             "coercions": {
               "default": [],
-              "description": "What was coerced, including RS-19's \"as soon as possible\" (SB-44).",
+              "description": "What was coerced (SB-44).",
               "items": {
                 "$ref": "#/$defs/Coercion"
               },

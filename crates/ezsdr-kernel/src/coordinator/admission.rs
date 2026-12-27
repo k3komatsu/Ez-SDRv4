@@ -40,14 +40,13 @@ pub(super) fn admit(shared: &Shared, action: Action, origin: Origin) -> Result<A
 /// `admit` for an Action submitted with the bytes of a generated waveform (RS-44b).
 pub(super) fn admit_generated(shared: &Shared, action: Action, origin: Origin, carried: Option<Carried>) -> Result<AdmittedAction, Vec<Violation>> {
     let configuration = shared.configuration.lock().clone();
-    admit_with(shared, PendingAction::Action(action), origin, &[], &configuration, false, carried)
+    admit_with(shared, PendingAction::Action(action), origin, &configuration, false, carried)
 }
 
 pub(super) fn admit_with(
     shared: &Shared,
     input: PendingAction,
     origin: Origin,
-    incoming: &[Coercion],
     configuration: &BTreeMap<Ident, BTreeMap<Key, Value>>,
     untimed: bool,
     carried: Option<Carried>,
@@ -190,7 +189,7 @@ pub(super) fn admit_with(
     // 8–11. a Provider update from the Session or the schedule: the scalar rule
     // (SB-5), the matched Provider (KC-23), the coerce (KC-26) and the coerced
     // value's kind.
-    let mut coercions = incoming.to_vec();
+    let mut coercions = Vec::new();
     // What the Action itself asked, before step 10's coercion replaces its value (a registered check's `requested`, step 12).
     let asked: BTreeMap<Key, Value> = match &action {
         Action::UpdateParameter { key, value, .. } => BTreeMap::from([(key.clone(), value.clone())]),

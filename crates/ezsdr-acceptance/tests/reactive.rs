@@ -167,7 +167,7 @@ fn heard(capture: &[(f32, f32)]) -> Option<usize> {
 }
 
 /// A burst record without its clock domains, whose local ids depend on allocation order.
-fn decision(record: &BurstRecord) -> (i64, Option<i64>, Option<i64>, u64, u32) {
+fn decision(record: &BurstRecord) -> (i64, Option<i64>, Option<i64>, u64, u64) {
     (
         record.target.ticks_in(record.target.domain()).unwrap(),
         record.requested_target.map(|t| t.ticks_in(t.domain()).unwrap()),

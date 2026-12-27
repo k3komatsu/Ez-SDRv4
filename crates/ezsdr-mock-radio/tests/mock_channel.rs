@@ -244,7 +244,7 @@ fn prepare(world: &World, options: Options<'_>) -> Result<Radio, ModuleError> {
         .map(|node| EventSource::Node { node })
         .flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind)))
         .collect();
-    let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()));
+    let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()).decoding(&kinds));
     let actions = Arc::new(Queue::default());
     let link = Arc::new(Sink::default());
     let link16 = options.sc16.then(|| Arc::new(Sink::default()));

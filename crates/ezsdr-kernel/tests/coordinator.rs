@@ -829,13 +829,13 @@ fn session_on_clock(stream: &str, ratio: u64, estimate: Option<ezsdr_kernel::tim
     SessionRun { run, clocks, root, manual, probe }
 }
 
-/// What an admitted verb was coerced to at `ezsdr.action.at`: `Ok(None)` for an `at` that was kept, `Err` for a refusal.
+/// The instant the Kernel chose for an admitted verb (RS-19): `Ok(None)` for an `at` that was kept, `Err` for a refusal. No coercion and no warning stands for it.
 fn admitted_at(outcome: &Outcome) -> Result<Option<i64>, String> {
     match outcome {
-        Outcome::Admitted { coercions, .. } => Ok(coercions.iter().find(|c| c.key == Key::parse("ezsdr.action.at").unwrap()).map(|c| match &c.applied {
-            Value::Scalar(Scalar::Int(n)) => *n,
-            other => panic!("the coerced `at` is not an integer: {other:?}"),
-        })),
+        Outcome::Admitted { at, coercions, warnings, .. } => {
+            assert!(coercions.is_empty() && warnings.is_empty(), "{outcome:?}");
+            Ok(at.map(|at| at.ticks_in(at.domain()).unwrap()))
+        }
         other => Err(format!("{other:?}")),
     }
 }
@@ -866,10 +866,10 @@ fn burst_case(estimate: Option<ezsdr_kernel::time::ClockEstimate>, at: Option<i6
 fn kc_24_a_burst_with_and_without_at_lands_on_an_estimated_transmit_clock() {
     // The clock begins at 5 000 000 and ticks every 64 root ticks; the lead is 2 000 000. A timed burst is never refused for being before now + lead (admission asks only the Module's
     // RejectAtPlan, KC-24 step 7), nor for a negative index.
-    // (at, coerced `at`, index, untimed, requested)
+    // (at, the outcome's `at` on the transmit clock, index, untimed, requested)
     type Case = (&'static str, Option<i64>, Option<i64>, i64, bool, bool);
     let cases: [Case; 7] = [
-        ("(a) no at", None, Some(5_000_000), 0, true, false),
+        ("(a) no at", None, Some(0), 0, true, false),
         ("(b) on a tick", Some(5_000_640), None, 10, false, false),
         ("(c) between ticks", Some(5_000_643), None, 11, false, true),
         ("(d) before the origin", Some(4_999_936), None, -1, false, false),
@@ -1934,7 +1934,7 @@ fn kc_24_a_session_update_within_the_tolerance_is_no_coercion() {
     let asked = 20.0 * (1.0 + 0.9e-12);
     assert_ne!(asked, 20.0);
     let entry = set_parameter(&mut run, "test.grid", asked);
-    assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, ref dispatched } if coercions.is_empty() && warnings.is_empty() && dispatched.len() == 1), "{entry:?}");
+    assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, ref warnings, ref dispatched, at: None } if coercions.is_empty() && warnings.is_empty() && dispatched.len() == 1), "{entry:?}");
     assert_eq!(
         entry.action,
         SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.grid").unwrap(), value: Value::num(asked).unwrap(), at: None },
@@ -2115,7 +2115,9 @@ fn kc_28_a_waveform_is_an_input_before_admission() {
 #[test]
 fn kc_28_an_untimed_burst_is_admitted_at_now_plus_lead() {
     let probe = Probe::new();
-    let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+    let rig = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
+    let clocks = rig.clocks.clone();
+    let mut assembly = rig.assembly;
     assembly.providers.insert(
         Ident::parse("radio").unwrap(),
         Box::new(
@@ -2128,11 +2130,17 @@ fn kc_28_an_untimed_burst_is_admitted_at_now_plus_lead() {
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
         .unwrap();
-    assert!(matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
-        if coercions.iter().any(|c| c.key == Key::parse("ezsdr.action.at").unwrap()
-            && c.applied == Value::Scalar(Scalar::Int(2_000_000)))));
+    assert_chosen(&entry.outcome, record_of(&clocks, "radio/tx").domain, 2_000_000);
     assert!(probe.lines().iter().any(|line| line == "p:burst_at:2000000"));
     let _ = run.finish_checked();
+}
+
+/// The outcome holds `ticks` on `domain` as the instant the Kernel chose, and no coercion or warning stands for it (RS-19).
+fn assert_chosen(outcome: &Outcome, domain: ClockDomainId, ticks: i64) {
+    assert!(
+        matches!(outcome, Outcome::Admitted { at, coercions, warnings, .. } if *at == Some(TimePoint::new(domain, ticks)) && coercions.is_empty() && warnings.is_empty()),
+        "{domain} {ticks}: {outcome:?}"
+    );
 }
 
 #[test]
@@ -2192,7 +2200,8 @@ fn rs_19_a_timed_session_action_is_not_untimed() {
             Some(&[0u8; 80]),
         )
         .unwrap();
-    assert!(matches!(entry.outcome, Outcome::Admitted { .. }));
+    assert!(matches!(entry.outcome, Outcome::Admitted { at: None, .. }), "{:?}", entry.outcome);
+    assert!(!serde_json::to_value(&entry.outcome).unwrap().as_object().unwrap().contains_key("at"));
     let _ = run.finish_checked();
     assert!(probe.lines().iter().any(|line| line == "p:burst_untimed:false"));
 }
@@ -2202,7 +2211,9 @@ fn kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead() {
     // #54: a verb compiles to the target it names, so an `UpdateParameter` verb naming a
     // resource is admitted no earlier than its Provider's lead, as `SetParameter` is.
     let probe = Probe::new();
-    let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+    let rig = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
+    let root = rig.root;
+    let mut assembly = rig.assembly;
     assembly.registry = run_registry_classed();
     assembly.providers.insert(
         Ident::parse("radio").unwrap(),
@@ -2221,20 +2232,14 @@ fn kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead() {
             None,
         )
         .unwrap();
-    assert!(
-        matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
-        if coercions.iter().any(|c| c.key == Key::parse("ezsdr.action.at").unwrap()
-            && c.applied == Value::Scalar(Scalar::Int(2_000_000)))),
-        "{:?}",
-        entry.outcome
-    );
+    assert_chosen(&entry.outcome, root, 2_000_000);
     let _ = run.finish_checked();
 }
 
 #[test]
 fn kc_28_an_untimed_burst_is_not_admitted_before_its_clock_s_origin() {
     // RS-19: the target stream's clock begins at T0 + 5 ms, after now + the 2 ms lead,
-    // so "as soon as possible" is that origin, its tick 0, and the coercion records it.
+    // so "as soon as possible" is that origin, its tick 0, and the outcome's `at` records it.
     untimed_burst_lands_at_its_clock_s_origin(Some(2_000_000));
 }
 
@@ -2273,11 +2278,8 @@ fn kc_24_step_7_a_component_clock_is_not_a_tx_target() {
     let mut run = connect(&profile_one(), &Default::default(), assembly).unwrap();
     port_clock(&clocks, root, 50_000_000);
     let entry = burst(&mut run);
-    assert!(
-        matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
-            if coercions.iter().any(|c| c.key == Key::parse("ezsdr.action.at").unwrap() && c.applied == Value::Scalar(Scalar::Int(5_000_000)))),
-        "{entry:?}"
-    );
+    // The chosen instant is the Provider clock's origin: its tick 0, not the port clock's.
+    assert_chosen(&entry.outcome, clocks.sample_clock_records().iter().find(|record| record.origin == TimePoint::new(root, 5_000_000)).expect("the Provider's clock").domain, 0);
     let _ = run.finish_checked();
 }
 
@@ -2289,7 +2291,9 @@ fn kc_28_an_untimed_burst_waits_for_its_clock_s_origin_without_a_provider_lead()
 
 fn untimed_burst_lands_at_its_clock_s_origin(lead_ns: Option<i64>) {
     let probe = Probe::new();
-    let mut assembly = rig(ezsdr_kernel::module_api::Pacing::FreeRunning).assembly;
+    let rig = rig(ezsdr_kernel::module_api::Pacing::FreeRunning);
+    let clocks = rig.clocks.clone();
+    let mut assembly = rig.assembly;
     let mut provider = TestProvider::new("radio", 2);
     if let Some(lead_ns) = lead_ns {
         provider = provider.with_min_command_lead(Duration::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, lead_ns));
@@ -2301,12 +2305,7 @@ fn untimed_burst_lands_at_its_clock_s_origin(lead_ns: Option<i64>) {
     let entry = run
         .submit(SessionAction::Vocabulary { ns: ns("test"), verb: Ident::parse("start_repeat").unwrap(), target: support::target("radio/tx"), at: None, params: BTreeMap::new() }, Some(&[0u8; 80]))
         .unwrap();
-    assert!(
-        matches!(entry.outcome, Outcome::Admitted { ref coercions, .. }
-        if coercions.iter().any(|c| c.key == Key::parse("ezsdr.action.at").unwrap()
-            && c.applied == Value::Scalar(Scalar::Int(5_000_000)))),
-        "{entry:?}"
-    );
+    assert_chosen(&entry.outcome, record_of(&clocks, "radio/tx").domain, 0);
     assert!(probe.lines().iter().any(|line| line == "p:burst_at:0"), "{:?}", probe.lines());
     let _ = run.finish_checked();
 }

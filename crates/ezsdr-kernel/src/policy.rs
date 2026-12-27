@@ -46,6 +46,12 @@ pub struct EventKindDecl {
     pub severity: Severity,
 }
 
+/// Turns a hot-path record's bytes into the named object its kind's schema describes. The drain
+/// calls it on the control path; the hot path never does (RS-32d).
+///
+/// Rule: RS-32d.
+pub type HotDecoder = fn(&[u8]) -> Result<serde_json::Value, String>;
+
 /// Which kinds exist, who owns them and what each defaults to.
 ///
 /// The Kernel registers only the seven it emits itself or owns the policy for; every
@@ -57,6 +63,7 @@ pub struct EventKindDecl {
 pub struct EventKindRegistry {
     decls: BTreeMap<EventKind, EventKindDecl>,
     owners: BTreeMap<EventKind, Option<Namespace>>,
+    pub(crate) decoders: BTreeMap<EventKind, HotDecoder>,
 }
 
 impl EventKindRegistry {
@@ -83,6 +90,11 @@ impl EventKindRegistry {
         ] {
             reg.register(None, EventKindDecl { kind: kind(k), default, severity }).expect("the Kernel's own kinds do not collide");
         }
+        for (k, decoder) in
+            [(EventKind::PROCESSOR_DEADLINE_MISS, crate::event::decode_deadline_miss as HotDecoder), (EventKind::COMPONENT_ACTION_REFUSED, crate::event::decode_component_action_refused)]
+        {
+            reg.register_hot_decoder(None, &kind(k), decoder).expect("the Kernel's own kinds are registered");
+        }
         reg
     }
 
@@ -103,6 +115,21 @@ impl EventKindRegistry {
         }
         self.owners.insert(decl.kind.clone(), owner);
         self.decls.insert(decl.kind.clone(), decl);
+        Ok(())
+    }
+
+    /// Registers the decoder of a kind that is emitted on the hot path, by the `owner` that
+    /// registered the kind. An unregistered kind, another owner's kind and a second decoder are
+    /// refused (RS-32d).
+    pub fn register_hot_decoder(&mut self, owner: Option<Namespace>, kind: &EventKind, decoder: HotDecoder) -> Result<(), RunError> {
+        self.require(kind)?;
+        if self.owners.get(kind) != Some(&owner) {
+            return Err(RunError::SectionNamespaceForbidden { ns: owner.map_or_else(|| "ezsdr".to_owned(), |ns| ns.to_string()) });
+        }
+        if self.decoders.contains_key(kind) {
+            return Err(RunError::EventKindAlreadyRegistered { kind: kind.to_string() });
+        }
+        self.decoders.insert(kind.clone(), decoder);
         Ok(())
     }
 

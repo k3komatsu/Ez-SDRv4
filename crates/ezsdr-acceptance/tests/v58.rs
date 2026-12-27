@@ -179,8 +179,8 @@ fn v58_04_mock_events_reach_counters_policy_and_manifest() {
     let events: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
     assert_eq!(events.len(), 1);
     // MR-37: the Mock raises it on the hot path, as a device's sample path would, so the
-    // Manifest holds RM-24's bytes, which the radio Vocabulary decodes (RS-32a withdrawn).
-    assert!(events[0].payload.is_array(), "{}", events[0].payload);
+    // Manifest holds the object the radio Vocabulary's decoder makes of RM-24's bytes (RS-32d).
+    assert!(events[0].payload.is_object(), "{}", events[0].payload);
     assert_eq!(RxOverflowPayload::from_payload(&events[0].payload).unwrap().cause, RxOverflowCause::Overrun);
     assert_eq!(artifact(&manifest, "rec", 0).marks.len(), 1);
     assert_eq!(artifact(&manifest, "rec", 0).marks[0].kind.as_str(), ezsdr_radio::kinds::RX_OVERFLOW);
@@ -223,7 +223,11 @@ fn v58_05_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     assert_eq!(overflows.len(), 1, "{:?}", manifest.events.delivered);
     let event = overflows[0];
     assert_eq!(event.source, source("mock/rx/s0"));
-    assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "RM-24's nine bytes: {}", event.payload);
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap()["events"]["delivered"].as_array().unwrap().iter().find(|e| e["kind"] == ezsdr_radio::kinds::RX_OVERFLOW).unwrap()["payload"],
+        serde_json::json!({ "cause": "overrun", "lost": 5_000 }),
+        "the Manifest holds the named object"
+    );
     assert_eq!(RxOverflowPayload::from_payload(&event.payload).unwrap(), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 5_000 });
     let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == "mock/rx/s0")).expect("the receive clock");
     assert_eq!(event.time.domain(), clock.domain, "the tail is stamped in the segment's SampleClock");
@@ -384,9 +388,16 @@ fn s4a_an_untimed_session_burst_is_admitted_at_now_plus_the_declared_lead_on_the
             Some(&bytes),
         )
         .unwrap();
-    let Outcome::Admitted { coercions, .. } = &entry.outcome else { panic!("{:?}", entry.outcome) };
-    let at = coercions.iter().find(|coercion| coercion.key == Key::parse("ezsdr.action.at").unwrap()).expect("the untimed burst is given an instant");
-    assert_eq!(at.applied, Value::Scalar(Scalar::Int(entry.time.ticks_in(clock).unwrap() + 5_000_000)));
+    let Outcome::Admitted { coercions, warnings, at, .. } = &entry.outcome else { panic!("{:?}", entry.outcome) };
+    assert!(coercions.is_empty() && warnings.is_empty(), "{:?}", entry.outcome);
+    let at = at.expect("the untimed burst is given an instant");
+    // The instant is on the transmit clock: the first of its samples at or after the wanted root instant (SC-23a).
+    let tx = run.sample_clocks().into_iter().find(|record| record.domain == at.domain()).expect("on the transmit clock");
+    let step = tx.root_ticks_per_tick.num() as i64;
+    assert_eq!(tx.root_ticks_per_tick.den(), 1);
+    let root_at = tx.origin.ticks_in(tx.root).unwrap() + at.ticks_in(tx.domain).unwrap() * step;
+    let want = entry.time.ticks_in(clock).unwrap() + 5_000_000;
+    assert!(root_at >= want && root_at - step < want, "{root_at} for {want}");
 }
 
 #[test]

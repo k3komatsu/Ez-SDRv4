@@ -61,26 +61,6 @@
   "filter": "rm_24_the_hot_form_round_trips"
  },
  {
-  "id": "D07",
-  "name": "RM-24 the byte array refused",
-  "file": "crates/ezsdr-radio/src/lib.rs",
-  "old": "                serde_json::Value::Array(values) => {",
-  "new": "                serde_json::Value::Array(_) if false => unreachable!(),\n                serde_json::Value::Array(_values) if true => Err(\"refused\".to_owned()),\n                serde_json::Value::Array(values) => {",
-  "crate": "ezsdr-radio",
-  "test_bin": "radio_model",
-  "filter": "rm_24_a_delivered_payload_reads_in_either_form"
- },
- {
-  "id": "D08",
-  "name": "RM-24 the byte array refused, end to end",
-  "file": "crates/ezsdr-radio/src/lib.rs",
-  "old": "                serde_json::Value::Array(values) => {",
-  "new": "                serde_json::Value::Array(_) if false => unreachable!(),\n                serde_json::Value::Array(_values) if true => Err(\"refused\".to_owned()),\n                serde_json::Value::Array(values) => {",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "v58",
-  "filter": "v58_04_mock_events_reach_counters_policy_and_manifest"
- },
- {
   "id": "D09",
   "name": "MR-37 the injected overflow on the control path",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",

@@ -345,7 +345,7 @@ impl Harness {
             .into_iter()
             .flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind)))
             .collect();
-        let events = Arc::new(EventCollector::new(&pairs, &event_kinds, RING_DEPTH.with(|depth| depth.get()), &Policy::default()));
+        let events = Arc::new(EventCollector::new(&pairs, &event_kinds, RING_DEPTH.with(|depth| depth.get()), &Policy::default()).decoding(&kinds));
         let link = link.map(|(policy, capacity)| Arc::new(MemLink::new(policy, capacity)));
         let mut attached: Vec<_> =
             link.as_ref().map(|link| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(attached_port).unwrap(), Endpoint::StreamOut(link.clone()))).into_iter().collect();
@@ -2045,7 +2045,7 @@ fn mr_16_s8_switch_same_length_starts_on_the_boundary() {
     assert_eq!((old.target.ticks_in(domain).unwrap(), old.samples, old.wraps), (2_004_000, 14_000, 7));
     assert_eq!(new.target.ticks_in(domain).unwrap(), 2_018_000);
     assert_eq!(switch_rows(&harness)[0]["new_period"], serde_json::json!(2_000));
-    assert_eq!(new.samples / 2_000, u64::from(new.wraps));
+    assert_eq!(new.samples / 2_000, new.wraps);
     assert!(new.samples > 2_000);
 }
 
@@ -2072,7 +2072,7 @@ fn mr_16_s9_switch_different_length_starts_on_the_boundary() {
     let (old, new) = (&records[0], &records[1]);
     assert_eq!((old.target.ticks_in(domain).unwrap(), old.samples), (2_004_000, 14_000));
     assert_eq!(new.target.ticks_in(domain).unwrap(), 2_018_000);
-    assert_eq!(new.samples / 1_000, u64::from(new.wraps));
+    assert_eq!(new.samples / 1_000, new.wraps);
     assert_eq!(switch_rows(&harness)[0]["new_period"], serde_json::json!(1_000));
     // The switch's record is the new waveform's own: its length and its hash, not the old repeat's (RM-37, SC-29a).
     assert_eq!((old.waveform_len, new.waveform_len), (Some(2_000), Some(1_000)));
@@ -3416,7 +3416,7 @@ fn rx_overflows(harness: &Harness) -> Vec<(TimePoint, RxOverflowPayload)> {
 }
 
 /// The `RX_OVERFLOW` events a drained ring holds, each checked for the node it came from and
-/// the hot form RM-24 gives it before it is read (RM-22, RM-24, MR-37).
+/// the object RM-24 gives it before it is read (RM-22, RM-24, MR-37).
 fn rx_tails(harness: &Harness) -> Vec<(TimePoint, RxOverflowPayload)> {
     harness
         .events
@@ -3425,7 +3425,7 @@ fn rx_tails(harness: &Harness) -> Vec<(TimePoint, RxOverflowPayload)> {
         .filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW)
         .map(|event| {
             assert_eq!(event.source, EventSource::Node { node: rid("mock/rx/s0") });
-            assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "RM-24: the hot form is nine bytes");
+            assert_eq!(event.payload.as_object().map(serde_json::Map::len), Some(2), "RS-32d: the named object");
             (event.time, RxOverflowPayload::from_payload(&event.payload).unwrap())
         })
         .collect()
@@ -4156,7 +4156,7 @@ fn mr_20_a_loss_in_a_gap_emits_the_tail_to_the_loss() {
         let tails: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
         assert_eq!(tails.len(), 1, "one tail");
         assert_eq!(tails[0].source, EventSource::Node { node: rid("mock/rx/s0") });
-        assert_eq!(tails[0].payload.as_array().map(Vec::len), Some(9), "RM-24: the hot form is nine bytes");
+        assert_eq!(tails[0].payload.as_object().map(serde_json::Map::len), Some(2), "RS-32d: the named object");
         assert_eq!((tails[0].time, RxOverflowPayload::from_payload(&tails[0].payload).unwrap()), (TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Sequence, lost: 100 }));
         assert_eq!(fault_rows(&harness, "rx_sequence_error"), [(serde_json::json!(true), serde_json::json!(2_000))], "the row keeps the injection");
     }
@@ -4187,7 +4187,7 @@ fn mr_20_a_loss_in_a_gap_emits_the_tail_to_the_loss() {
         let tails: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
         assert_eq!(tails.len(), 1, "one tail");
         assert_eq!(tails[0].source, EventSource::Node { node: rid("mock/rx/s0") });
-        assert_eq!(tails[0].payload.as_array().map(Vec::len), Some(9), "RM-24: the hot form is nine bytes");
+        assert_eq!(tails[0].payload.as_object().map(serde_json::Map::len), Some(2), "RS-32d: the named object");
         assert_eq!((tails[0].time, RxOverflowPayload::from_payload(&tails[0].payload).unwrap()), (TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 5_000 }));
         assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap_samples()))], "the row keeps the injection");
     }
@@ -4227,7 +4227,7 @@ fn mr_20_a_loss_then_a_stop_in_the_gap_keeps_the_tail() {
     let tails: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
     assert_eq!(tails.len(), 1, "one tail");
     assert_eq!(tails[0].source, EventSource::Node { node: rid("mock/rx/s0") });
-    assert_eq!(tails[0].payload.as_array().map(Vec::len), Some(9), "RM-24: the hot form is nine bytes");
+    assert_eq!(tails[0].payload.as_object().map(serde_json::Map::len), Some(2), "RS-32d: the named object");
     assert_eq!((tails[0].time, RxOverflowPayload::from_payload(&tails[0].payload).unwrap()), (TimePoint::new(domain, 1_000), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 5_000 }));
     assert_eq!(fault_rows(&harness, "rx_overflow"), [(serde_json::json!(true), serde_json::json!(gap))], "the row keeps the injection");
 }
@@ -4679,7 +4679,7 @@ fn mr_37_the_overflow_travels_the_hot_path() {
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].severity, ezsdr_kernel::event::Severity::Warning, "RM-10's severity");
     assert_eq!(delivered[0].source, node_src("mock/rx/s0"));
-    assert_eq!(delivered[0].payload.as_array().map(Vec::len), Some(9), "RM-24's bytes: {}", delivered[0].payload);
+    assert_eq!(delivered[0].payload, serde_json::json!({ "cause": "overrun", "lost": gap_samples() }), "RM-11's object");
     assert_eq!(RxOverflowPayload::from_payload(&delivered[0].payload).unwrap(), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: gap_samples() as u64 });
     let dropped: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::EVENTS_DROPPED).collect();
     assert_eq!(dropped.len(), 1);
@@ -5120,7 +5120,7 @@ fn mr_16_a_switch_at_the_open_repeat_s_next_sample_replaces_it() {
         assert!(rejected_rows(&harness).is_empty(), "{case}: {:?}", rejected_rows(&harness));
         let records = bursts(&harness);
         // The replaced repeat's record only when it sent a block; the new repeat plays from the boundary to the Stop, whole wraps of 1 000 samples.
-        let new = ((boundary, 20_000 - boundary as u64, 20 - boundary as u32 / 1_000), "the new repeat");
+        let new = ((boundary, 20_000 - boundary as u64, 20 - boundary as u64 / 1_000), "the new repeat");
         let expected = if sent == 0 { vec![new] } else { vec![((2_000, sent, 1), "the replaced repeat"), new] };
         // A replaced repeat that sent a block closes by `BurstTracker::stop` (MR-15), as UHD's join records it.
         assert!(records.iter().all(|record| record.end == BurstEnd::Stop), "{case}: {records:?}");

@@ -1561,7 +1561,7 @@ mod tests {
     #[test]
     fn ur_19_a_later_receive_stream_s_overflow_names_its_node() {
         // UR-20, RM-29 (R19): stream 1's RX_OVERFLOW goes by stream 1's handle, from
-        // `usrp/rx/s1`, with RM-24's bytes; stream 0's stay its own (the existing test).
+        // `usrp/rx/s1`, emitted as RM-24's bytes; stream 0's stay its own (the existing test).
         let link = link();
         let (core, _device, _time, events) = super::super::test_support::rig_with_links_on(1, vec![link.clone()], layout_description());
         let handle = core.clocks.declare_sample_clock(core.stream_node(Dir::Rx, 1), core.root, Rational::new(200, 1).unwrap()).unwrap();
@@ -1589,7 +1589,7 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].source, ezsdr_kernel::event::EventSource::Node { node: ezsdr_kernel::id::ResourceId::parse("usrp/rx/s1").unwrap() });
         assert_eq!(got[0].time, TimePoint::new(clock.domain, 0));
-        assert_eq!(got[0].payload.as_array().map(Vec::len), Some(9), "RM-24's bytes: {}", got[0].payload);
+        assert_eq!(got[0].payload.as_object().map(serde_json::Map::len), Some(2), "RM-11's object: {}", got[0].payload);
         assert_eq!(RxOverflowPayload::from_payload(&got[0].payload).unwrap(), RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 2 });
     }
 
@@ -1622,7 +1622,7 @@ mod tests {
             ),
         ] {
             let link = link();
-            let (core, _, _, events) = super::super::test_support::rig_with_links(vec![link.clone()]);
+            let (core, _, _, events, _, routes) = super::super::test_support::rig_with_links_tapped(vec![link.clone()]);
             let (mut rx, clock) = rx(&core, 2);
             for report in reports {
                 rx.receive(report);
@@ -1641,9 +1641,11 @@ mod tests {
             }
             let overflow: Vec<_> = got.iter().filter(|event| event.kind.as_str() == kinds::RX_OVERFLOW).collect();
             assert_eq!(overflow.len(), if cause.is_some() { 1 } else { 0 }, "{got:?}");
+            // UR-20: the object alone does not show the path, so the tap must have seen no control emission of it.
+            assert!(routes.lock().unwrap().iter().all(|(kind, _)| kind != kinds::RX_OVERFLOW), "RX_OVERFLOW is emitted on the hot path");
             if let Some(cause) = cause {
                 assert_eq!(overflow[0].time, TimePoint::new(clock.domain, 0));
-                assert_eq!(overflow[0].payload.as_array().map(Vec::len), Some(9), "{}", overflow[0].payload);
+                assert_eq!(overflow[0].payload.as_object().map(serde_json::Map::len), Some(2), "{}", overflow[0].payload);
                 assert_eq!(RxOverflowPayload::from_payload(&overflow[0].payload).unwrap(), RxOverflowPayload { cause, lost: 2 });
             }
             let alignments: Vec<_> = got.iter().filter(|event| event.kind.as_str() == kinds::ALIGNMENT_ERROR).collect();
@@ -3262,11 +3264,11 @@ mod tests {
         rx.receive(RxRecv::Timeout);
     }
 
-    /// UR-18, RM-17, RM-24: a tail is this stream's, at `at`, in RM-24's nine bytes, with `lost`.
+    /// UR-18, RM-17, RM-24: a tail is this stream's, at `at`, as RM-11's object, with `lost`.
     fn assert_tail(event: &ezsdr_kernel::event::Event, core: &Core, at: TimePoint, cause: RxOverflowCause, lost: u64) {
         assert_eq!(event.source, ezsdr_kernel::event::EventSource::Node { node: core.rx_id.clone() }, "the tail names the receive stream's node");
         assert_eq!(event.time, at);
-        assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "RM-24's bytes: {}", event.payload);
+        assert_eq!(event.payload.as_object().map(serde_json::Map::len), Some(2), "RM-11's object: {}", event.payload);
         assert_eq!(RxOverflowPayload::from_payload(&event.payload).unwrap(), RxOverflowPayload { cause, lost });
     }
 

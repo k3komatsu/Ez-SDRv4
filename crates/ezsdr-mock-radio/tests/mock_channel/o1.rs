@@ -190,7 +190,7 @@ impl M {
     }
 
     /// The successor's record in full: `(target, samples, wraps, requested target, late, end)` of record `index`.
-    fn full_rec(&self, index: usize) -> (i64, u64, u32, Option<i64>, bool, &'static str) {
+    fn full_rec(&self, index: usize) -> (i64, u64, u64, Option<i64>, bool, &'static str) {
         let r = &records(&self.radio)[index];
         (r.target.ticks_in(r.target.domain()).unwrap(), r.samples, r.wraps, r.requested_target.map(|t| t.ticks_in(t.domain()).unwrap()), r.late_by.is_some(), end_of(r.end))
     }
@@ -419,7 +419,7 @@ fn o1_mock_t4a_a_switch_takes_the_first_grid_point_at_or_after_its_bound() {
         m.check(&slots, s - 10, cut + 100);
         assert_eq!(m.pairs(), [(s, (b - s) as u64), (b, (cut - b) as u64)], "{case}: the old repeat's record ends at the boundary");
         m.assert_switch_ids(0);
-        assert_eq!(m.full_rec(1), (b, (cut - b) as u64, ((cut - b) / 400) as u32, requested, false, "stop"), "{case}: the successor's record");
+        assert_eq!(m.full_rec(1), (b, (cut - b) as u64, ((cut - b) / 400) as u64, requested, false, "stop"), "{case}: the successor's record");
     }
 }
 
@@ -516,7 +516,7 @@ fn o1_mock_t4d_a_stop_with_b_before_its_bound_leaves_the_row_applied() {
     assert_eq!(m.switch_rows()[0]["outcome"], "applied");
     m.assert_switch_ids(0);
     assert_eq!(m.pairs(), [(s, (b - s) as u64), (b, (cut - b) as u64)]);
-    assert_eq!(m.full_rec(1), (b, (cut - b) as u64, ((cut - b) / 1_000) as u32, pushed(&m, s), false, "stop"), "the successor's record");
+    assert_eq!(m.full_rec(1), (b, (cut - b) as u64, ((cut - b) / 1_000) as u64, pushed(&m, s), false, "stop"), "the successor's record");
 }
 
 #[test]
@@ -527,8 +527,8 @@ fn o1_mock_t4e_a_stop_after_the_new_waveform_sounded_leaves_it_applied() {
     m.check(&o::Slots { segs: vec![o::Seg::repeating(8, s, 1_000, b), o::Seg::repeating(9, b, 1_000, cut)], cut: None }, s - 10, cut + 100);
     assert_eq!(m.switch_rows()[0]["outcome"], o::switch_outcome_after_mock_stop(b, cut).as_str());
     m.assert_switch_ids(0);
-    assert_eq!(m.full_rec(0), (s, (b - s) as u64, ((b - s) / 1_000) as u32, None, false, "eob"), "the predecessor's record");
-    assert_eq!(m.full_rec(1), (b, (cut - b) as u64, ((cut - b) / 1_000) as u32, pushed(&m, s), false, "stop"), "the successor's record");
+    assert_eq!(m.full_rec(0), (s, (b - s) as u64, ((b - s) / 1_000) as u64, None, false, "eob"), "the predecessor's record");
+    assert_eq!(m.full_rec(1), (b, (cut - b) as u64, ((cut - b) / 1_000) as u64, pushed(&m, s), false, "stop"), "the successor's record");
 }
 
 #[test]
@@ -1046,7 +1046,7 @@ fn e3_mc3_the_stop_sample_and_the_handed_payload() {
 
 /// One step of the Authority that emitted a transmit block: `(root tick, blocks emitted so far, burst records so far, the last record as
 /// (target, samples, blocks, end))`.
-type BlockRow = (i64, u64, usize, Option<(i64, u64, u32, &'static str)>);
+type BlockRow = (i64, u64, usize, Option<(i64, u64, u64, &'static str)>);
 
 impl M {
     fn tx_blocks(&self) -> u64 {

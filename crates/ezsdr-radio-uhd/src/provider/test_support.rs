@@ -194,7 +194,7 @@ fn rig_on_bundle_description(
         .iter()
         .flat_map(|s| kinds.kinds().into_iter().map(move |k| (EventSource::Node { node: ResourceId::parse(s).unwrap() }, k)))
         .collect();
-    let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()));
+    let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()).decoding(&kinds));
     let core = core_on(bundle, clocks, time.clone(), sink(events.clone()), inputs, links, links16, description, margin_ns);
     (core, time, events)
 }

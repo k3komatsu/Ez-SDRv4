@@ -46,7 +46,7 @@ instance-wide capabilities
 
 ### Identity and registration
 
-- **RM-1** The Vocabulary is `VocabularyDescriptor { id: radio, version: 2.0.0, prefix: radio, keys: RM-4's and RM-27's tables, event_kinds: RM-10's table, verbs: RM-12's table, checks: [radio.rf_envelope] }`, returned by `ezsdr_radio::vocabulary()`. `ezsdr_radio::register(registry, checks, kinds)` registers the descriptor, the `RfEnvelopeCheck` of RM-19 and every event kind with owner `Some(radio)`, in that order, and is the only way a runtime assembles the Vocabulary.
+- **RM-1** The Vocabulary is `VocabularyDescriptor { id: radio, version: 2.0.0, prefix: radio, keys: RM-4's and RM-27's tables, event_kinds: RM-10's table, verbs: RM-12's table, checks: [radio.rf_envelope] }`, returned by `ezsdr_radio::vocabulary()`. `ezsdr_radio::register(registry, checks, kinds)` registers the descriptor, the `RfEnvelopeCheck` of RM-19, every event kind with owner `Some(radio)` and `radio.RX_OVERFLOW`'s hot-path decoder (RM-24, RS-32d), in that order, and is the only way a runtime assembles the Vocabulary.
   *Test:* `rm_01_register_adds_the_descriptor_the_check_and_the_kinds`.
 
 ### Resource tree
@@ -134,7 +134,7 @@ instance-wide capabilities
 
   | Kind | Payload |
   |---|---|
-  | `radio.RX_OVERFLOW` | `{ "cause": "overrun" \| "sequence", "lost": int }`; on the hot path, RM-24's bytes |
+  | `radio.RX_OVERFLOW` | `{ "cause": "overrun" \| "sequence", "lost": int }`; on the hot path, RM-24's bytes, delivered as the object (RS-32d) |
   | `radio.RX_UNREAD` | `{ "lost": int }`: the recorded samples the Run did not deliver (RM-40); emitted on the control path |
   | `radio.TIME_ERROR` | `{ "cause": "late" \| "unclosed_burst", "outcome": "send_asap" \| "drop" \| "plan_violation" \| "refused" \| "late_at_device" \| "late_radiated", "late_by_ns": int, "target": TimePoint, "resumes_at"?: TimePoint }` |
   | `radio.LATE_COMMAND` | `{ "key": string \| null, "requested": TimePoint, "applied": TimePoint }` |
@@ -250,7 +250,7 @@ instance-wide capabilities
 
 ### Schemas
 
-- **RM-20** `RfEnvelope` and `RadioEnvelope` — the document a radio Provider writes into its Manifest section `<module>.envelope`, `{ profile: ProfileRef, timing: { min_timed_command_lead_ns, startup_latency_ns, overflow_restart_gap_ns, rx_start_lead_ns, tx_in_flight_ns }, performance: { rx_bytes_per_s, tx_bytes_per_s, wire_bytes_per_sample }, replay?: { tx?: { tx_upload_bytes_per_s, tx_upload_fixed_ns, tx_stop_held_samples, tx_issue_lead_ns, tx_prepare_ns }, rx?: { record_max_samples, record_align_samples, rx_readout_bytes_per_s, rx_readout_fixed_ns } } }` (`replay` written only for a Replay radio, RM-29; `tx`'s and `rx`'s members are the Replay keys' names without their `radio.perf.` / `radio.timing.` / `radio.rx.` prefix; `tx` is written only on a transmit Replay radio and `rx` only on a receive Replay radio) — have committed schemas `schemas/radio/rf_envelope.v1.json` and `schemas/radio/envelope.v1.json` (PO-7); RM-22 adds nine payload schemas, RM-24 adds the schema of `RX_OVERFLOW`'s hot-path form, and RM-35 adds the measurement-record schema: thirteen files. `envelope.v1.json`'s `timing` holds exactly these five members; an envelope with another member, `stop_tail_ns`, `restart_lead_ns`, a single `start_lead_ns`, `tx_start_lead_ns`, `command_queue_depth` or `release_window_ns` among them, is refused, not reinterpreted.
+- **RM-20** `RfEnvelope` and `RadioEnvelope` — the document a radio Provider writes into its Manifest section `<module>.envelope`, `{ profile: ProfileRef, timing: { min_timed_command_lead_ns, startup_latency_ns, overflow_restart_gap_ns, rx_start_lead_ns, tx_in_flight_ns }, performance: { rx_bytes_per_s, tx_bytes_per_s, wire_bytes_per_sample }, replay?: { tx?: { tx_upload_bytes_per_s, tx_upload_fixed_ns, tx_stop_held_samples, tx_issue_lead_ns, tx_prepare_ns }, rx?: { record_max_samples, record_align_samples, rx_readout_bytes_per_s, rx_readout_fixed_ns } } }` (`replay` written only for a Replay radio, RM-29; `tx`'s and `rx`'s members are the Replay keys' names without their `radio.perf.` / `radio.timing.` / `radio.rx.` prefix; `tx` is written only on a transmit Replay radio and `rx` only on a receive Replay radio) — have committed schemas `schemas/radio/rf_envelope.v1.json` and `schemas/radio/envelope.v1.json` (PO-7); RM-22 adds nine payload schemas, RM-35 adds the measurement-record schema: twelve files. `envelope.v1.json`'s `timing` holds exactly these five members; an envelope with another member, `stop_tail_ns`, `restart_lead_ns`, a single `start_lead_ns`, `tx_start_lead_ns`, `command_queue_depth` or `release_window_ns` among them, is refused, not reinterpreted.
   *Test:* `rm_20_schema_freeze` (the committed schemas, one `.json` file per registered document and no unregistered file); `rm_20_a_timing_document_with_a_removed_key_is_refused` for the two removed members; `rm_20_the_envelope_carries_replay_rx` (the envelope's `replay.rx`, its four terms and the schema's refusal of unknown fields); none for other unknown members.
 
 ### Event payload types
@@ -296,9 +296,9 @@ instance-wide capabilities
 
 ### Hot-path forms
 
-- **RM-24** `radio.RX_OVERFLOW` has a hot-path form of 9 bytes, little-endian: byte 0 the cause (`0` overrun, `1` sequence), bytes 1–8 `lost` as u64. `RxOverflowPayload::to_hot(&self) -> [u8; 9]` writes it. `RxOverflowPayload::from_hot(bytes: &[u8]) -> Result<RxOverflowPayload, String>` reads it and refuses another length or a cause byte other than 0 or 1. `RxOverflowPayload::from_payload(payload: &serde_json::Value) -> Result<RxOverflowPayload, String>` reads a delivered event's payload in either form — RM-11's `{ cause, lost }` object or the array of byte values the Kernel's drain makes of a hot-path record (RS-34) — and refuses anything else, including the former object with `restart_gap_ns` and the former 17-byte array. `RxOverflowHotPayload`, the array as a Manifest holds it, has the committed schema `schemas/radio/rx_overflow_hot_payload.v1.json` (PO-7), so a reader that validates payloads has a schema for both forms. The Kernel does not decode it (RS-32a, withdrawn).
+- **RM-24** `radio.RX_OVERFLOW` has a hot-path form of 9 bytes, little-endian: byte 0 the cause (`0` overrun, `1` sequence), bytes 1–8 `lost` as u64. `RxOverflowPayload::to_hot(&self) -> [u8; 9]` writes it. `RxOverflowPayload::from_hot(bytes: &[u8]) -> Result<RxOverflowPayload, String>` reads it and refuses another length or a cause byte other than 0 or 1. The Vocabulary registers `from_hot` as the kind's decoder, so a delivered event holds RM-11's `{ cause, lost }` object (RS-32d); `RxOverflowPayload::from_payload(payload: &serde_json::Value) -> Result<RxOverflowPayload, String>` reads that object and refuses anything else. The Kernel does not interpret the bytes (RS-32a, withdrawn).
   *Ceilings: a drain delivers the ring's bodies before the control path's (RS-34), so the Manifest's `delivered` list is ordered by path, then by emission, and when two kinds of one drain both stop the Run the hot one is the recorded cause; a hot body the full ring drops is counted and reported in `EVENTS_DROPPED` but marks no artifact, since `mark_artifact` acts on delivered bodies (RS-30).*
-  *Test:* `rm_24_the_hot_form_round_trips` and `rm_24_a_delivered_payload_reads_in_either_form`.
+  *Test:* `rm_24_the_hot_form_round_trips` and `rm_24_a_delivered_payload_is_the_object`.
 
 ### The lattice
 
@@ -498,13 +498,13 @@ In `crates/ezsdr-radio/tests/radio_model.rs`.
 | `rm_19_rf_envelope_cases` | a band `[2.4e9, 2.5e9]`, `max_gain_db: 20`, `tx_enabled: [true, false]`, `antenna_ports: ["TX/RX", "RX2"]`; layouts with one or two transmit channels, an out-of-band frequency, excessive gain, an unlisted antenna, an unstreamed channel with out-of-range settings, an invalid receive antenna, and two fragments with only one violating | no violation for an in-band layout; one per out-of-band frequency, gain, disabled transmit channel and antenna; no violation for the unstreamed channel's settings; one on an invalid RX antenna; the violation names only the violating fragment | RM-19, SB-30 |
 | `rm_19_a_malformed_section_is_one_violation` | `{ allowed_bands: "x" }`; a band with `lo > hi`; an unknown field | one violation each, `key: None` | RM-19 |
 | `rm_19_the_proposed_value_is_judged` | at `runtime`, `effective` in band and `proposed` frequency out of band | one violation carrying the proposed value | RM-19, SB-30 |
-| `rm_20_schema_freeze` | regenerate `RfEnvelope`, `RadioEnvelope`, the nine RM-22 payloads, RM-24's hot form and RM-35's measurement record | byte-equal to each registered document's committed schema in `schemas/radio/`; no unregistered `.json` file there | RM-20, RM-22, RM-24, RM-35, PO-7 |
+| `rm_20_schema_freeze` | regenerate `RfEnvelope`, `RadioEnvelope`, the nine RM-22 payloads and RM-35's measurement record | byte-equal to each registered document's committed schema in `schemas/radio/`; no unregistered `.json` file there | RM-20, RM-22, RM-24, RM-35, PO-7 |
 | `rm_22_payloads_round_trip` | one value of each RM-22 type | `to_value` gives exactly RM-11's members with snake_case enum strings; `from_value` gives the value back; an extra member is refused | RM-22, RM-11 |
 | `rm_22_late_at_device_is_snake_case` | `TimeErrorOutcome::LateAtDevice` | serialises as `"late_at_device"` | RM-22, RM-11 |
 | `rm_22_late_radiated_and_the_device_cause_are_snake_case` | `TimeErrorOutcome::LateRadiated`, `TxUnderflowCause::Device` | serialise as `"late_radiated"` and `"device"`; the old values keep their spelling | RM-22, RM-11 |
 | `rm_17_reported_losses_make_one_payload_for_the_block_jump` | no reports with a jump; reports without a jump; sequence reports; mixed and repeated reports with a block jump | no payload for no report or no jump or a loss of 0; one payload whose `lost` is the whole jump and whose cause is overrun if present, otherwise sequence | RM-17 |
 | `rm_24_the_hot_form_round_trips` | an overrun with `lost` 50 000; a sequence error with `lost` `u64::MAX`; an overrun with `lost` 0; 8-, 10- and 17-byte slices; a cause byte of 2 | the first's 9 bytes pinned byte for byte; `from_hot(to_hot(p)) == p`; four refusals naming RM-24 | RM-24 |
-| `rm_24_a_delivered_payload_reads_in_either_form` | the `{ cause, lost }` object; `p.to_hot()` as a JSON array of integers; that array with a 256; the former object with `restart_gap_ns`; a string | `p` in object and array form; three refusals | RM-24, RM-11 |
+| `rm_24_a_delivered_payload_is_the_object` | the `{ cause, lost }` object; `p.to_hot()` as a JSON array; `["sequence", 2000]`; a string; the former object with `restart_gap_ns` | `p` from the object; four refusals naming RM-24 | RM-24, RM-11 |
 
 In `crates/ezsdr-radio/tests/channels.rs`:
 
@@ -679,3 +679,5 @@ A transmit port and link-fed transmission (after the v4.0 freeze). DDC/DUC and d
 | 2026-12-27 | RM-13 | an input's reference is `InputRef` | pre-freeze review A5, owner 2026-12-27 |
 | 2026-12-27 | RM-13 | a radio refuses a burst whose input states another channel count than its stream | pre-freeze review A6, owner 2026-12-27 |
 | 2026-12-27 | RM-13 | a burst whose input states another contract than cf32 is refused; an sc16 capture was sent as cf32 samples | pre-freeze finding, owner 2026-12-27 |
+| 2026-12-27 | RM-11, RM-24, §6 | the Vocabulary registers the hot decoder of `RX_OVERFLOW`, so a delivered event holds the object; the array form and `rx_overflow_hot_payload` are removed | pre-freeze review A25, owner 2026-12-27 |
+| 2026-12-27 | RM-1, RM-20 | `register` also registers `RX_OVERFLOW`'s hot-path decoder; twelve committed schemas | pre-freeze review A25, owner 2026-12-27 |

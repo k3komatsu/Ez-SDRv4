@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use ezsdr_kernel::binding::Violation;
-use ezsdr_kernel::event::{Action, ComponentActionRefusedHotPayload, ComponentActionRefusedPayload, Event, EventSource, HOT_PAYLOAD_BYTES, Severity, Target};
+use ezsdr_kernel::event::{Action, ComponentActionRefusedPayload, Event, EventSource, HOT_PAYLOAD_BYTES, Severity, Target};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::ingest_input;
 use ezsdr_kernel::module_api::UpdateClass;
@@ -105,14 +105,17 @@ fn rs_32c_component_action_refused_payload_layout_is_pinned() {
     bad[2] = 0xff;
     assert!(ComponentActionRefusedPayload::from_hot(&bad).is_err(), "not UTF-8");
 
-    // The array the drain makes of a hot record, and the object a control-path event carries.
+    let mut padded = hot_form(&actions()[2], &[violation("ezsdr.input")]);
+    padded[31] = 1;
+    assert!(ComponentActionRefusedPayload::from_hot(&padded).is_err(), "a byte after the padding");
+
+    // A delivered payload is the object; neither the bytes nor the members in order stand for it (RS-32d).
     let payload = decoded(&hot_form(&actions()[2], &[violation("ezsdr.update_class")]));
-    let array = serde_json::Value::Array(payload.to_hot().iter().map(|b| serde_json::Value::from(*b)).collect());
-    assert_eq!(ComponentActionRefusedPayload::from_payload(&array), Ok(payload.clone()));
-    assert_eq!(serde_json::from_value::<ComponentActionRefusedHotPayload>(array).unwrap().0, payload.to_hot());
-    assert!(serde_json::from_value::<ComponentActionRefusedHotPayload>(serde_json::json!([0, 1, 2])).is_err());
-    assert_eq!(ComponentActionRefusedPayload::from_payload(&serde_json::to_value(&payload).unwrap()), Ok(payload));
-    assert!(ComponentActionRefusedPayload::from_payload(&serde_json::json!([256])).is_err(), "a value above 255 is no byte");
+    assert_eq!(ComponentActionRefusedPayload::from_payload(&serde_json::to_value(&payload).unwrap()), Ok(payload.clone()));
+    let bytes = serde_json::Value::Array(payload.to_hot().iter().map(|b| serde_json::Value::from(*b)).collect());
+    for refused in [bytes, serde_json::json!([2, 1, "ezsdr.update_class"])] {
+        assert!(ComponentActionRefusedPayload::from_payload(&refused).is_err(), "{refused}");
+    }
     assert!(ComponentActionRefusedPayload::from_payload(&serde_json::json!({ "action": 256, "violations": 0, "check": "" })).is_err(), "nor is an object's");
     assert!(ComponentActionRefusedPayload::from_payload(&serde_json::json!("x")).is_err());
 }

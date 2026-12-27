@@ -604,7 +604,7 @@ impl RunHandle {
         };
         // RS-34a: plan() refused a bad N before this; the same reader gives the value in effect.
         let limit = binding::events_bound(&self.shared.ctx.profile).expect("plan() refused a bad ezsdr.events before the collector");
-        let collector = EventCollector::new(&pairs, &self.shared.ctx.kinds.kinds(), EVENT_RING_DEPTH, policy);
+        let collector = EventCollector::new(&pairs, &self.shared.ctx.kinds.kinds(), EVENT_RING_DEPTH, policy).decoding(&self.shared.ctx.kinds);
         // The bound is in place before the collector is, so a drain never finds one without the other.
         self.shared.delivered.lock().bound = Some(collector.bound(limit));
         let _ = self.shared.collector.set(Arc::new(collector));
@@ -912,7 +912,7 @@ impl RunHandle {
         let mut admitted = Vec::with_capacity(batch.len());
         let mut coerced = Vec::new();
         for (index, _instance, _fragment, input) in batch {
-            match super::admission::admit_with(&self.shared, input, super::state::Origin::Schedule, &[], &configuration, false, None) {
+            match super::admission::admit_with(&self.shared, input, super::state::Origin::Schedule, &configuration, false, None) {
                 Ok(action) => {
                     if let Action::UpdateParameter { key, value, .. } = &action.action {
                         configuration.entry(action.fragment.clone()).or_default().insert(key.clone(), value.clone());
@@ -1114,11 +1114,10 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
     let mut configuration = run.shared.configuration.lock().clone();
     let mut admitted = Vec::with_capacity(compiled.items.len());
     let mut violations = Vec::new();
-    let mut all_coercions = compiled.coercions.clone();
+    let mut all_coercions = Vec::new();
     let mut all_warnings = Vec::new();
-    for (index, item) in compiled.items.into_iter().enumerate() {
-        let incoming = if index == 0 { compiled.coercions.as_slice() } else { &[] };
-        match super::admission::admit_with(&run.shared, item, super::state::Origin::Session, incoming, &configuration, compiled.untimed, None) {
+    for item in compiled.items {
+        match super::admission::admit_with(&run.shared, item, super::state::Origin::Session, &configuration, compiled.untimed, None) {
             Ok(action) => {
                 if let Action::UpdateParameter { key, value, .. } = &action.action {
                     configuration.entry(action.fragment.clone()).or_default().insert(key.clone(), value.clone());
@@ -1146,12 +1145,22 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
         return Ok(rejected(run, now, log_action, sent, violations));
     }
 
+    // RS-19: only an instant the Kernel chose is recorded, as admission left it in the Action (a burst's is on its transmit clock, SC-23a).
+    let at = if compiled.untimed {
+        admitted.iter().find_map(|admitted| match &admitted.action {
+            Action::TxBurst { at, .. } => Some(at.time_point),
+            Action::UpdateParameter { at, .. } | Action::Command { at, .. } => at.map(|at| at.time_point),
+            _ => None,
+        })
+    } else {
+        None
+    };
     let (dispatched, targets): (Vec<_>, Vec<_>) = admitted.into_iter().map(|action| super::admission::dispatch(&run.shared, action)).unzip();
     drop(admission_guard);
     if run.shared.device_paced() {
         super::paced::wait_finished(&run.shared, &targets);
     }
-    run.log.append(now, action.clone(), sent, Outcome::Admitted { coercions: all_coercions, warnings: all_warnings, dispatched });
+    run.log.append(now, action.clone(), sent, Outcome::Admitted { coercions: all_coercions, warnings: all_warnings, dispatched, at });
     let entry = run.log.entries().last().expect("entry appended").clone();
 
     if let Some((termination, mode)) = end_after_admission {
@@ -1177,7 +1186,7 @@ pub(super) fn run_child(
             // An admitted child's documents were parsed and hashed once, by
             // `child_refusal`, so the entry names the child's Manifest hashes (RS-45).
             let action = SessionAction::RunChild { spec_hash: sections.0.hash.clone(), binding_hash: sections.1.hash.clone() };
-            run.log.append(now, action, None, Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new() });
+            run.log.append(now, action, None, Outcome::Admitted { coercions: Vec::new(), warnings: Vec::new(), dispatched: Vec::new(), at: None });
             let entry = run.log.entries().last().expect("entry appended").clone();
             // The child records the parent's host clock and is judged by the
             // parent's checks, whatever the caller's Assembly holds (Phase 6 Review H, P1-2).

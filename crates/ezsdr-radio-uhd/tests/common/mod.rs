@@ -1356,7 +1356,7 @@ mod rehearsal_tests {
             time: TimePoint::new(ClockDomainId::local(1), ticks),
             action: SessionAction::Stop { target: None },
             waveform: None,
-            outcome: if admitted { Outcome::Admitted { coercions: vec![], warnings: vec![], dispatched: vec![] } } else { Outcome::Rejected { violations: vec![] } },
+            outcome: if admitted { Outcome::Admitted { coercions: vec![], warnings: vec![], dispatched: vec![], at: None } } else { Outcome::Rejected { violations: vec![] } },
         }
     }
 

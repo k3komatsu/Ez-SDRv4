@@ -1846,3 +1846,14 @@ fn sc_12_an_output_jump_in_output_ticks_is_not_a_time_overlap() {
         }
     }
 }
+
+#[test]
+fn sc_29a_a_count_past_u32_max_is_recorded_exactly() {
+    // A two-sample repeat at 200 MS/s passes 2^32 wraps in 43 s: the record holds the count, not a ceiling.
+    let mut tr = BurstTracker::new(dom());
+    let open = Some(BurstOpen { waveform_len: Some(1), ..BurstOpen::default() });
+    tr.on_block(&tx(0, u32::MAX, BlockFlags::START_OF_BURST), open).expect("start");
+    tr.on_block(&tx(i64::from(u32::MAX), u32::MAX, BlockFlags::NONE), None).expect("contiguous");
+    let record = tr.stop().expect("open");
+    assert_eq!((record.blocks, record.samples, record.wraps), (2, 2 * u64::from(u32::MAX), 2 * u64::from(u32::MAX)));
+}

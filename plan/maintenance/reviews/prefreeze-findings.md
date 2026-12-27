@@ -26,16 +26,16 @@ The middle column is the reviewers' own claim, shortened; the last column is the
 | A13 | KA K11, SA SIM-08, KF F7, X-07 | A Session's record cannot reproduce a Run exactly: advances, child horizons and action references are missing | **decided** (owner, 2026-12-27): RS-20 is withdrawn; the log is for checking what was done |
 | A14 | KA K12, DA DP-06 | SC-9 and SC-20a promise a path with no allocation and no parking; the shipped path allocates and locks | **decided** (owner, 2026-12-27): the texts say what holds |
 | A15 | KA K13 | `host_bytes()` returns the whole slot, stale bytes of an earlier block behind a short one | **fix**. Read: the slot's length is returned. Check whether SC-10a allows it as written |
-| A16 | RA R01 | `BurstRecord.wraps` saturates at `u32::MAX`: 43 s for a two-sample repeat at 200 MS/s. The tracker belongs to the Radio Vocabulary | **decided** (owner, 2026-12-27): both counts become 64 bit. Not built yet |
+| A16 | RA R01 | `BurstRecord.wraps` saturates at `u32::MAX`: 43 s for a two-sample repeat at 200 MS/s. The tracker belongs to the Radio Vocabulary | **decided** (owner, 2026-12-27): both counts become 64 bit. Built |
 | A17 | KA K04 | `Max(3)` picks 3, `Range { max: 3 }` picks 1 | **decided** (owner, 2026-12-27): `nearest` with bounds, `range` only filters, `min` and `max` go. Not built yet |
 | A18 | KA K03 | The scan for placement words refuses innocent names (`environment`, `island`) and can be bypassed | **decided** (owner, 2026-12-27): the scan for six words goes. Built |
 | A19 | SA SIM-01 | `arm_after` and `ezsdr.arm_order` say one thing twice, and a dangling `arm_after` is dropped silently | **decided** (owner, 2026-12-27): `ezsdr.arm_order` only. Built |
 | A20 | KF F2, SF SIM-5 | Module authors build descriptors by literal, so an added field breaks them | **decided** (owner, 2026-12-27): `#[non_exhaustive]` and `new` on the types that can grow. Not built yet |
 | A21 | RA R09 | `validate` admits a scheduled retune that every radio refuses, and the Run goes on | **later** under A1: an optional member of `KeyDecl`. KL-35 names the symptom |
-| A22 | KF F6, X-06 | The instant of an untimed action is recorded as a coercion of a key that does not exist, without its clock | **decided** (owner, 2026-12-27): `at` in the outcome. Not built yet |
+| A22 | KF F6, X-06 | The instant of an untimed action is recorded as a coercion of a key that does not exist, without its clock | **decided** (owner, 2026-12-27): `at` in the outcome. Built |
 | A23 | DA DP-08 | An Executor's components can take no command, and OV-12a does not list that refusal | **decided** (owner, 2026-12-27): OV-12a's list becomes conditions, his idea (four; the reviews added the fifth, which he confirmed); this is one of its examples |
 | A24 | SA SIM-09 | A `ScheduleHandle` of one Authority can cancel another's callback | **decided** (orchestrator, 2026-12-27): TM-16c says a handle is its Authority's; the type joins A20, so that a check can follow |
-| A25 | X-04 | A hot event's payload stands in the Manifest as an array of bytes | **decided** (owner, 2026-12-27): the drain writes a hot payload as its named object; the three hot schemas go |
+| A25 | X-04 | A hot event's payload stands in the Manifest as an array of bytes | **decided** (owner, 2026-12-27): the drain writes a hot payload as its named object; the three hot schemas go. Built |
 | A26 | X-05 | `Binding.selector` cannot hold a table of channels | **pass**: `environment` can (KA, SA and KF agree that #169 needs no Kernel change) |
 | A27 | X-02 | A GPU buffer has no owner that hears the last reference drop, and memory domains have no kind | **later**: `SampleBlock`'s fields are private, so an owner can be added (KA, SA) |
 | A28 | X-10 | `Executor::step` names no Island; OV-12a ties another thread to `affinity`/`rt_policy` | **decided** with A23 |

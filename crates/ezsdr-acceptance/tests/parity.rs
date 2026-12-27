@@ -333,7 +333,7 @@ impl MockRig {
         let sources: Vec<EventSource> = std::iter::once(rid("radio")).chain(stream_nodes).map(|node| EventSource::Node { node }).collect();
         let event_kinds = kinds.kinds();
         let pairs: Vec<_> = sources.into_iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
-        let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()));
+        let events = Arc::new(EventCollector::new(&pairs, &event_kinds, 4096, &Policy::default()).decoding(&kinds));
         let rx_links: Vec<Arc<MemLink>> = ports.iter().map(|(_, link)| link.clone()).collect();
         let links = ports.iter().map(|(port, link)| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(link.clone()))).collect();
         let ctx = {
@@ -506,7 +506,7 @@ impl UhdRig {
             .iter()
             .flat_map(|source| kinds.kinds().into_iter().map(move |kind| (EventSource::Node { node: rid(source) }, kind)))
             .collect();
-        let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()));
+        let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()).decoding(&kinds));
         let queue = Arc::new(Queue::new(Some(device.host())));
         let rx_links: Vec<Arc<MemLink>> = ports.iter().map(|(_, link)| link.clone()).collect();
         let ctx = {
@@ -1057,7 +1057,7 @@ fn assert_rx_overflow_output(events: Vec<Event>, blocks: Vec<BlockRef>, cause: R
     assert_eq!(overflows.len(), 1, "{events:?}");
     let payload = RxOverflowPayload::from_payload(&overflows[0].payload).unwrap();
     assert_eq!(payload.cause, cause);
-    assert_eq!(overflows[0].payload.as_array().map(Vec::len), Some(9), "{}", overflows[0].payload);
+    assert_eq!(overflows[0].payload.as_object().map(serde_json::Map::len), Some(2), "{}", overflows[0].payload);
     let gaps: Vec<_> = blocks.iter().filter(|block| block.header().lost.is_some()).collect();
     assert_eq!(gaps.len(), 1, "one reported jump block: {:?}", blocks.iter().map(|block| block.header().lost).collect::<Vec<_>>());
     let header = gaps[0].header();
@@ -1379,9 +1379,9 @@ fn vh_8_an_overrun_cut_before_its_restart_emits_the_tail_on_both_providers() {
     let tail = |events: &[Event], root: ClockDomainId| {
         let overflows: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::RX_OVERFLOW).collect();
         assert_eq!(overflows.len(), 1, "{events:?}");
-        // The stream's own source and the nine-byte hot form, as a block-carried event has (RM-24, UR-20).
+        // The stream's own source and the delivered object, as a block-carried event has (RM-24, UR-20).
         assert_eq!(overflows[0].source, EventSource::Node { node: rid("radio/rx/s0") });
-        assert_eq!(overflows[0].payload.as_array().map(Vec::len), Some(9), "{}", overflows[0].payload);
+        assert_eq!(overflows[0].payload.as_object().map(serde_json::Map::len), Some(2), "{}", overflows[0].payload);
         assert_eq!(overflows[0].time.domain(), root, "the tail is in the primary root: no block registered the clock");
         (RxOverflowPayload::from_payload(&overflows[0].payload).unwrap(), overflows[0].time.ticks_in(root).unwrap())
     };
@@ -4595,7 +4595,7 @@ fn rp_s1_parity_a_repeat_at_an_at_the_upload_allows_starts_there_and_a_stop_ends
     assert_eq!(m.waveform_len, Some(1000));
     for (case, r) in [("Mock", m), ("UHD", u)] {
         assert!(r.samples >= 30_000, "{case}: the repeat played from 130 ms to the Stop at 160 ms: {r:?}");
-        assert_eq!(u64::from(r.wraps), r.samples / 1000, "{case}: wraps counts whole periods: {r:?}");
+        assert_eq!(r.wraps, r.samples / 1000, "{case}: wraps counts whole periods: {r:?}");
         assert_eq!(r.end, ezsdr_kernel::stream::BurstEnd::Stop, "{case}: ended by the Stop");
     }
 }
@@ -4850,7 +4850,7 @@ fn rp_s8_parity_a_stop_during_play_ends_inside_the_shared_bound() {
             "T = {t_ns}: the UHD Module's Stop bound is the shared rule's `s + W` (to the sample at or after it, as the Mock's end is): {applied:?}"
         );
         for (case, r) in [("Mock", &m[0]), ("UHD", &u[0])] {
-            assert_eq!(u64::from(r.wraps), r.samples / 1000, "{case}: {r:?}");
+            assert_eq!(r.wraps, r.samples / 1000, "{case}: {r:?}");
             assert_eq!(r.end, ezsdr_kernel::stream::BurstEnd::Stop, "{case}");
         }
         for (case, events) in [("Mock", &ended.mock_events), ("UHD", &ended.uhd_events)] {

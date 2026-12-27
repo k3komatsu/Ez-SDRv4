@@ -109,7 +109,7 @@
     },
     "blocks": {
       "description": "Blocks transmitted in this burst (SC-28).",
-      "format": "uint32",
+      "format": "uint64",
       "minimum": 0,
       "type": "integer"
     },
@@ -171,7 +171,7 @@
     },
     "wraps": {
       "description": "Complete repetitions of the waveform, `samples / waveform_len` (SC-26, SC-29a).",
-      "format": "uint32",
+      "format": "uint64",
       "minimum": 0,
       "type": "integer"
     }

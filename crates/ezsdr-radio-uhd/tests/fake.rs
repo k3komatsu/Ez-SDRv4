@@ -1771,7 +1771,7 @@ fn direct_prepare_events(
         .iter()
         .flat_map(|s| kinds.kinds().into_iter().map(move |k| (EventSource::Node { node: ResourceId::parse(s).unwrap() }, k)))
         .collect();
-    let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 1024, &Policy::default()));
+    let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 1024, &Policy::default()).decoding(&kinds));
     let published = events.clone();
     let ctx = {
         let mut ctx = PrepareContext::testing(EventSource::Node { node: ResourceId::parse("usrp").unwrap() }, authority.time(), clocks, events, Arc::new(NoActions), Arc::new(NoSubmit));
@@ -1915,7 +1915,7 @@ impl Direct {
             .iter()
             .flat_map(|s| kinds.kinds().into_iter().map(move |k| (EventSource::Node { node: ResourceId::parse(s).unwrap() }, k)))
             .collect();
-        let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()));
+        let events = Arc::new(EventCollector::new(&pairs, &kinds.kinds(), 4096, &Policy::default()).decoding(&kinds));
         let host = tested.host();
         let queue = Arc::new(Pushed::new(host.clone()));
         let ctx = {

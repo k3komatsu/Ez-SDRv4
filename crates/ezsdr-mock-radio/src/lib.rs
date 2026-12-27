@@ -1553,8 +1553,8 @@ impl MockRadio {
                 }
                 None => kept.div_ceil(chunk),
             };
-            let blocks = blocks.min(u64::from(record.blocks));
-            removed_blocks += u64::from(record.blocks) - blocks;
+            let blocks = blocks.min(record.blocks);
+            removed_blocks += record.blocks - blocks;
             let rows = match self.instance.sections.get_mut(&section("bursts")) {
                 Some(serde_json::Value::Array(rows)) => Some(rows),
                 _ => None,
@@ -1569,8 +1569,8 @@ impl MockRadio {
                 return false;
             }
             record.samples = kept;
-            record.blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
-            record.wraps = record.waveform_len.filter(|len| *len > 0).map_or(record.wraps, |len| u32::try_from(kept / u64::from(len)).unwrap_or(u32::MAX));
+            record.blocks = blocks;
+            record.wraps = record.waveform_len.filter(|len| *len > 0).map_or(record.wraps, |len| kept / u64::from(len));
             record.end = BurstEnd::Stop;
             let row = serde_json::to_value(&*record).expect("burst record");
             if let (Some(rows), Some(at)) = (rows, at) {
@@ -3958,7 +3958,7 @@ mod cancellation_tests {
         let event_kinds = kinds.kinds();
         let source = EventSource::Node { node: source_root.clone() };
         let pairs: Vec<_> = event_kinds.iter().cloned().map(|kind| (source.clone(), kind)).collect();
-        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()));
+        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()).decoding(&kinds));
         radio.root = Some(root);
         radio.source_root = Some(source_root);
         radio.clocks = Some(clocks);
@@ -4187,7 +4187,7 @@ mod view_tests {
         let event_kinds = kinds.kinds();
         let sources: Vec<EventSource> = ["radio", "radio/rx/s0", "radio/tx/s0"].iter().map(|node| EventSource::Node { node: ResourceId::parse(node).unwrap() }).collect();
         let pairs: Vec<_> = sources.iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
-        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()));
+        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()).decoding(&kinds));
         let mut ctx = PrepareContext::testing(sources[0].clone(), auth.clone(), clocks, events, std::sync::Arc::new(NoActions), std::sync::Arc::new(Accepting));
         ctx.class = ExecutionClass::Simulation;
         let port = |name: &str| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(name).unwrap(), ezsdr_kernel::module_api::Endpoint::StreamOut(std::sync::Arc::new(Taking)));
@@ -4229,7 +4229,7 @@ mod view_tests {
         let event_kinds = kinds.kinds();
         let sources: Vec<EventSource> = ["radio", "radio/rx/s0", "radio/tx/s0"].iter().map(|node| EventSource::Node { node: ResourceId::parse(node).unwrap() }).collect();
         let pairs: Vec<_> = sources.iter().flat_map(|source| event_kinds.iter().cloned().map(move |kind| (source.clone(), kind))).collect();
-        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()));
+        let events = std::sync::Arc::new(ezsdr_kernel::event::EventCollector::new(&pairs, &event_kinds, 4096, &ezsdr_kernel::policy::Policy::default()).decoding(&kinds));
         let mut ctx = PrepareContext::testing(sources[0].clone(), auth.clone(), clocks, events, std::sync::Arc::new(NoActions), std::sync::Arc::new(Accepting));
         ctx.class = ExecutionClass::Simulation;
         ctx.environment = std::sync::Arc::new(BTreeMap::from([

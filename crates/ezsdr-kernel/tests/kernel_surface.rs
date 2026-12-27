@@ -531,7 +531,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 118 of 275: `module_api::ModuleReq` and `module_api::ProfileReq` (SB-22e), NEW:, let a saved document name a Module without pinning its patch release (pre-freeze A7).
     // 118 of 272: the detached Lease left v4.0 and `run::Lease`, `run::LeaseMode` and `run::LeaseRecord` with it (pre-freeze A10).
     // 117 of 271: `spec::SubResourceReq`, NEW:, left with `ResourceReq.needs` (pre-freeze A9).
-    assert_eq!((new.len(), total), (117, 271), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 116 of 270: the two `*HotPayload` Manifest forms left and `policy::HotDecoder` (RS-32d), NEW:, was added (pre-freeze A25).
+    assert_eq!((new.len(), total), (116, 270), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

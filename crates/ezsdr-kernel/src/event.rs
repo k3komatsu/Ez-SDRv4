@@ -14,7 +14,7 @@ use crate::id::{IslandId, ResourceId};
 use crate::manifest::InputRef;
 use crate::module_api::UpdateClass;
 use crate::module_api::{GeneratedWaveform, InputStore};
-use crate::policy::{Policy, Reaction};
+use crate::policy::{HotDecoder, Policy, Reaction};
 use crate::run::{RunError, StopCause};
 use crate::spec::{Ident, Key, Namespace, Value};
 use crate::stream::LatePolicy;
@@ -248,16 +248,6 @@ pub struct ProcessorDeadlineMissPayload {
     pub elapsed_ns: u64,
 }
 
-/// `PROCESSOR_DEADLINE_MISS`'s payload as a Manifest holds it, since the component's miss is
-/// emitted on the hot path: the drain turns the record's bytes into this array (RS-34). Its
-/// schema gives a Manifest reader the shape; RS-32 gives the layout, which
-/// [`ProcessorDeadlineMissPayload::from_payload`] reads.
-///
-/// Rule: RS-32.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(transparent)]
-pub struct ProcessorDeadlineMissHotPayload(pub [u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES]);
-
 impl ProcessorDeadlineMissPayload {
     /// The hot-path form: `budget_ns` then `elapsed_ns`, each a little-endian u64 (RS-32).
     pub fn to_hot(&self) -> [u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES] {
@@ -273,22 +263,23 @@ impl ProcessorDeadlineMissPayload {
         Ok(ProcessorDeadlineMissPayload { budget_ns: u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")), elapsed_ns: u64::from_le_bytes(bytes[8..].try_into().expect("eight bytes")) })
     }
 
-    /// Reads a delivered event's payload in either form: the object, or the array of byte
-    /// values the drain makes of a hot-path record (RS-34).
+    /// Reads a delivered event's payload, the named object (RS-32b, RS-32d).
     pub fn from_payload(payload: &serde_json::Value) -> Result<ProcessorDeadlineMissPayload, String> {
-        match payload {
-            serde_json::Value::Array(values) => {
-                let bytes = values
-                    .iter()
-                    .map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok()))
-                    .collect::<Option<Vec<u8>>>()
-                    .ok_or_else(|| "RS-32: the hot-path form holds byte values only".to_owned())?;
-                ProcessorDeadlineMissPayload::from_hot(&bytes)
-            }
-            serde_json::Value::Object(_) => serde_json::from_value(payload.clone()).map_err(|error| format!("RS-32: {error}")),
-            _ => Err("RS-32: a payload is an object or an array of bytes".to_owned()),
+        if !payload.is_object() {
+            return Err("RS-32b: a payload is an object".to_owned());
         }
+        serde_json::from_value(payload.clone()).map_err(|error| format!("RS-32b: {error}"))
     }
+}
+
+/// `PROCESSOR_DEADLINE_MISS`'s hot-path decoder (RS-32d).
+pub(crate) fn decode_deadline_miss(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    ProcessorDeadlineMissPayload::from_hot(bytes).and_then(|payload| serde_json::to_value(payload).map_err(|error| error.to_string()))
+}
+
+/// `COMPONENT_ACTION_REFUSED`'s hot-path decoder (RS-32d).
+pub(crate) fn decode_component_action_refused(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    ComponentActionRefusedPayload::from_hot(bytes).and_then(|payload| serde_json::to_value(payload).map_err(|error| error.to_string()))
 }
 
 /// The longest `check` a hot-path [`ComponentActionRefusedPayload`] carries, in bytes (RS-32c).
@@ -324,31 +315,11 @@ pub(crate) fn is_frozen_dispatch_refusal(kind: &str, hot: &[u8]) -> bool {
     kind == EventKind::COMPONENT_ACTION_REFUSED && &padded[..end] == DISPATCH_FROZEN_CHECK.as_bytes() && padded[end..].iter().all(|&byte| byte == 0)
 }
 
-/// [`is_frozen_dispatch_refusal`] for a drained event, whose payload is the array of the record's bytes or, from the control path, the object.
+/// [`is_frozen_dispatch_refusal`] for a delivered event, whose payload is the named object (RS-32d).
 pub(crate) fn takes_no_reaction(event: &Event) -> bool {
-    if event.kind.as_str() != EventKind::COMPONENT_ACTION_REFUSED {
-        return false;
-    }
-    match &event.payload {
-        // The array's own bytes, not a decode and re-encode of them: a malformed array is no more exempt than a malformed record.
-        serde_json::Value::Array(values) => byte_values(values).is_some_and(|bytes| is_frozen_dispatch_refusal(event.kind.as_str(), &bytes)),
-        payload => ComponentActionRefusedPayload::from_payload(payload).is_ok_and(|payload| is_frozen_dispatch_refusal(event.kind.as_str(), &payload.to_hot())),
-    }
+    event.kind.as_str() == EventKind::COMPONENT_ACTION_REFUSED
+        && ComponentActionRefusedPayload::from_payload(&event.payload).is_ok_and(|payload| is_frozen_dispatch_refusal(event.kind.as_str(), &payload.to_hot()))
 }
-
-/// The bytes of a delivered hot-path array, or `None` when a value is not a byte.
-fn byte_values(values: &[serde_json::Value]) -> Option<Vec<u8>> {
-    values.iter().map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok())).collect()
-}
-
-/// `COMPONENT_ACTION_REFUSED`'s payload as a Manifest holds it, since the refusal is emitted on the hot
-/// path: the drain turns the record's 32 bytes into this array (RS-34). RS-32c gives the layout, which
-/// [`ComponentActionRefusedPayload::from_payload`] reads.
-///
-/// Rule: RS-32c.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(transparent)]
-pub struct ComponentActionRefusedHotPayload(pub [u8; HOT_PAYLOAD_BYTES]);
 
 impl ComponentActionRefusedPayload {
     /// The code of `action`'s kind in byte 0 of the hot-path form (RS-32c).
@@ -390,21 +361,19 @@ impl ComponentActionRefusedPayload {
         let bytes: &[u8; HOT_PAYLOAD_BYTES] = bytes.try_into().map_err(|_| format!("RS-32c: the hot-path form is {HOT_PAYLOAD_BYTES} bytes, not {}", bytes.len()))?;
         let padded = &bytes[2..];
         let end = padded.iter().position(|&byte| byte == 0).unwrap_or(padded.len());
+        if padded[end..].iter().any(|&byte| byte != 0) {
+            return Err("RS-32c: bytes follow the check's padding".to_owned());
+        }
         let check = std::str::from_utf8(&padded[..end]).map_err(|_| "RS-32c: the check is not UTF-8".to_owned())?.to_owned();
         Ok(ComponentActionRefusedPayload { action: bytes[0], violations: bytes[1], check })
     }
 
-    /// Reads a delivered event's payload in either form: the object, or the array of byte
-    /// values the drain makes of a hot-path record (RS-34).
+    /// Reads a delivered event's payload, the named object (RS-32c, RS-32d).
     pub fn from_payload(payload: &serde_json::Value) -> Result<ComponentActionRefusedPayload, String> {
-        match payload {
-            serde_json::Value::Array(values) => {
-                let bytes = byte_values(values).ok_or_else(|| "RS-32c: the hot-path form holds byte values only".to_owned())?;
-                ComponentActionRefusedPayload::from_hot(&bytes)
-            }
-            serde_json::Value::Object(_) => serde_json::from_value(payload.clone()).map_err(|error| format!("RS-32c: {error}")),
-            _ => Err("RS-32c: a payload is an object or an array of bytes".to_owned()),
+        if !payload.is_object() {
+            return Err("RS-32c: a payload is an object".to_owned());
         }
+        serde_json::from_value(payload.clone()).map_err(|error| format!("RS-32c: {error}"))
     }
 }
 
@@ -663,6 +632,8 @@ pub struct EventCollector {
     /// The `(kernel, EVENTS_OMITTED)` row (RS-34a).
     omitted_row: usize,
     escalate: Vec<AtomicU8>,
+    /// Per kind: how the drain names a hot record's bytes (RS-32d).
+    decoders: Vec<Option<HotDecoder>>,
     reactions: Vec<Option<Reaction>>,
     ring: Mutex<Ring>,
     control: Mutex<Vec<Queued>>,
@@ -759,6 +730,8 @@ impl EventCollector {
         let dropped = kind_list.iter().map(|_| AtomicU64::new(0)).collect();
         // 0 = nothing, 1 = stop, 2 = abort (RS-36).
         let escalate: Vec<AtomicU8> = kind_list.iter().map(|_| AtomicU8::new(0)).collect();
+        let kernel_kinds = crate::policy::EventKindRegistry::with_kernel_kinds();
+        let decoders = kind_list.iter().map(|k| kernel_kinds.decoders.get(k).copied()).collect();
         let empty = EventRecord { row: 0, kind: 0, time: TimePoint::new(crate::id::ClockDomainId::HOST_MONOTONIC, 0), severity: Severity::Debug, len: 0, payload: [0; HOT_PAYLOAD_BYTES] };
         let collector = EventCollector {
             scope: next_scope(),
@@ -773,6 +746,7 @@ impl EventCollector {
             dropped_by_row,
             omitted_row,
             escalate,
+            decoders,
             reactions,
             ring: Mutex::new(Ring { slots: vec![empty; ring_depth.max(1)].into_boxed_slice(), head: 0, len: 0 }),
             control: Mutex::new(Vec::new()),
@@ -789,6 +763,17 @@ impl EventCollector {
         drop(collector.ring.lock());
         drop(collector.control.lock());
         collector
+    }
+
+    /// Adds the hot-path decoders `kinds` registered, a Vocabulary's beside the Kernel's own
+    /// (RS-32d). Control path, before the collector is shared.
+    pub fn decoding(mut self, kinds: &crate::policy::EventKindRegistry) -> EventCollector {
+        for (kind, decoder) in &kinds.decoders {
+            if let Some(&index) = self.kind_index.get(kind) {
+                self.decoders[index] = Some(*decoder);
+            }
+        }
+        self
     }
 
     /// The whole counter table, including rows whose count is zero (RS-33, RS-38). It reads
@@ -925,6 +910,12 @@ impl EventCollector {
         records
     }
 
+    /// A hot record's payload as its named object; bytes no decoder reads stay, under `undecoded` (RS-32d).
+    fn hot_payload(&self, kind: usize, bytes: &[u8]) -> serde_json::Value {
+        let named = self.decoders.get(kind).copied().flatten().and_then(|decode| decode(bytes).ok()).filter(serde_json::Value::is_object);
+        named.unwrap_or_else(|| serde_json::json!({ "undecoded": bytes }))
+    }
+
     /// The drained bodies as events with their rows and tags, then one `EVENTS_DROPPED` per kind
     /// that dropped since the last drain.
     fn tag(&self, at: TimePoint, records: Vec<EventRecord>, queued: Vec<Queued>, dropped: Vec<u64>) -> Vec<Tagged> {
@@ -938,7 +929,7 @@ impl EventCollector {
                     time: r.time,
                     severity: r.severity,
                     kind: self.kinds[r.kind as usize].clone(),
-                    payload: serde_json::Value::Array(r.payload[..r.len as usize].iter().map(|b| serde_json::Value::from(*b)).collect()),
+                    payload: self.hot_payload(r.kind as usize, &r.payload[..r.len as usize]),
                 },
             })
             .collect();
@@ -1742,13 +1733,13 @@ mod tests {
         let mut junk = exact;
         junk[20] = b'x';
         assert!(!is_frozen_dispatch_refusal(refused, &junk), "bytes after the check's NUL are not padding");
-        // The control side reads the delivered form through the same predicate: the array of the record's bytes, or the object, whose check may carry a NUL.
+        // The control side reads the delivered form through the same predicate: the object, whose check may carry a NUL. A record with bytes after the padding decodes to no object, so it is not exempt, as on a drop.
         let event = |payload: serde_json::Value| Event { source: EventSource::Kernel {}, time: t(0), severity: Severity::Warning, kind: kind(refused), payload };
-        assert!(takes_no_reaction(&event(serde_json::json!(exact.to_vec()))));
         assert!(takes_no_reaction(&event(serde_json::json!({ "action": 0, "violations": 1, "check": "ezsdr.dispatch" }))));
         assert!(!takes_no_reaction(&event(serde_json::json!({ "action": 0, "violations": 1, "check": "ezsdr.dispatch\u{0}x" }))));
-        assert!(!takes_no_reaction(&event(serde_json::json!(exact[..31].to_vec()))), "a delivered array of another length is not a refusal body");
-        assert!(!takes_no_reaction(&event(serde_json::json!(junk.to_vec()))), "a delivered array with bytes after the check's NUL is not exempt, as the same record is not on a drop");
+        assert!(!takes_no_reaction(&event(serde_json::json!(exact.to_vec()))), "a bare array is no delivered body");
+        assert!(!takes_no_reaction(&event(serde_json::json!({ "undecoded": junk.to_vec() }))), "bytes after the check's NUL are not exempt when delivered either");
+        assert!(ComponentActionRefusedPayload::from_hot(&junk).is_err(), "so the decoder reads no refusal from them");
     }
 
     #[test]
@@ -1935,7 +1926,7 @@ mod tests {
         assert_eq!(c.counters()[row].count, 1);
         let late = c.drain_tagged(t(1)).bodies;
         assert_eq!(late.len(), 1, "the body is on the other side of the cut");
-        assert_eq!(late[0].event.payload, serde_json::json!([0xA1]));
+        assert_eq!(late[0].event.payload, serde_json::json!({ "undecoded": [0xA1] }));
     }
 
     #[test]

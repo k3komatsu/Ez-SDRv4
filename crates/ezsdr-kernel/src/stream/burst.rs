@@ -169,11 +169,11 @@ pub struct BurstRecord {
     /// Device feedback, where the Provider can supply it (SC-28, SC-29a).
     pub actual_start: Option<TimePoint>,
     /// Blocks transmitted in this burst (SC-28).
-    pub blocks: u32,
+    pub blocks: u64,
     /// Samples transmitted in this burst (SC-28).
     pub samples: u64,
     /// Complete repetitions of the waveform, `samples / waveform_len` (SC-26, SC-29a).
-    pub wraps: u32,
+    pub wraps: u64,
     /// The waveform's length in samples per channel, as the Provider supplied it (SC-29a).
     pub waveform_len: Option<u32>,
     /// The hash of the waveform's bytes, as the Provider supplied it: always for an input, under `hash` for a generated one (SC-29a, RS-44c).
@@ -196,7 +196,7 @@ pub enum BurstState {
         /// Where the next block must begin (SC-24).
         expected_next: TimePoint,
         /// Blocks so far (SC-28).
-        blocks: u32,
+        blocks: u64,
         /// Samples so far (SC-28).
         samples: u64,
     },
@@ -237,7 +237,7 @@ struct Open {
     target: TimePoint,
     requested_target: Option<TimePoint>,
     expected_next: TimePoint,
-    blocks: u32,
+    blocks: u64,
     samples: u64,
     waveform_len: Option<u32>,
     waveform_hash: Option<[u8; 32]>,
@@ -254,7 +254,7 @@ impl Open {
             blocks: self.blocks,
             samples: self.samples,
             // SC-26, SC-29a: complete repetitions of the declared waveform.
-            wraps: self.waveform_len.filter(|l| *l > 0).map_or(0, |l| (self.samples / l as u64).min(u32::MAX as u64) as u32),
+            wraps: self.waveform_len.filter(|l| *l > 0).map_or(0, |l| self.samples / u64::from(l)),
             waveform_len: self.waveform_len,
             waveform_hash: self.waveform_hash.map(ContentHash::from_digest),
             late_by: self.late_by,
@@ -330,13 +330,7 @@ impl BurstTracker {
             Some(mut o) => {
                 let contiguous = t == o.expected_next;
                 if contiguous && !sob {
-                    // ponytail: saturating rather than checked. SC-25 makes
-                    // continuous transmission one burst, so `blocks` is unbounded by
-                    // design; at 20 Msps and ~2 000 samples a block that is about
-                    // five days before it matters, and a saturated count is a
-                    // wrong number where a wrapped one is a wrong number that looks
-                    // right. Widen to u64 if a Run ever runs that long.
-                    o.blocks = o.blocks.saturating_add(1);
+                    o.blocks += 1;
                     o.samples += h.len as u64;
                     o.expected_next = end;
                     self.open = Some(o);
@@ -406,5 +400,28 @@ impl BurstTracker {
     pub fn stop(&mut self) -> Option<BurstRecord> {
         let record = self.open.take()?.close(BurstEnd::Stop);
         Some(record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sc_29a_a_block_count_past_u32_max_is_recorded_exactly() {
+        // The count is set, not looped to: 2^32 blocks would take hours.
+        let open = Open {
+            target: TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0),
+            requested_target: None,
+            expected_next: TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0),
+            blocks: u64::from(u32::MAX) + 1,
+            samples: 0,
+            waveform_len: None,
+            waveform_hash: None,
+            late_by: None,
+            actual_start: None,
+        };
+        let mut tracker = BurstTracker { domain: ClockDomainId::HOST_MONOTONIC, open: Some(open) };
+        assert_eq!(tracker.stop().expect("an open burst").blocks, u64::from(u32::MAX) + 1);
     }
 }

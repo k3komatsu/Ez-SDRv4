@@ -1572,8 +1572,8 @@
  {
   "id": "J154",
   "name": "item 1a (TM-6, T3): an unmarked own-domain read in a crate's src/ passes the scan",
-  "file": "crates/ezsdr-kernel/src/session.rs",
-   "old": " // own domain: RS-19 records the caller's instant",
+  "file": "crates/ezsdr-radio-uhd/src/provider/test_support.rs",
+   "old": " // own domain: the link answers by the block's own sample index",
    "new": "",
   "crate": "ezsdr-kernel",
   "test_bin": "time_model",
@@ -2253,16 +2253,6 @@
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_25_an_admitted_update_changes_the_configuration"
- },
- {
-  "id": "J236",
-  "name": "an untimed Vocabulary action records no applied time (RS-19)",
-  "file": "crates/ezsdr-kernel/src/session.rs",
-   "old": "                    out.coercions.push(Coercion {\n                        key: Key::parse(\"ezsdr.action.at\").expect(\"a valid literal\"),\n                        requested: Value::from(\"asap\"),\n                        applied: Value::from(ticks),\n                        reason: \"RS-19: admitted at the earliest instant the envelope allows\"\n                            .to_owned(),\n                    });",
-   "new": "",
-  "crate": "ezsdr-kernel",
-  "test_bin": "lib",
-  "filter": "session::tests::rs_19_capture_asap_records_applied_time"
  },
  {
   "id": "J237",
@@ -14492,8 +14482,8 @@
    "crate": "ezsdr-kernel",
    "test_bin": "coordinator",
    "filter": "rs_19_an_untimed_session_action_is_dispatched_untimed",
-   "old": "incoming, &configuration, compiled.untimed, None)",
-   "new": "incoming, &configuration, false, None)"
+   "old": "&configuration, compiled.untimed, None)",
+   "new": "&configuration, false, None)"
  },
  {
    "id": "N47S5-110",
@@ -42357,10 +42347,10 @@
  },
 {
   "id": "PCP74",
-  "name": "NX-6: a delivered refusal array is decoded and re-encoded before the exemption, so bytes after the check's NUL are lost",
+  "name": "NX-6: the decoder reads a refusal whose bytes follow the check's padding, so it is exempt when delivered and not on a drop",
   "file": "crates/ezsdr-kernel/src/event.rs",
-  "old": ".is_some_and(|bytes| is_frozen_dispatch_refusal(event.kind.as_str(), &bytes))",
-  "new": ".is_some_and(|bytes| ComponentActionRefusedPayload::from_hot(&bytes).is_ok_and(|payload| is_frozen_dispatch_refusal(event.kind.as_str(), &payload.to_hot())))",
+  "old": "if padded[end..].iter().any(|&byte| byte != 0) {",
+  "new": "if false {",
   "crate": "ezsdr-kernel",
   "test_bin": "lib",
   "filter": "event::tests::nx_06_only_the_exact_hot_layout_of_a_frozen_dispatch_refusal_takes_no_reaction"
@@ -45673,8 +45663,8 @@
  {
   "id": "RP1-40",
   "name": "8c-1: a loss leaves the planned blocks of a cut record (Neon M1)",
-  "old": "let blocks = blocks.min(u64::from(record.blocks));",
-  "new": "let blocks = u64::from(record.blocks);",
+  "old": "let blocks = blocks.min(record.blocks);",
+  "new": "let blocks = record.blocks;",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_channel",
@@ -64896,5 +64886,125 @@
   "crate": "ezsdr-kernel",
   "test_bin": "spec_binding",
   "filter": "sb_39_two_islands_of_one_executor_are_ordered_together"
+ },
+ {
+  "id": "CNT-1",
+  "name": "A16: the wrap count stops at u32::MAX again",
+  "file": "crates/ezsdr-kernel/src/stream/burst.rs",
+  "old": "map_or(0, |l| self.samples / u64::from(l))",
+  "new": "map_or(0, |l| (self.samples / u64::from(l)).min(u64::from(u32::MAX)))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_29a_a_count_past_u32_max_is_recorded_exactly"
+ },
+ {
+  "id": "INS-1",
+  "name": "RS-19: `at` is written for an action that named its own instant",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "let at = if compiled.untimed {",
+  "new": "let at = if true {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "rs_19_a_timed_session_action_is_not_untimed"
+ },
+ {
+  "id": "INS-2",
+  "name": "RS-19: `at` is the current instant, not the instant the Provider received",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "Action::TxBurst { at, .. } => Some(at.time_point),",
+  "new": "Action::TxBurst { .. } => Some(now),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_28_an_untimed_burst_is_not_admitted_before_its_clock_s_origin"
+ },
+ {
+  "id": "INS-3",
+  "name": "RS-19: the chosen instant of a Command or an update is not written",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "Action::UpdateParameter { at, .. } | Action::Command { at, .. } => at.map(|at| at.time_point),",
+  "new": "Action::UpdateParameter { .. } | Action::Command { .. } => None,",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_28_an_untimed_update_verb_to_a_resource_waits_for_the_provider_lead"
+ },
+ {
+  "id": "HOT-1",
+  "name": "RS-32d: the drain writes a hot payload as its byte array",
+  "file": "crates/ezsdr-kernel/src/event.rs",
+  "old": "payload: self.hot_payload(r.kind as usize, &r.payload[..r.len as usize]),",
+  "new": "payload: serde_json::json!(&r.payload[..r.len as usize]),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "processor_deadline_miss",
+  "filter": "rs_32d_the_deadline_miss_and_the_refusal_are_delivered_as_objects"
+ },
+ {
+  "id": "HOT-2",
+  "name": "RS-32d: an undecodable record is written as a bare array",
+  "file": "crates/ezsdr-kernel/src/event.rs",
+  "old": "named.unwrap_or_else(|| serde_json::json!({ \"undecoded\": bytes }))",
+  "new": "named.unwrap_or_else(|| serde_json::json!(bytes))",
+  "crate": "ezsdr-kernel",
+  "test_bin": "processor_deadline_miss",
+  "filter": "rs_32d_a_hot_record_no_decoder_reads_is_kept_under_undecoded"
+ },
+ {
+  "id": "HOT-3",
+  "name": "RS-32d: a Vocabulary's registered decoder never reaches the collector",
+  "file": "crates/ezsdr-kernel/src/event.rs",
+  "old": "self.decoders[index] = Some(*decoder);",
+  "new": "let _ = (index, decoder);",
+  "crate": "ezsdr-kernel",
+  "test_bin": "processor_deadline_miss",
+  "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
+ },
+ {
+  "id": "HOT-4",
+  "name": "RS-32d: the radio Vocabulary registers no decoder for RX_OVERFLOW",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "kinds.register_hot_decoder(Some(radio_namespace().clone()), &overflow, decode_rx_overflow).map_err",
+  "new": "let _ = (&overflow, decode_rx_overflow as ezsdr_kernel::policy::HotDecoder);\n    Ok::<(), ezsdr_kernel::run::RunError>(()).map_err",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_37_the_overflow_travels_the_hot_path"
+ },
+ {
+  "id": "HOT-5",
+  "name": "RS-32d: the coordinator builds the collector without the Vocabularies' decoders",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "EVENT_RING_DEPTH, policy).decoding(&self.shared.ctx.kinds);",
+  "new": "EVENT_RING_DEPTH, policy);",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "v58",
+  "filter": "v58_04_mock_events_reach_counters_policy_and_manifest"
+ },
+ {
+  "id": "HOT-6",
+  "name": "RS-32d: the members in order stand for RX_OVERFLOW's object",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if !payload.is_object() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_24_a_delivered_payload_is_the_object"
+ },
+ {
+  "id": "HOT-7",
+  "name": "RS-32d: a second decoder for a kind is accepted",
+  "file": "crates/ezsdr-kernel/src/policy.rs",
+  "old": "if self.decoders.contains_key(kind) {",
+  "new": "if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "processor_deadline_miss",
+  "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
+ },
+ {
+  "id": "HOT-8",
+  "name": "RS-32d: a decoder is accepted for another owner's kind",
+  "file": "crates/ezsdr-kernel/src/policy.rs",
+  "old": "if self.owners.get(kind) != Some(&owner) {",
+  "new": "if false {",
+  "crate": "ezsdr-kernel",
+  "test_bin": "processor_deadline_miss",
+  "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
  }
 ]

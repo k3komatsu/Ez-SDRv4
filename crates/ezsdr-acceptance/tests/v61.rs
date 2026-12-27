@@ -26,7 +26,7 @@ fn v61_01_repeat_is_continuous_across_the_wrap() {
     let bursts: Vec<ezsdr_kernel::stream::BurstRecord> = serde_json::from_value(section(&manifest, "mock", "ezsdr.radio.mock.bursts").clone()).unwrap();
     assert_eq!(bursts.len(), 1);
     assert_eq!(bursts[0].samples, tx_blocks * 1_000);
-    assert_eq!(bursts[0].blocks, u32::try_from(tx_blocks).unwrap());
+    assert_eq!(bursts[0].blocks, tx_blocks);
 }
 
 #[test]

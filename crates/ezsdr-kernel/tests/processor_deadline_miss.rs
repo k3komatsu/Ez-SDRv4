@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ezsdr_kernel::event::{Event, EventCollector, EventKind, EventSource, ProcessorDeadlineMissHotPayload, ProcessorDeadlineMissPayload, Severity};
+use ezsdr_kernel::event::{Event, EventCollector, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity};
 use ezsdr_kernel::id::{ClockDomainId, IslandId, ResourceId};
 use ezsdr_kernel::module_api::ExecutionClass;
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -41,15 +41,12 @@ fn rs_32_the_deadline_miss_payload_is_sixteen_bytes_budget_first() {
     assert_eq!(ProcessorDeadlineMissPayload::from_hot(&hot), Ok(payload));
     assert!(ProcessorDeadlineMissPayload::from_hot(&hot[..15]).is_err(), "15 bytes are refused");
     assert!(ProcessorDeadlineMissPayload::from_hot(&[hot.as_slice(), &[0]].concat()).is_err(), "17 bytes are refused");
-    // The array the drain makes of a hot record, and the object a control-path event carries.
-    let array = serde_json::Value::Array(hot.iter().map(|b| serde_json::Value::from(*b)).collect());
-    assert_eq!(ProcessorDeadlineMissPayload::from_payload(&array), Ok(payload));
-    // The array is the committed hot-form schema's shape: sixteen bytes, nothing else.
-    assert_eq!(serde_json::from_value::<ProcessorDeadlineMissHotPayload>(array.clone()).unwrap().0, hot);
-    assert!(serde_json::from_value::<ProcessorDeadlineMissHotPayload>(serde_json::json!([0, 1, 2])).is_err());
+    // A delivered payload is the object; neither the bytes nor the members in order stand for it (RS-32d).
     assert_eq!(ProcessorDeadlineMissPayload::from_payload(&serde_json::to_value(payload).unwrap()), Ok(payload));
-    assert!(ProcessorDeadlineMissPayload::from_payload(&serde_json::json!([256])).is_err(), "a value above 255 is no byte");
-    assert!(ProcessorDeadlineMissPayload::from_payload(&serde_json::json!("x")).is_err());
+    let bytes = serde_json::Value::Array(hot.iter().map(|b| serde_json::Value::from(*b)).collect());
+    for refused in [bytes, serde_json::json!([1, 2]), serde_json::json!("x")] {
+        assert!(ProcessorDeadlineMissPayload::from_payload(&refused).is_err(), "{refused}");
+    }
 }
 
 // ---------------------------------------------------------------- the classes
@@ -129,4 +126,63 @@ fn rs_31_a_component_source_serialises_tagged_and_refuses_unknown_fields() {
     extra["extra"] = serde_json::json!(1);
     assert!(serde_json::from_value::<EventSource>(extra).is_err());
     assert_eq!(source.to_string(), "component c1 of island 2");
+}
+
+// ---------------------------------------------------------------- RS-32d: the hot path's payloads by name
+
+/// Emits `bytes` on the hot path for each kind and returns the drained payloads.
+fn drained(events: &EventCollector, emissions: &[(EventSource, EventKind, &[u8])]) -> Vec<serde_json::Value> {
+    for (source, kind, bytes) in emissions {
+        let handle = events.resolve(source, kind).unwrap();
+        events.emit(handle, at(), Severity::Warning, bytes).unwrap();
+    }
+    events.drain(at()).into_iter().map(|event| event.payload).collect()
+}
+
+#[test]
+fn rs_32d_the_deadline_miss_and_the_refusal_are_delivered_as_objects() {
+    let refused = EventKind::parse(EventKind::COMPONENT_ACTION_REFUSED).unwrap();
+    let kinds = EventKindRegistry::with_kernel_kinds();
+    let policy = kinds.compile(&BTreeMap::new()).unwrap();
+    let source = component(0, "a");
+    let events = EventCollector::new(&[(source.clone(), miss()), (source.clone(), refused.clone())], &kinds.kinds(), 4, &policy);
+    let miss_bytes = ProcessorDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_500 }.to_hot();
+    let refused_bytes = ezsdr_kernel::event::ComponentActionRefusedPayload { action: 2, violations: 1, check: "ezsdr.update_class".to_owned() }.to_hot();
+    assert_eq!(
+        drained(&events, &[(source.clone(), miss(), &miss_bytes), (source, refused, &refused_bytes)]),
+        [serde_json::json!({ "budget_ns": 1_000, "elapsed_ns": 2_500 }), serde_json::json!({ "action": 2, "violations": 1, "check": "ezsdr.update_class" })]
+    );
+}
+
+#[test]
+fn rs_32d_a_hot_record_no_decoder_reads_is_kept_under_undecoded() {
+    let plain = EventKind::parse("test.PLAIN").unwrap();
+    let kinds = EventKindRegistry::with_kernel_kinds();
+    let policy = kinds.compile(&BTreeMap::new()).unwrap();
+    let source = component(0, "a");
+    let events = EventCollector::new(&[(source.clone(), plain.clone()), (source.clone(), miss())], &kinds.kinds(), 4, &policy);
+    // A kind with no decoder, and a Kernel kind whose bytes its decoder refuses.
+    assert_eq!(drained(&events, &[(source.clone(), plain, &[1, 2, 3]), (source, miss(), &[9])]), [serde_json::json!({ "undecoded": [1, 2, 3] }), serde_json::json!({ "undecoded": [9] })]);
+}
+
+#[test]
+fn rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one() {
+    fn named(bytes: &[u8]) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "length": bytes.len() }))
+    }
+    let plain = EventKind::parse("test.PLAIN").unwrap();
+    let mut kinds = EventKindRegistry::with_kernel_kinds();
+    assert_eq!(kinds.register_hot_decoder(None, &plain, named), Err(RunError::UnknownEventKind { kind: "test.PLAIN".to_owned() }));
+    assert_eq!(kinds.register_hot_decoder(None, &miss(), named), Err(RunError::EventKindAlreadyRegistered { kind: EventKind::PROCESSOR_DEADLINE_MISS.to_owned() }));
+    let decl = ezsdr_kernel::policy::EventKindDecl { kind: plain.clone(), default: ezsdr_kernel::policy::Reaction::Continue, severity: Severity::Info };
+    kinds.register(None, decl).unwrap();
+    // The kind is its owner's: another's decoder is refused, and leaves the place free.
+    let other = ezsdr_kernel::spec::Namespace::parse("other").unwrap();
+    assert_eq!(kinds.register_hot_decoder(Some(other), &plain, named), Err(RunError::SectionNamespaceForbidden { ns: "other".to_owned() }));
+    kinds.register_hot_decoder(None, &plain, named).unwrap();
+    // `decoding` hands the collector what was registered.
+    let policy = kinds.compile(&BTreeMap::new()).unwrap();
+    let source = component(0, "a");
+    let events = EventCollector::new(&[(source.clone(), plain.clone())], &kinds.kinds(), 4, &policy).decoding(&kinds);
+    assert_eq!(drained(&events, &[(source, plain, &[7, 7])]), [serde_json::json!({ "length": 2 })]);
 }

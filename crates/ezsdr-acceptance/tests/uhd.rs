@@ -654,10 +654,16 @@ fn s4a_an_untimed_session_burst_is_admitted_at_now_plus_the_declared_lead_on_the
     let (bytes, _) = experiments::waveform_of(&pn(1_000));
     let repeat = SessionAction::Vocabulary { ns: Namespace::parse("radio").unwrap(), verb: Ident::parse("start_repeat").unwrap(), target: resource("radio/tx/s0"), at: None, params: BTreeMap::new() };
     let entry = run.submit(repeat, Some(&bytes)).unwrap();
-    let Outcome::Admitted { coercions, .. } = &entry.outcome else { panic!("{:?}", entry.outcome) };
-    let at = coercions.iter().find(|coercion| coercion.key == Key::parse("ezsdr.action.at").unwrap()).expect("the untimed burst is given an instant");
-    let now = entry.time;
-    assert_eq!(at.applied, Value::Scalar(Scalar::Int(now.ticks_in(now.domain()).unwrap() + 5 * MS)));
+    let Outcome::Admitted { coercions, warnings, at, .. } = &entry.outcome else { panic!("{:?}", entry.outcome) };
+    assert!(coercions.is_empty() && warnings.is_empty(), "{:?}", entry.outcome);
+    let at = at.expect("the untimed burst is given an instant");
+    // The instant is on the transmit clock: the first of its samples at or after the wanted root instant (SC-23a).
+    let tx = run.sample_clocks().into_iter().find(|record| record.domain == at.domain()).expect("on the transmit clock");
+    let step = tx.root_ticks_per_tick.num() as i64;
+    assert_eq!(tx.root_ticks_per_tick.den(), 1);
+    let root_at = tx.origin.ticks_in(tx.root).unwrap() + at.ticks_in(tx.domain).unwrap() * step;
+    let want = entry.time.ticks_in(entry.time.domain()).unwrap() + 5 * MS;
+    assert!(root_at >= want && root_at - step < want, "{root_at} for {want}");
 }
 
 #[test]
@@ -700,7 +706,7 @@ fn gap_ns() -> i64 {
 }
 
 /// One Provider's Manifest as S2c reads it: the capture holds exactly the delivered prefix
-/// `[0, kf)` and is partial, one nine-byte `RX_OVERFLOW` sits at sample `kf` of the segment's
+/// `[0, kf)` and is partial, one `RX_OVERFLOW` sits at sample `kf` of the segment's
 /// SampleClock with `lost` the distance to the clock's end, the capture carries no mark, and the
 /// counter row for the stream's node counts one. `horizon` is the sample the Run's end cuts at;
 /// `exact` pins it where the Provider's own clock is stepped (the Mock), while a device-paced
@@ -722,7 +728,7 @@ fn assert_cut_overflow(manifest: &Manifest, node: &str, kf: i64, horizon: i64, e
     assert_eq!(overflows.len(), 1, "{what}: one tail: {:?}", manifest.events.delivered);
     let event = overflows[0];
     assert_eq!(event.source, source(node), "{what}: the stream's own node");
-    assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "{what}: RM-24's nine bytes: {}", event.payload);
+    assert_eq!(event.payload.as_object().map(|members| members.keys().map(String::as_str).collect::<Vec<_>>()), Some(vec!["cause", "lost"]), "{what}: RM-11's object: {}", event.payload);
     let payload = RxOverflowPayload::from_payload(&event.payload).unwrap();
     assert_eq!(payload.cause, RxOverflowCause::Overrun, "{what}");
     let clock = manifest.clocks.sample_clocks.iter().find(|record| record.stream().is_some_and(|s| s.path() == node)).unwrap_or_else(|| panic!("{what}: no receive clock"));
@@ -756,7 +762,7 @@ fn assert_one_mark(manifest: &Manifest, what: &str) {
 fn uhd_59_a_cut_overflow_reaches_the_manifest_and_marks_no_capture_alike() {
     // S2c: one Spec with a capture, an overrun early in the first segment, and the Run ended
     // inside the 140 ms gap, so the segment is cut with the report unspent. On both Providers the
-    // report reaches the Manifest as one nine-byte `RX_OVERFLOW` at the first sample not
+    // report reaches the Manifest as one `RX_OVERFLOW` at the first sample not
     // delivered (`kf`), the capture holds the prefix `[0, kf)`, and the tail's stamp is the
     // capture's exclusive end: no mark (RS-30). A fault is the fake's device time since its
     // zero, so its placement comes from a throwaway Run's T0 — and the fake reports it only at a
@@ -813,7 +819,7 @@ fn uhd_59_a_loss_after_an_overrun_stops_the_run_and_keeps_the_tail() {
     assert_eq!(overflows.len(), 1, "one tail: {:?}", manifest.events.delivered);
     let event = overflows[0];
     assert_eq!(event.source, source("usrp/rx/s0"));
-    assert_eq!(event.payload.as_array().map(Vec::len), Some(9), "RM-24's nine bytes: {}", event.payload);
+    assert_eq!(event.payload.as_object().map(serde_json::Map::len), Some(2), "RM-11's object: {}", event.payload);
     let payload = RxOverflowPayload::from_payload(&event.payload).unwrap();
     assert_eq!(payload.cause, RxOverflowCause::Overrun);
     let kf = 20_000;
