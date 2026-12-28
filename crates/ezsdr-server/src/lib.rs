@@ -57,7 +57,7 @@ use ezsdr_kernel::manifest::BuildInfo;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::Pacing;
 use ezsdr_kernel::run::RunState;
-use ezsdr_kernel::spec::ExperimentSpec;
+use ezsdr_kernel::spec::{Constraint, ExperimentSpec, Ident};
 use ezsdr_kernel::time::{ClockDomainKind, ClockRegistry, Duration, TimePoint};
 use ezsdr_sim::stage::StageImpl;
 use ezsdr_sink_capture::{CaptureStore, MemKey, NotHeld, Take, Taken};
@@ -392,6 +392,10 @@ impl Server {
             Ok(expanded) => expanded,
             Err(message) => return fail(ErrorKind::Refused, message),
         };
+        let asked = |name: &Ident| requests.get(name).map(|values| values.iter().map(|(key, value)| (key.clone(), Constraint::Eq { value: value.clone() })).collect()).unwrap_or_default();
+        if let Err(message) = catalogue::check_envelopes(&parsed, asked) {
+            return fail(ErrorKind::Refused, message);
+        }
         let dir = match self.session_dir() {
             Ok(dir) => dir,
             Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
@@ -500,6 +504,19 @@ impl Server {
             serde_json::to_value(parsed.for_child_run()).expect("a profile serializes")
         });
         let device_paced = self.live.as_ref().is_some_and(|live| live.device_paced);
+        // UR-41: a child that names a real radio opens no device when its envelope is missing or its Spec does not parse.
+        if let (false, Ok(parsed)) = (device_paced, BindingProfile::from_json(&profile)) {
+            if catalogue::names_a_radio(&parsed) {
+                match ExperimentSpec::from_json(&spec) {
+                    Ok(child) => {
+                        if let Err(message) = catalogue::check_envelopes(&parsed, |name| child.resources.get(name).map(|r| r.requires.clone()).unwrap_or_default()) {
+                            return fail(ErrorKind::Refused, message);
+                        }
+                    }
+                    Err(unparsed) => return fail(ErrorKind::Refused, unparsed.to_string()),
+                }
+            }
+        }
         // A device-paced Session's child would open the device again (EA-14, KG-12).
         let assembled = if device_paced { Ok(catalogue::empty_assembly()) } else { self.assemble(&profile, inputs, None) };
         let mut assembly = match assembled {
@@ -545,9 +562,10 @@ impl Server {
             Ok(inputs) => inputs,
             Err(refused) => return *refused,
         };
-        if let Err(error) = ExperimentSpec::from_json(&spec) {
-            return fail(ErrorKind::Refused, error.to_string());
-        }
+        let resources = match ExperimentSpec::from_json(&spec) {
+            Ok(parsed) => parsed.resources,
+            Err(error) => return fail(ErrorKind::Refused, error.to_string()),
+        };
         if let Err(refused) = require_an_end(&spec, duration_ns, "a Spec Run") {
             return *refused;
         }
@@ -562,7 +580,7 @@ impl Server {
                 // SB-22g: a profile the client names is used as written, so a `feed` in it is refused here, before any device opens; the default's feeds are removed (EA-9).
                 match parsed.bindings.iter().find(|(_, binding)| explicit && binding.feed.is_some()) {
                     Some((name, _)) => Err(format!("SB-22g: binding {name} carries `feed`, which only a Session profile may; a Spec Run declares it in `outputs[]`")),
-                    None => catalogue::descriptions(&parsed).map(drop),
+                    None => catalogue::descriptions(&parsed).and_then(|_| catalogue::check_envelopes(&parsed, |name| resources.get(name).map(|r| r.requires.clone()).unwrap_or_default())),
                 }
             });
             if let Err(message) = checked {

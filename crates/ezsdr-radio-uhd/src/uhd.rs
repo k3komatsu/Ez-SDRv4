@@ -268,6 +268,10 @@ mod ffi {
         pub fn uhd_usrp_set_rx_gain(h: uhd_usrp_handle, gain: f64, chan: usize, gain_name: *const c_char) -> uhd_error;
         pub fn uhd_usrp_get_rx_gain(h: uhd_usrp_handle, chan: usize, gain_name: *const c_char, gain_out: *mut f64) -> uhd_error;
         pub fn uhd_usrp_set_rx_antenna(h: uhd_usrp_handle, ant: *const c_char, chan: usize) -> uhd_error;
+        pub fn uhd_usrp_get_rx_sensor(h: uhd_usrp_handle, name: *const c_char, chan: usize, sensor_value_out: *mut uhd_sensor_value_handle) -> uhd_error;
+        pub fn uhd_usrp_get_rx_sensor_names(h: uhd_usrp_handle, chan: usize, sensor_names_out: *mut uhd_string_vector_handle) -> uhd_error;
+        pub fn uhd_usrp_get_tx_sensor(h: uhd_usrp_handle, name: *const c_char, chan: usize, sensor_value_out: *mut uhd_sensor_value_handle) -> uhd_error;
+        pub fn uhd_usrp_get_tx_sensor_names(h: uhd_usrp_handle, chan: usize, sensor_names_out: *mut uhd_string_vector_handle) -> uhd_error;
         pub fn uhd_usrp_get_rx_antenna(h: uhd_usrp_handle, chan: usize, ant_out: *mut c_char, strbuffer_len: usize) -> uhd_error;
 
         pub fn uhd_usrp_get_tx_num_channels(h: uhd_usrp_handle, num_channels_out: *mut usize) -> uhd_error;
@@ -563,6 +567,8 @@ pub struct UhdDevice {
     tx: Mutex<BTreeMap<usize, Arc<TxStream>>>,
     /// Each direction's channels some streamer was ever opened on (`Dir as usize`); only grows: a closed streamer is freed by the last call that holds it, so no Replay role takes its channel (UR-3b).
     hosted: Mutex<[BTreeSet<usize>; 2]>,
+    /// Whether each direction's channel lists the sensor `lo_locked`, once read (UR-42); `set_subdev_spec` clears it.
+    lo_sensor: Mutex<BTreeMap<(usize, usize), bool>>,
     /// Set by `mark_lost`: the device and its streamers are then never freed (F4).
     lost: Arc<AtomicBool>,
     /// The Replay block's native handle (UR-3b), once `replay_open` made it; freed before the device, never on a lost one.
@@ -591,6 +597,7 @@ impl UhdDevice {
             rx: Mutex::new(BTreeMap::new()),
             tx: Mutex::new(BTreeMap::new()),
             hosted: Mutex::default(),
+            lo_sensor: Mutex::default(),
             lost,
             replay: Mutex::new(None),
             half_built: AtomicBool::new(false),
@@ -1287,6 +1294,7 @@ impl Device for UhdDevice {
     fn set_subdev_spec(&self, dir: Dir, markup: &str) -> Result<(), DeviceError> {
         let markup = cstring(markup)?;
         let _control = lock(&self.control);
+        lock(&self.lo_sensor).clear();
         // The Replay edges name these maps' channels; UHD leaves them where they are (UR-3b), so both specs are fixed while a port has a role.
         if self.half_built.load(Ordering::Acquire) {
             // A loss that left the graph half built answers as a loss.
@@ -1401,6 +1409,44 @@ impl Device for UhdDevice {
             let read = self
                 .check_usrp("uhd_usrp_get_mboard_sensor", uhd_usrp_get_mboard_sensor(self.usrp, name.as_ptr(), 0, &mut value), false)
                 .and_then(|()| check(Some(&self.lost), "uhd_sensor_value_to_bool", uhd_sensor_value_to_bool(value, &mut locked), false));
+            uhd_sensor_value_free(&mut value);
+            read.map(|()| Some(locked))
+        }
+    }
+
+    fn lo_locked(&self, dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError> {
+        let _control = lock(&self.control);
+        // SAFETY: the vector and the sensor value are made and freed here.
+        unsafe {
+            let known = lock(&self.lo_sensor).get(&(dir as usize, chan)).copied();
+            let listed = match known {
+                Some(listed) => listed,
+                None => {
+                    let mut names: uhd_string_vector_handle = std::ptr::null_mut();
+                    check(Some(&self.lost), "uhd_string_vector_make", uhd_string_vector_make(&mut names), false)?;
+                    let read = match dir {
+                        Dir::Rx => self.check_usrp("uhd_usrp_get_rx_sensor_names", uhd_usrp_get_rx_sensor_names(self.usrp, chan, &mut names), false),
+                        Dir::Tx => self.check_usrp("uhd_usrp_get_tx_sensor_names", uhd_usrp_get_tx_sensor_names(self.usrp, chan, &mut names), false),
+                    }
+                    .map(|()| strings(names));
+                    uhd_string_vector_free(&mut names);
+                    let listed = read?.iter().any(|n| n == "lo_locked");
+                    lock(&self.lo_sensor).insert((dir as usize, chan), listed);
+                    listed
+                }
+            };
+            if !listed {
+                return Ok(None);
+            }
+            let name = cstring("lo_locked")?;
+            let mut value: uhd_sensor_value_handle = std::ptr::null_mut();
+            check(Some(&self.lost), "uhd_sensor_value_make", uhd_sensor_value_make(&mut value), false)?;
+            let mut locked = false;
+            let read = match dir {
+                Dir::Rx => self.check_usrp("uhd_usrp_get_rx_sensor", uhd_usrp_get_rx_sensor(self.usrp, name.as_ptr(), chan, &mut value), false),
+                Dir::Tx => self.check_usrp("uhd_usrp_get_tx_sensor", uhd_usrp_get_tx_sensor(self.usrp, name.as_ptr(), chan, &mut value), false),
+            }
+            .and_then(|()| check(Some(&self.lost), "uhd_sensor_value_to_bool", uhd_sensor_value_to_bool(value, &mut locked), false));
             uhd_sensor_value_free(&mut value);
             read.map(|()| Some(locked))
         }

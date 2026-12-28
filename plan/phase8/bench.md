@@ -7,7 +7,7 @@ Phase 8 の BP0〜BP5 を実行する手順．shake-out の観測は診断用で
 - 対象は X300 #1（serial `347D545`，slot A に OBX，`addr=192.168.40.36`）と #2（serial `347D541`，slot A に UBX 等，`addr=192.168.47.37`）．NIC はそれぞれ `enp1s0f1np1`・`enp1s0f0np0`．実際の配線と serial を probe で確認する．同時接続は同じ `/24` の経路が重なるため，必要な `/32` route を owner が用意していない限り一台ずつ使う．
 - 送信する全ての段で，該当 board の **TX/RX → 30 dB 以上・18 GHz 定格の attenuator → 同じ board の RX2** を接続する．att は最大 TX 出力に対して十分な最大入力電力定格と余裕があることを銘板・仕様で確認し，型番と電力定格を記録する．アンテナはつながない．この日の装置では 40 dB attenuator を使用した．gain 0 dB，波形振幅 0.5 以下，通常の loopback は 1 GHz を使う．
 - coercion の TX gain sweep は **streamer を開かず，LO を 1 GHz にした状態で最大 gain まで**試す．ただし CBX の下限は 1.2 GHz なので，CBX では「1 GHz」は 1.1〜1.2 GHz に clip される（UHD は error を出さない．#1 の未知の board の cleanup が 0.0 Hz を読んだ例が shake-out 4 にある）．coercion の TX frequency read-back は **全周波数範囲の格子**（OBX 10 MHz–8.4 GHz，UBX 10 MHz–6 GHz，CBX 1.2–6 GHz．gain 0，sample を送らない）を読む（`SAFE_TX_HZ` の範囲ではない）．古い試験（`pn`）が送る波形の振幅は 0.566 までで，0.5 以下なのは 3c-3a 以降の送信（`transmit_waveform`）．いずれの送信条件も上記 attenuator が必要で，RF safety の例外ではない（仕様 41 §8）．
-- 送信の中心周波数を縛るのは bench の profile の `radio.rf_envelope`，送信 channel ごとの ±1 MHz の狭い band（1 GHz なら 999–1001 MHz）である．RM-19 が見るのは中心周波数だけで，この band は誤った retune に対する自動の防護になる（bench の retune は最大 ±400 kHz）．sample rate は band では制限されず，cabled loopback 上で **200 MS/s まで**使ってよい（owner 決定，2026-11-10；raw probe の上限は `SAFE_TX_MAX_RATE`）．安全は配線で担保する：30 dB 以上の attenuator（同軸と attenuator は 18 GHz 定格），gain 0 dB，振幅 0.5 以下，送信の前に owner が attenuator の接続を確認すること．`SAFE_TX_HZ`（中心 999.5–1000.5 MHz）は変えない．B7 の拒否確認は，Rust 版が 1.5 GHz，Python 版（`python/examples/bench_loopback.py:40`）が 2.4 GHz への retune で，どちらも全ての狭い band の外にある（Rust 版は実行前にそれを確認する）．
+- 送信を縛るのは bench の profile の `radio.rf_envelope` である．RM-19 は送信 channel が放射する範囲（中心 ± rate/2）を見る（owner 決定 2026-12-27）ので，band は channel ごとに中心 ± max(rate, 2 MS/s)/2 にする（1 GHz で 2 MS/s までは 999–1001 MHz）．これは誤った retune に対する自動の防護になる（bench の retune は最大 ±400 kHz）．cabled loopback 上では **200 MS/s まで**使ってよい（owner 決定，2026-11-10；raw probe の上限は `SAFE_TX_MAX_RATE`）．安全は配線で担保する：30 dB 以上の attenuator（同軸と attenuator は 18 GHz 定格），gain 0 dB，振幅 0.5 以下，送信の前に owner が attenuator の接続を確認すること．`SAFE_TX_HZ`（中心 999.5–1000.5 MHz）は変えない．B7 の拒否確認は，Rust 版が 1.5 GHz，Python 版（`python/examples/bench_loopback.py:40`）が 2.4 GHz への retune で，どちらも band の外にある（Rust 版は実行前にそれを確認する）．
 - `run-record.sh` は各実行で接続を質問し，`yes` 以外なら Docker や装置を使わず停止する．確認を省略する option はない．
 
 ## BP1 → BP0：ホスト設定，その後に装置確認
@@ -1087,7 +1087,7 @@ fi
 ### 構成と順番
 
 - 機材，接続，att は 2026-11-10 と同じ（#2 X300＋UBX slot A → #1 X300＋OBX slot A，ループバックの 30 dB，基準は内部）．試験は slot A だけ．
-- **送信の前に owner に att を確認する**（毎回）．送信の rate は 200 MS/s まで（ケーブルのループバックに限る，owner 2026-11-10）．bench の envelope は送信の channel ごとに ±1 MHz のまま（RM-19 は中心周波数だけを見る）．
+- **送信の前に owner に att を確認する**（毎回）．送信の rate は 200 MS/s まで（ケーブルのループバックに限る，owner 2026-11-10）．bench の envelope は送信の channel ごとに ±max(rate, 2 MS/s)/2（RM-19 は中心 ± rate/2 を見る，owner 2026-12-27）．
 - 共通の準備（`hw` の関数，log の置き場，stop の規則）は「note 47 段階 5 の後」の節と同じ．
 - 時間は estimate．tone が時間で決まる（10 ms）ので，(c)1 は前より長い．
 

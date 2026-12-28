@@ -345,7 +345,7 @@ pub fn b3_trial_with(device: Arc<dyn Device>, plan: &B3Plan, before_check: impl 
     let probe = Arc::new(ProbeDevice::new(device.clone()));
     probe.quiet(true);
     let dir = super::TempDir::new();
-    let profile = super::bench_profile(&*probe, &dir, super::throughput_selector(), super::bench_envelope(&*probe), true);
+    let profile = super::bench_profile(&*probe, &dir, super::throughput_selector(), super::bench_envelope_at(&*probe, plan.rate_hz as f64), true);
     let base_hz = super::bench_hz(&*probe);
     let initial = b3_initial(&profile, plan, super::channel_hz(&*probe, ezsdr_radio_uhd::Dir::Tx, 0))?;
     let (bytes, _) = super::transmit_waveform(plan.waveform_samples);

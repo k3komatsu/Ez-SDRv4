@@ -413,6 +413,11 @@ impl Device for Bundle {
         Ok(all)
     }
 
+    fn lo_locked(&self, dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError> {
+        let (leaf, local) = self.channel(dir, chan)?;
+        self.call(leaf, |leaf| leaf.lo_locked(dir, local))
+    }
+
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         let (leaf, local) = self.channel(dir, chan)?;
         self.call(leaf, |l| l.apply(dir, local, s))
@@ -844,6 +849,9 @@ pub(crate) mod test_leaf {
                 Some(error) => Err(error),
                 None => lock(&self.ref_locked).clone(),
             }
+        }
+        fn lo_locked(&self, _dir: crate::Dir, _chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+            Ok(None)
         }
 
         fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {

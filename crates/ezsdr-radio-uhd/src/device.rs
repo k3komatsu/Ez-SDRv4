@@ -244,6 +244,8 @@ pub trait Device: Send + Sync {
     }
     /// Whether the reference is locked; `None` when the device has no such sensor.
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError>;
+    /// Whether one channel's LO is locked, UHD's `lo_locked` sensor; `None` when the board lists no such sensor (UR-42).
+    fn lo_locked(&self, dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError>;
     /// Applies settings to one channel now.
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError>;
     /// Opens receive stream `stream` for the device channels `channels` (UR-2, UR-3;
@@ -419,6 +421,19 @@ pub enum FakeFault {
     TxAsyncFails(Duration, bool),
     /// `ref_locked` reports an unlocked reference.
     Unlocked(Duration),
+    /// The first `reads` `lo_locked` reads of channel `chan` after each `apply` that sets `hz` report unlocked (`usize::MAX`: it never locks) (UR-33, UR-42).
+    LoUnlocked {
+        /// The direction.
+        dir: Dir,
+        /// The channel.
+        chan: usize,
+        /// The frequency applied.
+        hz: f64,
+        /// How many reads report unlocked.
+        reads: usize,
+    },
+    /// `lo_locked` fails, not lost, while channel `chan` is at `hz`.
+    LoReadFails(Dir, usize, f64),
     /// The `nth` untimed `apply` of the rate `claimed` (0-based) applies `applied`.
     WrongRate {
         /// The rate asked for.
@@ -591,12 +606,14 @@ struct Channel {
     freq: f64,
     gain: f64,
     antenna: String,
+    /// `lo_locked` reads since the last `apply` of a frequency.
+    lo_reads: usize,
 }
 
 impl Channel {
     /// A front end's settings before anything is applied (UR-33).
     fn default_of(dir: Dir) -> Channel {
-        Channel { rate: 1_000_000.0, freq: 1_000_000_000.0, gain: 0.0, antenna: if dir == Dir::Rx { "RX2" } else { "TX/RX" }.to_owned() }
+        Channel { rate: 1_000_000.0, freq: 1_000_000_000.0, gain: 0.0, antenna: if dir == Dir::Rx { "RX2" } else { "TX/RX" }.to_owned(), lo_reads: 0 }
     }
 }
 
@@ -1529,6 +1546,11 @@ impl FakeDevice {
         Ok(spec)
     }
 
+    /// The `lo_locked` reads of channel `chan` since its last applied frequency.
+    pub fn lo_reads(&self, dir: Dir, chan: usize) -> usize {
+        self.lock().settings[dir as usize][chan].lo_reads
+    }
+
     /// Every call the fake saw, in order (UR-33).
     pub fn calls(&self) -> Vec<String> {
         self.lock().calls.clone()
@@ -2127,6 +2149,26 @@ impl Device for FakeDevice {
         Ok(Some(!unlocked))
     }
 
+    fn lo_locked(&self, dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError> {
+        let board = self.front_end(dir, chan)?;
+        if board.starts_with("Basic") || board.starts_with("LF") {
+            return Ok(None);
+        }
+        if self.unreachable() {
+            return Err(self.timed_out());
+        }
+        let mut st = self.lock();
+        self.lost_at(&mut st, "lo_locked")?;
+        let channel = &mut st.settings[dir as usize][chan];
+        let (hz, read) = (channel.freq, channel.lo_reads);
+        channel.lo_reads += 1;
+        if self.config.faults.contains(&FakeFault::LoReadFails(dir, chan, hz)) {
+            return Err(DeviceError::failed("fake: the LO sensor read failed"));
+        }
+        let unlocked = self.config.faults.iter().any(|f| matches!(f, FakeFault::LoUnlocked { dir: d, chan: c, hz: at, reads } if (*d, *c, *at) == (dir, chan, hz) && read < *reads));
+        Ok(Some(!unlocked))
+    }
+
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         if self.unreachable() {
             return Err(self.timed_out());
@@ -2175,6 +2217,7 @@ impl Device for FakeDevice {
         let channel = &mut st.settings[dir as usize][chan];
         if let Some(freq) = s.freq {
             channel.freq = freq;
+            channel.lo_reads = 0;
         }
         if let Some(gain) = s.gain {
             channel.gain = (gain * 2.0).round() / 2.0;
@@ -5550,6 +5593,9 @@ mod tests {
             unimplemented!()
         }
         fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
+            unimplemented!()
+        }
+        fn lo_locked(&self, _dir: Dir, _chan: usize) -> Result<Option<bool>, DeviceError> {
             unimplemented!()
         }
         fn apply(&self, _dir: Dir, _chan: usize, _s: &Settings) -> Result<Applied, DeviceError> {

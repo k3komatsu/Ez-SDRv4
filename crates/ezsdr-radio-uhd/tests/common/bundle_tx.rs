@@ -834,7 +834,7 @@ fn attempt(list: &[OneDevice], find: Find, open: Open, trial: &Trial, after_buil
     let bursts = schedule(trial.mode);
     let tx_streams = if judge_mode { 2 } else { 1 };
     let envelope = json!({ "radio.rf_envelope": {
-        "allowed_bands": [{ "lo_hz": FREQ_HZ - 1e6, "hi_hz": FREQ_HZ + 1e6 }],
+        "allowed_bands": [{ "lo_hz": FREQ_HZ - trial.rate.max(2e6) / 2.0, "hi_hz": FREQ_HZ + trial.rate.max(2e6) / 2.0 }],
         "max_gain_db": 0.0, "tx_enabled": if judge_mode { json!([true, true]) } else { json!([true, false]) }, "antenna_ports": ["TX/RX", "RX2"]
     } });
     let selector = json!({

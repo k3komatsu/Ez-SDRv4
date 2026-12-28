@@ -199,6 +199,9 @@ impl Device for Stalls {
         self.stall(&self.ref_locked, "ref_locked", 8);
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.inner.apply(dir, chan, s)
     }

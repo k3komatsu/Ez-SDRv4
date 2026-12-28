@@ -22,6 +22,9 @@ pub fn profile_ref() -> ProfileRef {
     x3xx::profile_ref()
 }
 
+/// UR-42: how long an apply of a frequency waits for the channel's LO to report lock. INFERRED (no bench measured it); measure it on the bench.
+pub const LO_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[cfg(test)]
 mod tests {
     use super::{DELIVERY_ALLOWANCE_NS, DEVICE_LEAD_NS};

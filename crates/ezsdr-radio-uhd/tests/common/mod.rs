@@ -261,15 +261,21 @@ pub fn bench_hz(device: &dyn Device) -> f64 {
     channel_hz(device, ezsdr_radio_uhd::Dir::Rx, 0)
 }
 
-/// bench.md's RF envelope around the bench frequency (999–1001 MHz at 1 GHz; it bounds the transmit centre frequency, the one automatic guard against a wrong retune): every step that transmits carries
+/// bench.md's RF envelope around the bench frequency (999–1001 MHz at 1 GHz and up to 2 MS/s; it bounds what a transmit channel radiates, the one automatic guard against a wrong retune): every step that transmits carries
 /// it (RM-19), so that nothing but the envelope holds the transmitter to the band. It has a band around each
 /// transmit channel's frequency and one `tx_enabled` entry each (RM-33).
 pub fn bench_envelope(device: &dyn Device) -> Json {
+    bench_envelope_at(device, 2e6)
+}
+
+/// [`bench_envelope`] for transmit rates up to `rate`: the band is the centre ± `rate` / 2, which is what RM-19 judges.
+pub fn bench_envelope_at(device: &dyn Device, rate: f64) -> Json {
+    let half = rate / 2.0;
     let channels = effective_layout(device).1.as_array().map_or(1, Vec::len).max(1);
     let mut bands: Vec<(f64, f64)> = Vec::new();
     for chan in 0..channels {
         let hz = channel_hz(device, ezsdr_radio_uhd::Dir::Tx, chan);
-        let band = ((hz - 1e6).max(0.0), hz + 1e6);
+        let band = (hz - half, hz + half);
         if !bands.contains(&band) {
             bands.push(band);
         }
@@ -280,7 +286,11 @@ pub fn bench_envelope(device: &dyn Device) -> Json {
 
 /// `profile` with the radio binding's profile the `x3xx` one and its layout the device's
 /// front ends (UR-5, design 33 D5); the installed selector (`EZSDR_MEASUREMENT_SELECTOR`) is laid over it.
-pub fn bench_profile(device: &dyn Device, dir: &TempDir, selector: Json, environment: Json, session: bool) -> Json {
+pub fn bench_profile(device: &dyn Device, dir: &TempDir, selector: Json, mut environment: Json, session: bool) -> Json {
+    // A bench step that names no envelope gets the bench's, never `profile`'s open one (RM-19, UR-41).
+    if environment.get("radio.rf_envelope").is_none() {
+        environment["radio.rf_envelope"] = bench_envelope(device)["radio.rf_envelope"].clone();
+    }
     let mut doc = profile(dir, selector, environment, session);
     doc["bindings"]["radio"]["profile"] = x3xx();
     let (rx, tx) = effective_layout(device);
@@ -351,6 +361,8 @@ pub fn profile(dir: &TempDir, selector: Json, environment: Json, session: bool) 
         "ezsdr.time": { "class": "hardware", "start_lead_ns": 2_000_000_000u64 }
     });
     env.as_object_mut().unwrap().extend(environment.as_object().cloned().unwrap_or_default());
+    // UR-41: a transmit channel needs an envelope; a test that names none gets one that limits nothing.
+    env.as_object_mut().unwrap().entry("radio.rf_envelope").or_insert_with(open_envelope);
     json!({
         "version": 1,
         "bindings": {
@@ -365,6 +377,11 @@ pub fn profile(dir: &TempDir, selector: Json, environment: Json, session: bool) 
         }] },
         "environment": env
     })
+}
+
+/// A `radio.rf_envelope` section wider than any board (UR-41).
+pub fn open_envelope() -> Json {
+    json!({ "allowed_bands": [{ "lo_hz": -1e11, "hi_hz": 1e11 }] })
 }
 
 pub fn receive_spec(channels: i64, rate: f64, frequency: f64, capture: Option<i64>) -> Json {
@@ -1167,7 +1184,7 @@ pub fn outside_every_band(envelope: &Json, hz: f64) -> bool {
 pub fn rehearse_session_loopback(device: Arc<dyn Device>, exact: bool) -> Manifest {
     let dir = TempDir::new();
     let envelope = bench_envelope(&*device);
-    // Before anything transmits: the refused retune must lie outside every band the envelope has (RM-19 admits a centre inside any band).
+    // Before anything transmits: the refused retune must lie outside every band the envelope has (RM-19 admits a range inside any band).
     assert!(outside_every_band(&envelope["radio.rf_envelope"], RETUNE_HZ), "the refused retune {RETUNE_HZ} Hz lies inside a band of {envelope}");
     let profile = bench_profile(&*device, &dir, json!({}), envelope, true);
     let mut run = session_with(&profile, device, &rx0_tx0(&profile));

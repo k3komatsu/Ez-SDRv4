@@ -7,7 +7,8 @@ sits at the radio's transmit path delay (45 samples in simulation) in the captur
     EZSDR_SERVER=<built with --features uhd> EZSDR_PROFILE=<a USRP profile> python3 python/examples/replay_capture.py
 
 With EZSDR_PROFILE set the profile is used as written: the radio binding's selector needs "rx_replay": true, "link_gbps": [10],
-two receive channels and a transmit channel on the same device as receive channel 0. It transmits: put at least 30 dB of
+two receive channels and a transmit channel on the same device as receive channel 0, and a "radio.rf_envelope" whose band reaches 100 MHz on each side of the
+transmit centre (200 MS/s). It transmits: put at least 30 dB of
 attenuation in the loopback. Needs numpy; matplotlib, when installed, adds replay_capture.png.
 """
 

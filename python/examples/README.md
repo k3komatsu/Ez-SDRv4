@@ -18,6 +18,11 @@ has the bench profiles). With `EZSDR_PROFILE` set, the examples pass no profile 
 ask for on the Mock (JSON files in `env/`: the channel and faults of `sim.channel` and `sim.faults`, merged into the default profile; no example names a simulation section) are the profile's, and the "set" values are not known. `EZSDR_TX_GAIN_DB` and
 `EZSDR_RX_GAIN_DB` set the gains (default 0 dB); an example that sweeps the transmit gain on hardware runs one point at `EZSDR_TX_GAIN_DB` unless `EZSDR_TX_GAINS=g1,g2,...` names the values. Transmit only into attenuators: the loopback needs at least 30 dB of attenuation.
 
+A profile that lets an example transmit on a USRP must say where it may (without this section `connect` is refused), for instance
+`"radio.rf_envelope": {"allowed_bands": [{"lo_hz": 2.40e9, "hi_hz": 2.48e9}], "max_gain_db": 0.0}` in `environment`. A band holds for
+everything a channel radiates, centre plus and minus half its sample rate: at 1 GHz (the default frequency is the board's own: 1 GHz, CBX 2.45 GHz, Basic and LF 0 Hz) and 1 MS/s that is 999.5 to 1000.5 MHz,
+and `replay_capture.py`, which transmits 200 MS/s, needs 100 MHz on each side of its centre.
+
 **`timed_loopback.py`: sample-exact timing.** Books a transmit burst of a chirp and a capture for the same device instant
 (`sdr.after(...)`, `at=`), ten times, and prints the sample index where the correlation peaks. On the Mock that index is the channel
 delay (25 samples) plus the simulated radio's own 45-sample path delay, ten times the same: 70. On a USRP it is the loopback's latency, again

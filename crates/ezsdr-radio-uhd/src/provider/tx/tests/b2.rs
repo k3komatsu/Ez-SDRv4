@@ -613,6 +613,7 @@ fn ur_26_the_runs_end_frees_the_copies_the_owner_still_holds() {
 
 #[test]
 fn ur_21_a_configure_refused_after_a_loss_leaves_the_record_as_the_loss_made_it() {
+    // The turns start at 11 ms: the loss has to land with the burst close enough that a drop of its piece would change the record.
     // `configure_turn` reads the loss in the section that completes the configure (RM-41): a loss published between the apply and its completion (the probe `tx_configure_before_mark`) pushes no halt, so
     // only `lost` keeps `complete_configure` from dropping the piece of a record the loss already ended.
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults: vec![FakeFault::TxApplyRefused(0, F2)], ..FakeConfig::default() }));
@@ -638,7 +639,7 @@ fn ur_21_a_configure_refused_after_a_loss_leaves_the_record_as_the_loss_made_it(
         core.device_lost(None, "the device was lost while its configure was refused");
         *seen.lock().unwrap() = Some(record(&core));
     });
-    turns(&core, &time, &device, &mut tx, 1, 15, 1);
+    turns(&core, &time, &device, &mut tx, 11, 15, 1);
     let after_loss = after_loss.lock().unwrap().take().expect("the loss was published in the configure");
     assert!(record(&core) == after_loss, "the refused configure left the record as the loss made it");
     // UR-26: the record stays with the loss; the refusal itself is still reported, with the burst's Action id.

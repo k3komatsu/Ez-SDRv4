@@ -877,6 +877,9 @@ impl Device for LockSpy {
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.call("apply", || {
             if dir == Dir::Rx {
@@ -1031,6 +1034,9 @@ impl Device for ApplyFails {
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.attempts.lock().unwrap().push((dir, chan));
         if dir == self.dir && self.chan.is_none_or(|want| want == chan) && !self.fired.swap(true, Ordering::SeqCst) {
@@ -1156,6 +1162,9 @@ impl Device for HoldApply {
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         let applied = self.inner.apply(dir, chan, s)?;
@@ -1291,6 +1300,9 @@ impl Device for ReportFeed {
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.inner.apply(dir, chan, s)
@@ -1444,6 +1456,9 @@ impl Device for TxSpy {
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.inner.apply(dir, chan, s)
@@ -1875,6 +1890,9 @@ impl Device for ReplaySpy {
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError> {
         self.enter("apply", format!("{dir:?} chan={chan} freq={:?}", s.freq))?;

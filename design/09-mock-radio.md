@@ -332,7 +332,7 @@ With several streams every emit and every cut the loop makes is that stream's ow
 | M6 | Block publication | When the last sample has occurred (MR-14) | When the first sample occurs (a block of future samples) | none |
 | M7 | Backpressure | A discard, the exact gap in the stream (RM-38, MR-19) | An overrun's restart (the device does not restart); retrying forever (a device cannot wait for its host) | none |
 | M8 | Test pattern | Zero and ramp, selected in the selector (MR-13) | Noise (needs a seed stream and a model; Phase 3) | In channel mode the channel replaces it (MR-31, MR-35) |
-| M9 | Parameter updates' effect on samples | None in Phase 2: frequency and gain are recorded, not modelled | Modelling gain as scaling (in Phase 2 RF behaviour was the channel's, Vision §13 rule 3; Phase 3 separates the device's RF behaviour from propagation, M15) | Phase 3: in channel mode gain scales and frequency gates (MR-33) |
+| M9 | Parameter updates' effect on samples | None in Phase 2: frequency and gain are recorded, not modelled; no LO that fails to lock is modelled (UR-42 is the device's) | Modelling gain as scaling (in Phase 2 RF behaviour was the channel's, Vision §13 rule 3; Phase 3 separates the device's RF behaviour from propagation, M15) | Phase 3: in channel mode gain scales and frequency gates (MR-33) |
 | M10 | Device model visibility | Public `DeviceModel` (MR-24) | Private (the #15 bypass case could not be tested without a second Provider) | none |
 | M11 | Transmit content (Phase 3) | From the waveform, through a segment per burst (MR-32) | From emitted transmit blocks (a block is emitted only when complete, spec 11 C8) | none |
 | M12 | LO phase (Phase 3) | Random at `prepare` and after each untimed tune a `start_rx` gives (MR-34) | Zero (an uncalibrated MIMO experiment would pass in simulation and fail on the bench) | none |
@@ -577,3 +577,4 @@ A transmit port and `TX_UNDERFLOW` (after the v4.0 freeze); `ALIGNMENT` injectio
 | 2026-12-28 | MR-7, MR-34 | an untimed tune's phase follows its channel and instant, not the order of restarts; an `ideal` rate above the root rate is refused | owner 2026-12-27 |
 | 2026-12-28 | MR-34, §6 | a transmit burst of another value generation takes an untimed tune, as the USRP's does; the Mock kept the phase of `prepare` | owner 2026-12-27 |
 | 2026-12-28 | MR-16 | RM-14's on-time repeat is refused at receipt | [note 42](../plan/maintenance/42-what-python-tells.md) section 4 |
+| 2026-12-28 | M9 | the Mock models no unlocked LO, a difference from the USRP (UR-42) | owner 2026-12-27 |

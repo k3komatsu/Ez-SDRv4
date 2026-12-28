@@ -419,6 +419,8 @@ pub(crate) struct StreamState {
     pub book: TxBook<Held, Tail>,
     /// A Replay stream's last Stop that radiated (RM-21, RM-40): the Stop term the next booking's floor and a later Stop's bound are read from.
     pub replay_stop: Option<ezsdr_radio::replay::ReplayStop>,
+    /// The command and origin of the segment the owner last claimed the stream to configure (UR-42).
+    configuring: Option<(Option<u64>, i64)>,
 }
 
 impl Default for StreamState {
@@ -435,6 +437,7 @@ impl Default for StreamState {
             clock: None,
             book: TxBook::new(Started::AtFirstIssue),
             replay_stop: None,
+            configuring: None,
         }
     }
 }
@@ -479,6 +482,16 @@ impl StreamState {
         let at_or_after = |t| clock.try_at_or_after(t).unwrap_or(i64::MAX);
         let bound = stop_bound(at, in_flight, at_or_after, |k| clock.try_instant(k).unwrap_or(i64::MAX));
         Some((bound, clock.try_at_or_after(at).map(|at_stop| (at_stop, stop_sample(at, in_flight, at_or_after)))))
+    }
+}
+
+/// UR-42: the error of a lock wait nothing waits for any more.
+const ABANDONED: &str = "UR-42: the wait for the LO's lock was abandoned";
+
+impl DeviceError {
+    /// UR-42: the configuration was superseded while its LO was waited for, so it is no failure.
+    pub(crate) fn abandoned(&self) -> bool {
+        self.message == ABANDONED
     }
 }
 
@@ -843,6 +856,18 @@ impl Streams {
             Ok(()) => {}
             Err(_) => self.record_configured(stream, None),
         }
+    }
+
+    /// UR-42: whether nothing waits for what `stream`'s owner is configuring: the Run ended, a transmit stream's Stop is queued, or a receive Stop
+    /// took the segment from the plan or came after its origin.
+    pub fn abandoned(&self, stream: StreamKey) -> bool {
+        let state = self.stream(stream);
+        if self.ended || state.book.list.halted() {
+            return true;
+        }
+        let Some((by, origin)) = state.configuring else { return false };
+        let planned = self.planned(stream).iter().any(|p| p.segment.by == by && p.segment.origin == origin && p.segment.cut.is_none_or(|cut| cut > 0));
+        !planned || by.is_some_and(|by| self.line(stream).is_some_and(|line| line.items.iter().any(|item| matches!(item.kind, Kind::Stop) && item.seq > by && item.e >= origin)))
     }
 
     /// A plan changed: a transmit clock whose segment the plan now cuts ends at the cut (RM-25,
@@ -1342,6 +1367,10 @@ impl Core {
 
     /// A device failure: `DEVICE_LOST` when the device is gone, else the reason.
     pub fn device_failed(&self, id: Option<ActionId>, action: &str, error: &DeviceError) {
+        // UR-42: a Stop or the Run's end superseded the configuration, so there is nothing to refuse.
+        if error.abandoned() {
+            return;
+        }
         if !self.publish_loss(error) {
             self.command_rejected(id, action, &error.message);
         }
@@ -1435,6 +1464,7 @@ impl Core {
     /// the claim on every channel, a decimation of the master clock
     /// ([`crate::device::decimation`]). Returns that decimation `N`.
     pub fn configure(&self, dir: Dir, channels: &[(usize, Settings)], rate: f64, k: usize) -> Result<i64, DeviceError> {
+        let mut tuned = Vec::new();
         for (chan, settings) in channels {
             self.probe("apply", None);
             // UR-29: the device was lost between two channels of one configuration; the rest
@@ -1472,8 +1502,40 @@ impl Core {
                     )));
                 }
             }
+            tuned.extend(settings.freq.map(|hz| (*chan, hz)));
         }
+        // Every channel is applied before any is waited for, so that the waits overlap in the lead (UR-42).
+        self.wait_lo_locks(dir, k, tuned)?;
         decimation(self.mcr, rate).map(|n| n as i64).ok_or_else(|| DeviceError::failed(format!("UR-12: {rate} S/s is no decimation of {} Hz", self.mcr)))
+    }
+
+    /// UR-42: polls `lo_locked` of the channels `waiting` holds, each with the frequency applied to it, for [`crate::profile::LO_LOCK_WAIT`] on the
+    /// device's host clock; a channel with no such sensor passes. It ends early on a loss (the read is refused) and when [`Streams::abandoned`].
+    fn wait_lo_locks(&self, dir: Dir, k: usize, mut waiting: Vec<(usize, f64)>) -> Result<(), DeviceError> {
+        let host = self.device.host();
+        let until = host.now() + crate::profile::LO_LOCK_WAIT;
+        loop {
+            let mut still = Vec::new();
+            for (chan, hz) in waiting {
+                if self.device.lo_locked(dir, chan)? == Some(false) {
+                    still.push((chan, hz));
+                }
+            }
+            waiting = still;
+            let Some(&(chan, hz)) = waiting.first() else { return Ok(()) };
+            if lock(&self.streams).abandoned(stream_key(dir, k)) {
+                return Err(DeviceError::failed(ABANDONED));
+            }
+            if host.now() >= until {
+                return Err(DeviceError::failed(format!(
+                    "UR-42: {} channel {chan}: the LO did not lock at {} within {} ms",
+                    dir.name(),
+                    ezsdr_radio::hz_text(hz),
+                    crate::profile::LO_LOCK_WAIT.as_millis()
+                )));
+            }
+            host.sleep(Wall::from_millis(1));
+        }
     }
 
     pub fn lock_tx_reports(&self, stream: usize) -> ClockGuard<'_, ()> {
@@ -1868,6 +1930,7 @@ impl Core {
             }
             let step = streams.owner_step(stream, current.set());
             let Some(claim) = streams.claim_owner(stream) else { return Ok(false) };
+            streams.stream_mut(stream).configuring = Some((current.segment.by, current.segment.origin));
             (current, step, claim)
         };
         let opened = if streamer && step == Owner::Open { self.open_streamer(dir, k, current.set()) } else { Ok(()) };

@@ -992,6 +992,9 @@ impl Device for Scripted {
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
 
     /// The FakeDevice's, which refuses a rate once when asked to (`WrongRate`); the receive
     /// rate it applied starts the next stream.

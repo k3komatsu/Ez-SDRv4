@@ -501,7 +501,7 @@ impl ReplayRx {
         if !refused {
             self.from = next.segment.origin.saturating_add(1);
         }
-        core.command_rejected(next.settings.as_ref().and_then(|settings| settings.action()), "command", &error.message);
+        core.device_failed(next.settings.as_ref().and_then(|settings| settings.action()), "command", &error);
     }
 
     /// STOPs the port's radio and takes its count: the start of its quiet window. A port whose STOP or count fails is unusable and keeps what its start promises.

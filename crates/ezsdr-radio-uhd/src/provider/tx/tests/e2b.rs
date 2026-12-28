@@ -765,9 +765,9 @@ fn e2b_r1b_a_first_send_on_a_lost_device_does_not_need_the_generation() {
 
 const C0: &str = r#"{
 "applied": [
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
 ],
 "bursts": [
   {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":4,"target":{"domain":{"local":3,"node":0},"ticks":20000},"waveform_hash":null,"waveform_len":null,"wraps":0}
@@ -838,10 +838,10 @@ const C2_CONFIGURED: &str = r#"{
 }"#;
 const C2_REFUSED: &str = r#"{
 "applied": [
-  {"at":{"domain":{"local":2,"node":0},"ticks":3200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":3200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":3200000},"channel":0,"claimed":0.0,"difference":0.0,"key":"radio.tx.c0.gain_db","read_back":0.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":3200000},"channel":0,"claimed":"TX/RX","key":"radio.tx.c0.antenna","read_back":"TX/RX"}
+  {"at":{"domain":{"local":2,"node":0},"ticks":3000000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":3000000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":3000000},"channel":0,"claimed":0.0,"difference":0.0,"key":"radio.tx.c0.gain_db","read_back":0.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":3000000},"channel":0,"claimed":"TX/RX","key":"radio.tx.c0.antenna","read_back":"TX/RX"}
 ],
 "bursts": [
   {"actual_start":null,"blocks":1,"end":"eob","late_by":null,"requested_target":null,"samples":200,"target":{"domain":{"local":3,"node":0},"ticks":25005},"waveform_hash":"sha256:afc7c4cca7b009b8a7a8710d8ba9d63686923a3a6c3a1a331a1772f80b980f07","waveform_len":200,"wraps":1}
@@ -892,9 +892,9 @@ const C3: &str = r#"{
 }"#;
 const C4_I: &str = r#"{
 "applied": [
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
 ],
 "bursts": [],
 "calls": [
@@ -913,14 +913,14 @@ const C4_I: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
 "timing": [
-  {"at":2200000,"device":0,"message":"test: lost before the configure's mark","what":"device_lost"}
+  {"at":200000,"device":0,"message":"test: lost before the configure's mark","what":"device_lost"}
 ]
 }"#;
 const C4_II: &str = r#"{
 "applied": [
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
 ],
 "bursts": [],
 "calls": [
@@ -940,7 +940,7 @@ const C4_II: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
 "timing": [
-  {"at":2200000,"device":0,"message":"test: lost between the configure's channels","what":"device_lost"}
+  {"at":200000,"device":0,"message":"test: lost between the configure's channels","what":"device_lost"}
 ]
 }"#;
 const C4_III: &str = r#"{
@@ -1079,8 +1079,8 @@ const C8: &str = r#"{
   {"kind":"radio.COMMAND_REJECTED","payload":{"action":2,"kind":"tx_burst","reason":"fake: scripted refusal of a transmit apply"}}
 ],
 "rejected": [
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"kind":"tx_burst","reason":"UR-21: the burst overlaps an accepted booking"},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"kind":"tx_burst","reason":"fake: scripted refusal of a transmit apply"}
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"kind":"tx_burst","reason":"UR-21: the burst overlaps an accepted booking"},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"kind":"tx_burst","reason":"fake: scripted refusal of a transmit apply"}
 ],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
@@ -1113,9 +1113,9 @@ const C9_A: &str = r#"{
 }"#;
 const C9_B: &str = r#"{
 "applied": [
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
-  {"at":{"domain":{"local":2,"node":0},"ticks":2200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":1000000.0,"difference":0.0,"key":"radio.tx.s0.sample_rate_hz","read_back":1000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":2000000000.0,"difference":0.0,"key":"radio.tx.c0.frequency_hz","read_back":2000000000.0},
+  {"at":{"domain":{"local":2,"node":0},"ticks":200000},"channel":0,"claimed":null,"difference":null,"key":"radio.tx.c0.gain_db","read_back":0.0}
 ],
 "bursts": [],
 "calls": [
@@ -1134,7 +1134,7 @@ const C9_B: &str = r#"{
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
 "timing": [
-  {"at":2200000,"device":0,"message":"test: lost before the result's section","what":"device_lost"}
+  {"at":200000,"device":0,"message":"test: lost before the result's section","what":"device_lost"}
 ]
 }"#;
 const C9_C: &str = r#"{

@@ -233,6 +233,9 @@ impl Device for GuardedDevice {
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         refuse_or!(self, self.inner().ref_locked())
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        refuse_or!(self, self.inner().lo_locked(dir, chan))
+    }
     fn apply(&self, dir: Dir, chan: usize, settings: &Settings) -> Result<Applied, DeviceError> {
         match self.refusal() {
             Some(error) => Err(error),
@@ -416,6 +419,9 @@ impl Device for CountingDevice {
     }
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: Dir, chan: usize, settings: &Settings) -> Result<Applied, DeviceError> {
         self.inner.apply(dir, chan, settings)
@@ -714,7 +720,7 @@ fn nic_delta(before: &BTreeMap<String, [Option<u64>; 7]>, after: &BTreeMap<Strin
 
 /// The bench profile of a stage: `bench_profile` with one capture sink and one placement for each receive stream's port.
 fn stage_profile(device: &dyn Device, dir: &common::TempDir, stage: &Stage) -> Json {
-    let environment = if stage.tx.is_empty() { json!({}) } else { common::bench_envelope(device) };
+    let environment = if stage.tx.is_empty() { json!({}) } else { common::bench_envelope_at(device, stage.tx.iter().map(|stream| stream.rate_hz as f64).fold(2e6, f64::max)) };
     // UR-30: this stage's reader counts rows, so it asks for the most rows of each kind the selector allows.
     let mut doc = common::bench_profile(device, dir, common::throughput_selector(), environment, false);
     for k in 1..stage.rx.len() {

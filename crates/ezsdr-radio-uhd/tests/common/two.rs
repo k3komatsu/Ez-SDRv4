@@ -60,6 +60,7 @@ impl Device for Tagged {
         time_now() -> Result<i64, DeviceError>;
         time_last_pps() -> Result<i64, DeviceError>;
         ref_locked() -> Result<Option<bool>, DeviceError>;
+        lo_locked(dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError>;
         apply(dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError>;
         rx_packet_samples(stream: usize) -> usize;
         rx_stop(stream: usize) -> Result<(), DeviceError>;

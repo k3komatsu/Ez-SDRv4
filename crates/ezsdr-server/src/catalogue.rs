@@ -9,7 +9,7 @@ use ezsdr_kernel::coordinator::Assembly;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::module_api::{Authority, Executor, Factories, Link, ModuleRef, ModuleRegistry, Provider, Sink};
 use ezsdr_kernel::policy::EventKindRegistry;
-use ezsdr_kernel::spec::{Ident, Scalar, Value};
+use ezsdr_kernel::spec::{Constraint, Ident, Key, Scalar, Value};
 use ezsdr_kernel::time::ClockRegistry;
 use ezsdr_sim::stage::StageImpl;
 
@@ -145,6 +145,20 @@ pub fn descriptions(profile: &BindingProfile) -> Result<BTreeMap<String, ezsdr_r
         descriptions.insert(name.to_string(), description);
     }
     Ok(descriptions)
+}
+
+/// Whether a binding of `profile` names a real radio.
+pub(crate) fn names_a_radio(profile: &BindingProfile) -> bool {
+    profile.bindings.values().any(|binding| binding.module.id.as_str() == UHD)
+}
+
+/// UR-41, before any device opens: each `ezsdr.radio.uhd` binding's requests (`requested`, by binding name) put no transmit channel in a stream unless the profile has a `radio.rf_envelope` section.
+pub(crate) fn check_envelopes(profile: &BindingProfile, requested: impl Fn(&Ident) -> BTreeMap<Key, Constraint>) -> Result<(), String> {
+    for (name, binding) in profile.bindings.iter().filter(|(_, binding)| binding.module.id.as_str() == UHD) {
+        let description = uhd_document(name, binding)?.1;
+        ezsdr_radio_uhd::check_rf_envelope(&description, &requested(name), &profile.environment).map_err(|e| format!("EA-7: {name}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Builds the Assembly of one Run from its BindingProfile document: every binding

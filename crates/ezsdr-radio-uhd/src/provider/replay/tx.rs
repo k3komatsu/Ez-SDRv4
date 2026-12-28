@@ -543,10 +543,10 @@ impl ReplayTx {
         };
         // Staged values (RM-21): the radio is idle here (the last repeat is settled), so the booking's snapshot goes to the device before this repeat is uploaded, and long before its issue.
         let applied = match self.apply_values(&held) {
-            Err(error) if error.lost => {
-                // The booking stays in the list: a halt read at the loss or the shutdown reports it (UR-26).
+            Err(error) if error.lost || error.abandoned() => {
+                // The booking stays in the list: a halt read at the loss, the Stop or the shutdown reports it (UR-26).
                 lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held);
-                return Err(error);
+                return if error.lost { Err(error) } else { Ok(false) };
             }
             other => other,
         };

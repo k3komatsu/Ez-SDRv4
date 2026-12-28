@@ -17313,8 +17313,8 @@
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
   "old": "core.probe(\"tx_configure_before_mark\", None);",
   "new": "core.probe(\"tx_configure_before_mark\", None); let refused;",
-  "old2": "streams.give_back(claim); } let refused = { let mut streams = lock(&core.streams); let lost = core.is_lost(); streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost), lost) };",
-  "new2": "refused = streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost), core.is_lost()); streams.give_back(claim); }",
+  "old2": "streams.give_back(claim); } let refused = { let mut streams = lock(&core.streams); let lost = core.is_lost(); streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost) || abandoned, lost) };",
+  "new2": "refused = streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost) || abandoned, core.is_lost()); streams.give_back(claim); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "e2b_c8_a_receipt_between_a_refused_configure_s_mark_and_its_drop_is_refused"
@@ -32728,8 +32728,8 @@
   "id": "S6A-24",
   "name": "RM-19: a band's top is judged exactly at validate",
   "file": "crates/ezsdr-radio/src/lib.rs",
-  "old": "(frequency <= band.hi_hz || tolerant && close(band.hi_hz, frequency))",
-  "new": "(frequency <= band.hi_hz)",
+  "old": "at_most(high, hi)",
+  "new": "high <= hi",
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly"
@@ -32738,8 +32738,8 @@
   "id": "S6A-25",
   "name": "RM-19: a band's bottom is judged exactly at validate",
   "file": "crates/ezsdr-radio/src/lib.rs",
-  "old": "(band.lo_hz <= frequency || tolerant && close(band.lo_hz, frequency))",
-  "new": "(band.lo_hz <= frequency)",
+  "old": "at_most(lo, low)",
+  "new": "lo <= low",
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_19_the_validate_stage_judges_a_limit_with_the_kernel_relation_and_the_others_exactly"
@@ -38539,8 +38539,8 @@
    "id": "N122-01",
    "name": "#122: the Spec is parsed before the directory and the open",
    "file": "crates/ezsdr-server/src/lib.rs",
-   "old": "if let Err(error) = ExperimentSpec::from_json(&spec) {",
-   "new": "if let (Err(error), true) = (ExperimentSpec::from_json(&spec), false) {",
+   "old": "Ok(parsed) => parsed.resources,\n            Err(error) => return fail(ErrorKind::Refused, error.to_string()),",
+   "new": "Ok(parsed) => parsed.resources,\n            Err(_) => Default::default(),",
    "crate": "ezsdr-server",
    "test_bin": "protocol",
    "filter": "ea_14_a_run_that_cannot_exist_is_refused_before_the_device_opens_and_ends_the_server"
@@ -53792,8 +53792,8 @@
   "id": "I148-16",
   "name": "UR-26: a booking whose first configure answers lost is not put back in the list",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held); return Err(error);",
-  "new": "return Err(error);",
+  "old": "lock(&self.core.streams).stream_mut(key).book.list.held.insert(held.k, held); return if error.lost { Err(error) } else { Ok(false) };",
+  "new": "return if error.lost { Err(error) } else { Ok(false) };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_d3_a_lost_configure"
@@ -67145,5 +67145,415 @@
    "old": "with np.errstate(over=\"ignore\"):  # a huge",
    "new": "if True:  # a huge",
    "python": "test_telling.Texts.test_ea_16c_clipping_of_a_huge_sample_warns_only_that_it_clips"
+ },
+ {
+  "id": "RS01",
+  "name": "RM-19: the envelope judges the carrier alone",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "let (mut low, mut high) = (frequency - rate / 2.0, frequency + rate / 2.0);",
+  "new": "let (mut low, mut high) = (frequency, frequency);",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_range_a_channel_radiates_is_judged"
+ },
+ {
+  "id": "RS02",
+  "name": "RM-19: bands that touch are not one",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "Some(last) if lo <= last.1 =>",
+  "new": "Some(last) if lo < last.1 =>",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_range_a_channel_radiates_is_judged"
+ },
+ {
+  "id": "RS03",
+  "name": "RM-19: a rate the configuration lacks passes silently",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "_ => Some(format!(\"transmit channel {number}: {rate_key} is not in the configuration, so the range it radiates is unknown\")),",
+  "new": "_ => None,",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_a_rate_the_configuration_lacks_does_not_pass_silently"
+ },
+ {
+  "id": "RS04",
+  "name": "UR-41: prepare does not ask for the envelope",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "check_rf_envelope(&self.description, &requested.constraints, &ctx.environment)?;",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_a_transmit_channel_needs_the_rf_envelope"
+ },
+ {
+  "id": "RS05",
+  "name": "UR-41: the server opens a device for a connect without the envelope",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "if let Err(message) = catalogue::check_envelopes(&parsed, asked) {",
+  "new": "if let (Err(message), true) = (catalogue::check_envelopes(&parsed, asked), false) {",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_41_a_transmit_stream_without_the_envelope"
+ },
+ {
+  "id": "RS06",
+  "name": "UR-41: the server opens a device for a Spec Run without the envelope",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "None => catalogue::descriptions(&parsed).and_then(|_| catalogue::check_envelopes(&parsed, |name| resources.get(name).map(|r| r.requires.clone()).unwrap_or_default())),",
+  "new": "None => catalogue::descriptions(&parsed).map(|_| drop(&resources)),",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_41_a_transmit_stream_without_the_envelope"
+ },
+ {
+  "id": "RS07",
+  "name": "UR-42: the LO's lock is not read",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "self.wait_lo_locks(dir, k, tuned)?;",
+  "new": "let _ = (tuned, k);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_an_lo_that_never_locks_fails_the_connect"
+ },
+ {
+  "id": "RS08",
+  "name": "UR-42: the LO is read once, not waited for",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "let until = host.now() + crate::profile::LO_LOCK_WAIT;",
+  "new": "let until = host.now();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_an_lo_that_locks_late_is_waited_for"
+ },
+ {
+  "id": "RS10",
+  "name": "UR-42: one channel is waited for before the next is applied",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "tuned.extend(settings.freq.map(|hz| (*chan, hz)));",
+  "new": "self.wait_lo_locks(dir, k, settings.freq.map(|hz| (*chan, hz)).into_iter().collect())?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_every_channel_is_applied_before_any_is_waited_for"
+ },
+ {
+  "id": "RS11",
+  "name": "UR-42: the poll does not see a Stop",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if lock(&self.streams).abandoned(stream_key(dir, k)) {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_stop_while_polling_sends_nothing"
+ },
+ {
+  "id": "RS12",
+  "name": "UR-42: a queued transmit Stop does not supersede",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if self.ended || state.book.list.halted() {",
+  "new": "if self.ended {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_stop_while_polling_sends_nothing"
+ },
+ {
+  "id": "RS13",
+  "name": "UR-42: a receive Stop before the origin does not supersede",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "!planned || by.is_some_and",
+  "new": "by.is_some_and",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_receive_stop_while_polling_starts_nothing"
+ },
+ {
+  "id": "RS14",
+  "name": "UR-42: a receive Stop after the origin does not supersede",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "!planned || by.is_some_and(|by|",
+  "new": "!planned || by.is_some_and(|by| false &&",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_receive_stop_while_polling_starts_nothing"
+ },
+ {
+  "id": "RS15",
+  "name": "UR-42: a superseded configuration is refused aloud",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if error.abandoned() {",
+  "new": "if false {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_stop_while_polling_sends_nothing"
+ },
+ {
+  "id": "RS16",
+  "name": "UR-42: a superseded burst is dropped unrecorded",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if !error.lost) || abandoned, lost)",
+  "new": "if !error.lost), lost)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_stop_while_polling_sends_nothing"
+ },
+ {
+  "id": "RS17",
+  "name": "UR-26: values wait for the in-flight window",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "if !device.continues_at(k) {\n                match self.values_turn",
+  "new": "if !device.continues_at(k) && k < window_cut {\n                match self.values_turn",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_burst_booked_ahead_tunes_before_it_enters_the_window"
+ },
+ {
+  "id": "RS18",
+  "name": "UR-42: a failed read of the LO passes",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if self.device.lo_locked(dir, chan)? == Some(false) {",
+  "new": "if self.device.lo_locked(dir, chan).unwrap_or(None) == Some(false) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_failed_read_refuses_as_a_device_error"
+ },
+ {
+  "id": "RS19",
+  "name": "UR-42: a board without the sensor is waited for",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "if self.device.lo_locked(dir, chan)? == Some(false) {",
+  "new": "if self.device.lo_locked(dir, chan)? != Some(true) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_board_without_the_sensor_is_left_alone"
+ },
+ {
+  "id": "RS20",
+  "name": "UR-42: a Bundle reads the wrong channel",
+  "file": "crates/ezsdr-radio-uhd/src/bundle.rs",
+  "old": "self.call(leaf, |leaf| leaf.lo_locked(dir, local))",
+  "new": "self.call(0, |leaf| leaf.lo_locked(dir, local))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_bundle_reads_the_channels_own_device"
+ },
+ {
+  "id": "RS21",
+  "name": "RM-19: a negative rate is judged",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "Some(Some(rate)) if rate.is_finite() && rate >= 0.0 =>",
+  "new": "Some(Some(rate)) =>",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_a_rate_that_is_no_rate_is_a_violation_of_its_own_key"
+ },
+ {
+  "id": "RS22",
+  "name": "RM-19: no fold at 0 Hz",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if low < 0.0 {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_what_lies_below_0_hz_comes_out_above_it"
+ },
+ {
+  "id": "RS23",
+  "name": "RM-19: bands merge within the tolerance",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "Some(last) if lo <= last.1 =>",
+  "new": "Some(last) if at_most(lo, last.1) =>",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_bands_are_merged_exactly_in_any_order"
+ },
+ {
+  "id": "RS24",
+  "name": "RM-19: bands are merged unsorted",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "sorted.sort_by(|a, b| a.0.total_cmp(&b.0));",
+  "new": "",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_bands_are_merged_exactly_in_any_order"
+ },
+ {
+  "id": "RS25",
+  "name": "RM-19: a nested band cuts its outer one",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "last.1 = last.1.max(hi)",
+  "new": "last.1 = hi",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_bands_are_merged_exactly_in_any_order"
+ },
+ {
+  "id": "RS26",
+  "name": "RM-19: the offered centre is not rounded into the band",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "(hi - rate / 2.0).floor());",
+  "new": "(hi - rate / 2.0));",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_the_offered_centre_fits_when_typed_back"
+ },
+ {
+  "id": "RS27",
+  "name": "RM-19: a lower rate is offered where none helps",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if rate > 0.0 && inside { \" or a lower rate\" }",
+  "new": "if rate > 0.0 { \" or a lower rate\" }",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_a_lower_rate_is_offered_only_where_one_helps"
+ },
+ {
+  "id": "RS28",
+  "name": "RM-19: the carrier is not judged at validate without a rate",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "None if tolerant => judge_range(envelope, *number, frequency, 0.0, tolerant),",
+  "new": "None if tolerant => None,",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_a_rate_the_configuration_lacks_does_not_pass_silently"
+ },
+ {
+  "id": "RS29",
+  "name": "UR-41: only the first transmit stream is looked at",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if !asked && (0..description.stream_count(Dir::Tx))",
+  "new": "if !asked && (0..1)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_every_transmit_stream"
+ },
+ {
+  "id": "RS30",
+  "name": "UR-41: receive only needs the envelope",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "if !asked && (0..",
+  "new": "if false && (0..",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_a_transmit_channel_needs_the_rf_envelope"
+ },
+ {
+  "id": "RS31",
+  "name": "UR-41: a section that does not parse passes to the open",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "// RM-19's first refusal, here so that it comes before a device opens.",
+  "new": "return Ok(());",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_every_transmit_stream"
+ },
+ {
+  "id": "RS32",
+  "name": "UR-41: a section of a similar name counts",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "name.as_str() == ezsdr_radio::RF_ENVELOPE_SECTION",
+  "new": "name.as_str().contains(\"rf_envelope\")",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_every_transmit_stream"
+ },
+ {
+  "id": "RS33",
+  "name": "UR-41: a simulated Session's child opens the radio",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "if let (false, Ok(parsed)) =",
+  "new": "if let (true, Ok(parsed)) =",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_41_a_transmit_stream_without_the_envelope"
+ },
+ {
+  "id": "RS34",
+  "name": "UR-42: a receive Replay owner refuses an abandoned wait aloud",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "core.device_failed(next.settings.as_ref().and_then(|settings| settings.action()), \"command\", &error);",
+  "new": "core.command_rejected(next.settings.as_ref().and_then(|settings| settings.action()), \"command\", &error.message);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_replay_receive_stop_or_the_runs_end"
+ },
+ {
+  "id": "RS35",
+  "name": "UR-42: a transmit Replay owner drops an abandoned booking unrecorded",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if error.lost || error.abandoned() =>",
+  "new": "if error.lost =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_42_a_replay_repeat_stopped_or_ended"
+ },
+ {
+  "id": "RS36",
+  "name": "UR-41: a child whose Spec does not parse opens the radio",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Err(unparsed) => return fail(ErrorKind::Refused, unparsed.to_string()),",
+  "new": "Err(_) => {}",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ur_41_a_transmit_stream_without_the_envelope"
+ },
+ {
+  "id": "RS37",
+  "name": "RM-19: 0 Hz is not inside a band from 0",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "(lo < radiated || lo <= 0.0 && radiated == 0.0)",
+  "new": "lo < radiated",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_what_lies_below_0_hz_comes_out_above_it"
+ },
+ {
+  "id": "RS38",
+  "name": "RM-19: only a range that crosses 0 Hz folds",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if low < 0.0 {",
+  "new": "if low < 0.0 && high > 0.0 {",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_what_lies_below_0_hz_comes_out_above_it"
+ },
+ {
+  "id": "RS39",
+  "name": "RM-19: a band from below 0 Hz offers no centre down to 0",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if lo <= 0.0 { 0.0 } else",
+  "new": "if lo == 0.0 { 0.0 } else",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_what_lies_below_0_hz_comes_out_above_it"
+ },
+ {
+  "id": "RS40",
+  "name": "UR-41: -1 counts as a transmit stream asked for",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "&& !matches!(constraint, Constraint::Eq { value: Scalar::Int(-1) })",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_every_transmit_stream"
+ },
+ {
+  "id": "RS41",
+  "name": "UR-41: a refused request's dropped membership is not looked at",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "let asked = !report.rejected.is_empty()",
+  "new": "let asked = false && !report.rejected.is_empty()",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_every_transmit_stream"
+ },
+ {
+  "id": "RS42",
+  "name": "RM-19: the advice looks at the carrier's sign, not at where it comes out",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "let radiated = frequency.abs();",
+  "new": "let radiated = frequency;",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_what_lies_below_0_hz_comes_out_above_it"
  }
 ]

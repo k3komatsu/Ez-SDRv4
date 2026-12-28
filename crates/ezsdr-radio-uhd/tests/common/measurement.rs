@@ -1960,9 +1960,15 @@ fn candidate_session(device: Arc<dyn Device>, timing: ezsdr_radio::TimingEnvelop
 /// A Session that asks for what `asking` names at `connect` (RM-30: no channel is in a stream unless asked).
 fn candidate_session_asking(device: Arc<dyn Device>, timing: ezsdr_radio::TimingEnvelope, asking: impl Fn(&Json) -> ezsdr_kernel::session::InitialRequests) -> Result<(Run, super::TempDir), String> {
     let dir = super::TempDir::new();
-    let doc = super::bench_profile(&*device, &dir, Json::Object(Default::default()), super::bench_envelope(&*device), true);
-    let run =
-        Run::connect(&doc, &asking(&doc), super::assembly(&doc, device, Default::default(), |radio| radio.with_measurement_timing(timing)), Declared::default()).map_err(|error| error.to_string())?;
+    let mut doc = super::bench_profile(&*device, &dir, Json::Object(Default::default()), super::bench_envelope(&*device), true);
+    let initial = asking(&doc);
+    // The band reaches as wide as the fastest transmit rate asked for (RM-19).
+    let rate = initial.values().flatten().filter(|(key, _)| key.as_str().starts_with("radio.tx.s")).filter_map(|(_, value)| match value {
+        ezsdr_kernel::spec::Scalar::Num(rate) => Some(rate.get()),
+        _ => None,
+    });
+    doc["environment"]["radio.rf_envelope"] = super::bench_envelope_at(&*device, rate.fold(2e6, f64::max))["radio.rf_envelope"].clone();
+    let run = Run::connect(&doc, &initial, super::assembly(&doc, device, Default::default(), |radio| radio.with_measurement_timing(timing)), Declared::default()).map_err(|error| error.to_string())?;
     Ok((run, dir))
 }
 
@@ -2997,7 +3003,7 @@ impl DataLink for HeaderRecording {
 /// capture's artifact shape; `companion` adds a transmit stream repeating at `COMPANION_RATE_HZ`.
 pub fn overflow_manifest(device: Arc<dyn Device>, rate_hz: u64, after_ms: u64, stall_ms: u64, companion: bool) -> Result<(Manifest, Option<String>, Json), String> {
     let dir = super::TempDir::new();
-    let environment = if companion { super::bench_envelope(&*device) } else { Json::Object(Default::default()) };
+    let environment = if companion { super::bench_envelope_at(&*device, COMPANION_RATE_HZ as f64) } else { Json::Object(Default::default()) };
     let doc = super::bench_profile(&*device, &dir, Json::Object(Default::default()), environment, false);
     let mut spec = overflow_receive_spec(rate_hz, super::bench_hz(&*device));
     let mut inputs = BTreeMap::new();

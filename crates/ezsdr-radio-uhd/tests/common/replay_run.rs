@@ -16,7 +16,7 @@ use ezsdr_radio_uhd::Device;
 use serde_json::{Value as Json, json};
 
 use super::{
-    MCR, Run, TempDir, assembly, bench_envelope, bench_profile, effective_layout, events_of, events_of_unchecked, ms, past_t0, past_tx_origin, resource, rx0_tx0, section, section_unchecked,
+    MCR, Run, TempDir, assembly, bench_envelope_at, bench_profile, effective_layout, events_of, events_of_unchecked, ms, past_t0, past_tx_origin, resource, rx0_tx0, section, section_unchecked,
     session_on, tx_at, verb, waveform_of, with_initial,
 };
 
@@ -209,7 +209,7 @@ impl Replay {
             return None;
         }
         let dir = TempDir::new();
-        let profile = bench_profile(&*device, &dir, json!({ "tx_replay": true }), bench_envelope(&*device), true);
+        let profile = bench_profile(&*device, &dir, json!({ "tx_replay": true }), bench_envelope_at(&*device, rate), true);
         let gbps = profile["bindings"]["radio"]["selector"]["link_gbps"][0].as_u64().unwrap_or(10) as u8;
         let mut extra = vec![("radio.tx.c0.gain_db", Scalar::try_from(0.0).unwrap()), ("radio.tx.s0.sample_rate_hz", Scalar::try_from(rate).unwrap())];
         if tx_channels == 2 {

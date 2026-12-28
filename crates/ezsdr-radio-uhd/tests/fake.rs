@@ -1786,7 +1786,7 @@ fn direct_prepare_events(
         let mut ctx = PrepareContext::testing(EventSource::Node { node: ResourceId::parse("usrp").unwrap() }, authority.time(), clocks, events, Arc::new(NoActions), Arc::new(NoSubmit));
         ctx.run = RunId::from_string("unit".to_owned());
         ctx.class = class;
-        ctx.environment = Arc::new(BTreeMap::new());
+        ctx.environment = Arc::new(BTreeMap::from([(Namespace::parse("radio.rf_envelope").unwrap(), open_envelope())]));
         ctx.inputs = Arc::new(BTreeMap::<ContentHash, Arc<[u8]>>::new());
         ctx.links = links;
         ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
@@ -1931,7 +1931,7 @@ impl Direct {
             let mut ctx = PrepareContext::testing(EventSource::Node { node: ResourceId::parse("usrp").unwrap() }, time.clone(), clocks.clone(), events.clone(), queue.clone(), Arc::new(NoSubmit));
             ctx.run = RunId::from_string("direct".to_owned());
             ctx.class = ExecutionClass::Hardware;
-            ctx.environment = Arc::new(BTreeMap::new());
+            ctx.environment = Arc::new(BTreeMap::from([(Namespace::parse("radio.rf_envelope").unwrap(), open_envelope())]));
             ctx.inputs = Arc::new(inputs.into_iter().map(|(hash, bytes)| (hash, Arc::<[u8]>::from(bytes))).collect::<BTreeMap<_, _>>());
             ctx.links = links;
             ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();
@@ -5370,7 +5370,7 @@ fn the_ma1_phase_is_read_against_the_waveform_and_a_weak_or_unsteady_loop_is_inc
 
 #[test]
 fn rehearsal_b7_refusal_holds_on_a_two_board_layout() {
-    // Each transmit channel has its own band, and RM-19 admits a centre inside any of them: with an OBX at 1 GHz and a CBX at 2.45 GHz the
+    // Each transmit channel has its own band, and RM-19 admits a range inside any of them: with an OBX at 1 GHz and a CBX at 2.45 GHz the
     // bands are 999–1001 MHz and 2.449–2.451 GHz, and B7's refused retune (1.5 GHz) is outside both.
     with_selector(two_channel_selector(), || {
         let device = fake(obx_and_cbx());
@@ -5722,6 +5722,9 @@ impl Device for Watched {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -5999,6 +6002,9 @@ impl Device for Descheduled {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -6246,6 +6252,9 @@ impl Device for LostAtShutdown {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.call("ref_locked");
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.call("apply");
@@ -6603,6 +6612,9 @@ impl Device for Gated {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -6848,6 +6860,9 @@ impl Device for Recording {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -7025,6 +7040,9 @@ impl Device for Mislabelled {
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
@@ -7614,6 +7632,9 @@ impl Device for ReadFails {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -7767,6 +7788,9 @@ impl Device for RatesMisreported {
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
@@ -9304,6 +9328,9 @@ fn ur_16_a_panicking_later_stream_ends_the_run() {
         fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
             self.inner.ref_locked()
         }
+        fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+            self.inner.lo_locked(dir, chan)
+        }
         fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
             self.inner.apply(d, c, s)
         }
@@ -9458,6 +9485,9 @@ impl ezsdr_radio_uhd::Device for HoldAfterApply {
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         let applied = self.inner.apply(d, c, s)?;
@@ -9713,6 +9743,9 @@ impl ezsdr_radio_uhd::Device for OnceFails {
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
@@ -10516,6 +10549,9 @@ impl Device for CountFault {
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: ezsdr_radio_uhd::Dir, chan: usize, settings: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(dir, chan, settings)
@@ -12148,6 +12184,9 @@ impl ezsdr_radio_uhd::Device for PanicsInControl {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -13725,6 +13764,9 @@ impl Device for UntimedUnderflows {
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, d: ezsdr_radio_uhd::Dir, c: usize, s: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(d, c, s)
     }
@@ -14277,6 +14319,9 @@ impl Device for ArmFault {
     }
     fn ref_locked(&self) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
         self.inner.ref_locked()
+    }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
     }
     fn apply(&self, dir: ezsdr_radio_uhd::Dir, chan: usize, settings: &ezsdr_radio_uhd::Settings) -> Result<ezsdr_radio_uhd::Applied, ezsdr_radio_uhd::DeviceError> {
         self.inner.apply(dir, chan, settings)
@@ -17132,4 +17177,383 @@ fn ur_26_a_setting_addressed_to_a_stream_is_refused() {
     direct.settle(Wall::from_millis(10));
     assert_eq!(direct.of("radio.COMMAND_REJECTED")[2].payload["reason"], "UR-26: RM-21: a staged value takes effect at the next start, never at an instant");
     let _ = direct.finish();
+}
+
+// ------------------------------------------------ the envelope a real radio needs (UR-41) and the LO's lock (UR-42)
+
+/// `profile` with no `radio.rf_envelope` section (the helper gives a wide one to every test that does not name its own).
+fn without_envelope(mut doc: Json) -> Json {
+    doc["environment"].as_object_mut().unwrap().remove("radio.rf_envelope");
+    doc
+}
+
+fn band_environment(lo: f64, hi: f64) -> Json {
+    json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": lo, "hi_hz": hi }] } })
+}
+
+/// The reason a Session that should not start ended with, and the device it was to open.
+fn refused_connect(profile: &Json, config: FakeConfig, initial: impl Fn(&Json) -> ezsdr_kernel::session::InitialRequests) -> (String, Manifest, Arc<FakeDevice>) {
+    let device = fake(config);
+    let run = Run::connect(profile, &initial(profile), assembly(profile, device.clone(), BTreeMap::new(), |r| r), Declared { end: Some(Expect::Refused), ..Default::default() }).unwrap();
+    let state = run.state();
+    let manifest = run.finish();
+    let RunState::CleanedUp { termination: Termination::Failed { reason, .. } } = state else { panic!("the Session started: {state:?}") };
+    (reason, manifest, device)
+}
+
+#[test]
+fn ur_41_a_transmit_channel_needs_the_rf_envelope() {
+    let dir = TempDir::new();
+    let bare = without_envelope(profile(&dir, json!({}), json!({}), true));
+    let (reason, _, device) = refused_connect(&bare, FakeConfig::default(), rx0_tx0);
+    assert!(
+        reason.contains(r#"UR-41: a transmit channel of a real radio needs the section radio.rf_envelope in the profile's environment, for example "radio.rf_envelope": {"allowed_bands": [{"lo_hz": 2.40e9, "hi_hz": 2.48e9}], "max_gain_db": 0.0}"#),
+        "{reason}"
+    );
+    assert!(calls(&device, "apply").is_empty() && calls(&device, "tx_open").is_empty(), "{:?}", device.calls());
+    // The example the refusal prints is a section the check parses.
+    let example: Json = serde_json::from_str(&format!("{{{}}}", reason.split_once("for example ").unwrap().1)).unwrap();
+    serde_json::from_value::<ezsdr_radio::RfEnvelope>(example["radio.rf_envelope"].clone()).unwrap();
+    // Receive only needs none; with the section the same transmit Session runs.
+    let device = fake(FakeConfig::default());
+    drop(session(&bare, device).finish());
+    let doc = profile(&dir, json!({}), band_environment(999e6, 1001e6), true);
+    drop(session_with(&doc, fake(FakeConfig::default()), &rx0_tx0(&doc)).finish());
+}
+
+#[test]
+fn ur_41_a_spec_run_with_transmit_needs_the_rf_envelope() {
+    let dir = TempDir::new();
+    let bare = without_envelope(profile(&dir, json!({}), json!({}), false));
+    let spec = with_tx(receive_spec(1, 1e6, 1e9, None), 1e6);
+    let manifest = spec_run_ended(&spec, &bare, fake(FakeConfig::default()), BTreeMap::new());
+    assert!(failure(&manifest).contains("UR-41: a transmit channel of a real radio needs"), "{}", failure(&manifest));
+}
+
+#[test]
+fn ur_41_the_envelope_judges_the_default_frequency_and_the_width() {
+    let dir = TempDir::new();
+    // The unset transmit frequency is 1 GHz.
+    let doc = profile(&dir, json!({}), band_environment(2.4e9, 2.48e9), true);
+    let (reason, manifest, _) = refused_connect(&doc, FakeConfig::default(), rx0_tx0);
+    assert!(reason.contains("transmit channel 0 at 1 GHz and 1 MS/s radiates from 0.9995 to 1.0005 GHz"), "{reason}: {:?}", manifest.admission.violations);
+    // A change at run time that leaves the band by its width: the carrier stays inside.
+    let doc = profile(&dir, json!({}), band_environment(999e6, 1001e6), true);
+    let mut run = session_with(&doc, fake(FakeConfig::default()), &rx0_tx0(&doc));
+    past_t0(&mut run, ms(1));
+    past_tx_origin(&mut run);
+    let entry = run.submit(set("radio.tx.c0.frequency_hz", Value::num(1000.6e6).unwrap()), None).unwrap();
+    assert!(matches!(&entry.outcome, Outcome::Rejected { violations } if violations.iter().any(|v| v.reason.contains("radiates from 1.0001 to 1.0011 GHz"))), "{entry:?}");
+    assert!(admitted(&run.submit(set("radio.tx.c0.frequency_hz", Value::num(1000.5e6).unwrap()), None).unwrap()), "exactly on the edge");
+    drop(run.finish());
+}
+
+const LO_HZ: f64 = 1e9;
+const LO_NEW_HZ: f64 = 1.0005e9;
+
+fn unlocked(dir: Dir, chan: usize, hz: f64, reads: usize) -> FakeConfig {
+    FakeConfig { faults: vec![FakeFault::LoUnlocked { dir, chan, hz, reads }], ..FakeConfig::default() }
+}
+
+#[test]
+fn ur_42_an_lo_that_locks_late_is_waited_for() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    for direction in [Dir::Rx, Dir::Tx] {
+        let device = fake(unlocked(direction, 0, LO_HZ, 2));
+        let run = session_with(&doc, device.clone(), &rx0_tx0(&doc));
+        assert_eq!(device.lo_reads(direction, 0), 3, "two unlocked reads, then locked");
+        drop(run.finish());
+    }
+}
+
+#[test]
+fn ur_42_an_lo_that_never_locks_fails_the_connect() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    for (direction, name) in [(Dir::Rx, "rx"), (Dir::Tx, "tx")] {
+        let (reason, _, device) = refused_connect(&doc, unlocked(direction, 0, LO_HZ, usize::MAX), rx0_tx0);
+        assert!(reason.contains(&format!("UR-42: {name} channel 0: the LO did not lock at 1 GHz within 100 ms")), "{reason}");
+        assert!(calls(&device, "tx_send").is_empty() && calls(&device, "rx_start").is_empty(), "{:?}", device.calls());
+    }
+}
+
+#[test]
+fn ur_42_one_channel_of_two_that_never_locks_is_named() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({ "rx": ["0:A:ubx:0", "0:B:ubx:0"] }), json!({}), true);
+    let (reason, _, _) = refused_connect(&doc, unlocked(Dir::Rx, 1, LO_HZ, usize::MAX), |p| with_initial(rx0(p), &[("radio.rx.c1.stream", Scalar::from(0))]));
+    assert!(reason.contains("UR-42: rx channel 1: the LO did not lock"), "{reason}");
+}
+
+#[test]
+fn ur_42_a_board_without_the_sensor_is_left_alone() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({ "rx": ["0:A:basic_rx:0"], "tx": [] }), json!({}), true);
+    let hz = 0.0;
+    let device = fake(FakeConfig { front_ends: vec!["BasicRX", "UBX"], ..unlocked(Dir::Rx, 0, hz, usize::MAX) });
+    assert_eq!(device.lo_locked(Dir::Rx, 0).unwrap(), None);
+    drop(session(&doc, device.clone()).finish());
+    assert_eq!(device.lo_reads(Dir::Rx, 0), 0);
+}
+
+#[test]
+fn ur_42_a_failed_read_refuses_as_a_device_error() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    let (reason, _, _) = refused_connect(&doc, FakeConfig { faults: vec![FakeFault::LoReadFails(Dir::Tx, 0, LO_HZ)], ..FakeConfig::default() }, rx0_tx0);
+    assert!(reason.contains("fake: the LO sensor read failed"), "{reason}");
+}
+
+#[test]
+fn ur_42_a_loss_while_polling_is_a_lost_device() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    let mut config = unlocked(Dir::Rx, 0, LO_HZ, usize::MAX);
+    config.faults.push(FakeFault::LostOnCall("lo_locked", 3));
+    let (reason, manifest, _) = refused_connect(&doc, config, rx0_tx0);
+    assert!(reason.contains("lost on lo_locked"), "{reason}");
+    assert_eq!(events_of(&manifest, "ezsdr.DEVICE_LOST").len(), 1);
+}
+
+#[test]
+fn ur_42_a_restart_and_a_burst_at_a_frequency_that_never_locks_are_refused() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    let device = fake(FakeConfig {
+        faults: vec![FakeFault::LoUnlocked { dir: Dir::Rx, chan: 0, hz: LO_NEW_HZ, reads: usize::MAX }, FakeFault::LoUnlocked { dir: Dir::Tx, chan: 0, hz: LO_NEW_HZ, reads: usize::MAX }],
+        ..FakeConfig::default()
+    });
+    let mut run = session_with(&doc, device.clone(), &rx0_tx0(&doc));
+    past_t0(&mut run, ms(1));
+    past_tx_origin(&mut run);
+    assert!(admitted(&run.submit(SessionAction::Stop { target: Some(resource("radio/rx/s0")) }, None).unwrap()));
+    wait(&mut run, ms(20));
+    let (starts, sends) = (calls(&device, "rx_start").len(), tx_experiment_sends(&device, "tx_send ").len());
+    assert!(admitted(&run.submit(set("radio.rx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+    assert!(admitted(&run.submit(verb("start_rx", resource("radio/rx/s0"), None, &[]), None).unwrap()));
+    assert!(admitted(&run.submit(set("radio.tx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+    send_at(&mut run, "send", None, &tone(1_000));
+    wait(&mut run, ms(300));
+    let manifest = run.finish();
+    assert_eq!((calls(&device, "rx_start").len(), tx_experiment_sends(&device, "tx_send ").len()), (starts, sends), "nothing started or sent: {:?}", device.calls());
+    let reasons: Vec<String> = events_of(&manifest, "radio.COMMAND_REJECTED").iter().map(|e| e.payload["reason"].as_str().unwrap().to_owned()).collect();
+    for name in ["rx", "tx"] {
+        assert!(reasons.iter().any(|r| r.contains(&format!("UR-42: {name} channel 0: the LO did not lock at 1.0005 GHz within 100 ms"))), "{reasons:?}");
+    }
+}
+
+/// A Session past T0 whose transmit channel 0 will never, or only after `reads` reads, lock at [`LO_NEW_HZ`]; the value is already set.
+fn tuned_away(doc: &Json, reads: usize) -> (Run, Arc<FakeDevice>) {
+    let device = fake(unlocked(Dir::Tx, 0, LO_NEW_HZ, reads));
+    let mut run = session_with(doc, device.clone(), &rx0_tx0(doc));
+    past_t0(&mut run, ms(1));
+    past_tx_origin(&mut run);
+    assert!(admitted(&run.submit(set("radio.tx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+    (run, device)
+}
+
+#[test]
+fn ur_42_a_stop_while_polling_sends_nothing() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    // The LO locks after the Stop: a poll that ignores it would configure, and read about 60 times.
+    let (mut run, device) = tuned_away(&doc, 60);
+    let sends = tx_experiment_sends(&device, "tx_send ").len();
+    send_at(&mut run, "send", None, &tone(1_000));
+    wait(&mut run, ms(20));
+    assert!(device.lo_reads(Dir::Tx, 0) > 0, "polling");
+    assert!(admitted(&run.submit(SessionAction::Stop { target: Some(resource("radio/tx/s0")) }, None).unwrap()));
+    wait(&mut run, ms(300));
+    running(&run);
+    let manifest = run.finish();
+    assert!(device.lo_reads(Dir::Tx, 0) < 40, "the poll ended at the Stop: {}", device.lo_reads(Dir::Tx, 0));
+    assert_eq!(tx_experiment_sends(&device, "tx_send ").len(), sends, "{:?}", device.calls());
+    assert_eq!(events_of(&manifest, "radio.COMMAND_REJECTED").len(), 0);
+    // The burst is the Stop's to cancel, and is recorded so.
+    assert!(rejections(&manifest).iter().any(|r| r == "UR-26: cancelled by Stop"), "{:?}", rejections(&manifest));
+}
+
+#[test]
+fn ur_42_the_runs_end_while_polling_ends_the_poll() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    let (mut run, device) = tuned_away(&doc, usize::MAX);
+    send_at(&mut run, "send", None, &tone(1_000));
+    wait(&mut run, ms(20));
+    assert!(device.lo_reads(Dir::Tx, 0) > 0, "polling");
+    let manifest = run.finish();
+    assert!(device.lo_reads(Dir::Tx, 0) < 40, "{}", device.lo_reads(Dir::Tx, 0));
+    assert_eq!(events_of(&manifest, "radio.COMMAND_REJECTED").len(), 0);
+}
+
+#[test]
+fn ur_42_a_receive_stop_while_polling_starts_nothing() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    // Before the start's origin (the 10 ms lead) and past it, both inside the bound.
+    for after in [ms(5), ms(30)] {
+        let device = fake(unlocked(Dir::Rx, 0, LO_NEW_HZ, usize::MAX));
+        let mut run = session_with(&doc, device.clone(), &rx0_tx0(&doc));
+        past_t0(&mut run, ms(1));
+        let stop = || SessionAction::Stop { target: Some(resource("radio/rx/s0")) };
+        assert!(admitted(&run.submit(stop(), None).unwrap()));
+        wait(&mut run, ms(20));
+        let starts = calls(&device, "rx_start").len();
+        assert!(admitted(&run.submit(set("radio.rx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+        assert!(admitted(&run.submit(verb("start_rx", resource("radio/rx/s0"), None, &[]), None).unwrap()));
+        wait(&mut run, after);
+        assert!(device.lo_reads(Dir::Rx, 0) > 0, "polling");
+        assert!(admitted(&run.submit(stop(), None).unwrap()));
+        wait(&mut run, ms(300));
+        running(&run);
+        let reads = device.lo_reads(Dir::Rx, 0);
+        let manifest = run.finish();
+        assert!(reads < 50, "the poll ended at the Stop: {reads}");
+        assert_eq!(calls(&device, "rx_start").len(), starts, "{:?}", device.calls());
+        assert_eq!(events_of(&manifest, "radio.COMMAND_REJECTED").len(), 0);
+    }
+}
+
+/// A Session on a Replay radio (`replay_key`) whose `dir` LO never locks at `LO_NEW_HZ`, its transmit stream past its origin.
+fn replay_session(replay_key: &str, dir: Dir) -> (Run, Arc<FakeDevice>, TempDir) {
+    let temp = TempDir::new();
+    let doc = profile(&temp, json!({ replay_key: true }), json!({}), true);
+    let device = fake(FakeConfig { replay: Some(ezsdr_radio_uhd::FakeReplayConfig::default()), ..unlocked(dir, 0, LO_NEW_HZ, usize::MAX) });
+    let mut run = session_with(&doc, device.clone(), &rx0_tx0(&doc));
+    past_t0(&mut run, ms(1));
+    past_tx_origin(&mut run);
+    (run, device, temp)
+}
+
+#[test]
+fn ur_42_a_replay_receive_stop_or_the_runs_end_while_polling_refuses_nothing() {
+    for stopped in [true, false] {
+        let (mut run, device, _dir) = replay_session("rx_replay", Dir::Rx);
+        let stop = || SessionAction::Stop { target: Some(resource("radio/rx/s0")) };
+        assert!(admitted(&run.submit(stop(), None).unwrap()));
+        wait(&mut run, ms(20));
+        assert!(admitted(&run.submit(set("radio.rx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+        assert!(admitted(&run.submit(verb("start_rx", resource("radio/rx/s0"), None, &[("radio.rx.samples", Value::from(1_000))]), None).unwrap()));
+        wait(&mut run, ms(30));
+        assert!(device.lo_reads(Dir::Rx, 0) > 0, "polling");
+        if stopped {
+            assert!(admitted(&run.submit(stop(), None).unwrap()));
+            wait(&mut run, ms(300));
+            running(&run);
+        }
+        let manifest = run.finish();
+        assert!(device.lo_reads(Dir::Rx, 0) < 60, "the poll ended: {}", device.lo_reads(Dir::Rx, 0));
+        let refused = events_of(&manifest, "radio.COMMAND_REJECTED");
+        assert!(refused.is_empty(), "stopped: {stopped}: {refused:?}");
+    }
+}
+
+#[test]
+fn ur_42_a_replay_repeat_stopped_or_ended_while_polling_is_recorded_cancelled() {
+    for stopped in [true, false] {
+        let (mut run, device, _dir) = replay_session("tx_replay", Dir::Tx);
+        assert!(admitted(&run.submit(set("radio.tx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+        assert!(admitted(&send_at(&mut run, "start_repeat", None, &tone(100))));
+        wait(&mut run, ms(20));
+        assert!(device.lo_reads(Dir::Tx, 0) > 0, "polling");
+        if stopped {
+            assert!(admitted(&run.submit(SessionAction::Stop { target: Some(resource("radio/tx/s0")) }, None).unwrap()));
+            wait(&mut run, ms(50));
+            // The values are not marked as the device's: the next booking of them configures and waits again.
+            let reads = device.lo_reads(Dir::Tx, 0);
+            assert!(admitted(&send_at(&mut run, "start_repeat", None, &tone(100))));
+            wait(&mut run, ms(300));
+            assert!(device.lo_reads(Dir::Tx, 0) > reads + 20, "waited again: {reads} {}", device.lo_reads(Dir::Tx, 0));
+            running(&run);
+        }
+        let manifest = run.finish();
+        let rejected = rejections(&manifest);
+        let by = if stopped { "UR-26: cancelled by Stop" } else { "UR-26: cancelled by Provider::stop" };
+        assert_eq!(rejected.iter().filter(|r| *r == by).count(), 1, "{rejected:?}");
+        assert!(!section(&manifest, "rejected").to_string().contains("replay_owner_error"), "{}", section(&manifest, "rejected"));
+        let refused = events_of(&manifest, "radio.COMMAND_REJECTED");
+        assert_eq!(refused.len(), usize::from(stopped), "only the second repeat, whose LO never locks: {refused:?}");
+    }
+}
+
+#[test]
+fn ur_42_a_loss_during_a_runtime_poll_ends_it() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    let mut config = unlocked(Dir::Tx, 0, LO_NEW_HZ, usize::MAX);
+    config.faults.push(FakeFault::LostOnCall("lo_locked", 10));
+    let device = fake(config);
+    let mut run = session_with(&doc, device.clone(), &rx0_tx0(&doc)).expecting(Expect::Policy("ezsdr.DEVICE_LOST"));
+    past_t0(&mut run, ms(1));
+    past_tx_origin(&mut run);
+    assert!(admitted(&run.submit(set("radio.tx.c0.frequency_hz", Value::num(LO_NEW_HZ).unwrap()), None).unwrap()));
+    let sends = tx_experiment_sends(&device, "tx_send ").len();
+    send_at(&mut run, "send", None, &tone(1_000));
+    let _ = run.advance_to(TimePoint::new(run.now().domain(), run.now().ticks_in(run.now().domain()).unwrap() + ms(300)));
+    let manifest = run.finish();
+    assert_eq!(events_of(&manifest, "ezsdr.DEVICE_LOST").len(), 1);
+    assert_eq!(tx_experiment_sends(&device, "tx_send ").len(), sends);
+    assert_eq!(events_of(&manifest, "radio.COMMAND_REJECTED").len(), 0);
+}
+
+#[test]
+fn ur_42_every_channel_is_applied_before_any_is_waited_for() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({ "rx": ["0:A:ubx:0", "0:B:ubx:0"] }), json!({}), true);
+    let (_, _, device) = refused_connect(&doc, unlocked(Dir::Rx, 0, LO_HZ, usize::MAX), |p| with_initial(rx0(p), &[("radio.rx.c1.stream", Scalar::from(0))]));
+    assert_eq!(device.lo_reads(Dir::Rx, 1), 1, "channel 1 was applied and read while channel 0 was still unlocked");
+}
+
+#[test]
+fn ur_42_a_burst_booked_ahead_tunes_before_it_enters_the_window() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({}), json!({}), true);
+    // 40 reads are about 40 ms: more than the in-flight window leaves, less than the burst's 100 ms lead.
+    let (mut run, device) = tuned_away(&doc, 40);
+    let sends = tx_experiment_sends(&device, "tx_send ").len();
+    let at = tx_at(&run, ms(100));
+    send_at(&mut run, "send", Some(at), &tone(1_000));
+    wait(&mut run, ms(300));
+    let manifest = run.finish();
+    assert!(tx_experiment_sends(&device, "tx_send ").len() > sends, "{:?}", device.calls());
+    assert_eq!(time_errors(&manifest).len(), 0, "{:?}", time_errors(&manifest));
+}
+
+#[test]
+fn ur_42_a_bundle_reads_the_channels_own_device() {
+    let host = ezsdr_radio_uhd::HostClock::manual();
+    let devices: Vec<Arc<FakeDevice>> = [FakeConfig::default(), unlocked(Dir::Rx, 0, LO_HZ, usize::MAX)].into_iter().map(|config| Arc::new(FakeDevice::on_clock(config, host.clone()))).collect();
+    let bundle = ezsdr_radio_uhd::Bundle::new(devices.iter().map(|device| device.clone() as Arc<dyn Device>).collect()).unwrap();
+    let first = devices[0].channels(Dir::Rx).unwrap();
+    let tune = ezsdr_radio_uhd::Settings { freq: Some(LO_HZ), ..ezsdr_radio_uhd::Settings::default() };
+    for chan in [0, first] {
+        bundle.apply(Dir::Rx, chan, &tune).unwrap();
+    }
+    assert_eq!((bundle.lo_locked(Dir::Rx, 0).unwrap(), bundle.lo_locked(Dir::Rx, first).unwrap()), (Some(true), Some(false)));
+}
+
+#[test]
+fn ur_41_every_transmit_stream_and_a_section_that_does_not_parse_are_refused() {
+    let dir = TempDir::new();
+    let doc = profile(&dir, json!({ "tx": ["0:A:ubx:0", "0:B:ubx:0"] }), json!({}), true);
+    let binding: ezsdr_kernel::binding::Binding = serde_json::from_value(doc["bindings"]["radio"].clone()).unwrap();
+    let description = ezsdr_radio_uhd::check_binding(&binding).unwrap().1;
+    let asked = |pairs: &[(&str, i64)]| pairs.iter().map(|(key, value)| (Key::parse(key).unwrap(), Constraint::Eq { value: Scalar::from(*value) })).collect::<BTreeMap<_, _>>();
+    let environment = |section: Json| BTreeMap::from([(Namespace::parse("radio.rf_envelope").unwrap(), section)]);
+    let refusal =
+        |pairs: &[(&str, i64)], environment: &BTreeMap<Namespace, Json>| ezsdr_radio_uhd::check_rf_envelope(&description, &asked(pairs), environment).err().map(|e| e.message).unwrap_or_default();
+    let none = BTreeMap::new();
+    assert!(refusal(&[("radio.tx.c1.stream", 1)], &none).starts_with("UR-41"), "the second stream");
+    assert_eq!(refusal(&[("radio.rx.c0.stream", 0)], &none), "");
+    let other = BTreeMap::from([(Namespace::parse("lab.rf_envelope_note").unwrap(), json!({}))]);
+    assert!(refusal(&[("radio.tx.c0.stream", 0)], &other).starts_with("UR-41"), "another section's name");
+    for section in [Json::Null, json!({}), json!({ "allowed_bands": [], "extra": 1 })] {
+        assert!(refusal(&[], &environment(section.clone())).starts_with("RM-19: radio.rf_envelope does not parse"), "{section}");
+    }
+    assert!(refusal(&[], &environment(json!({ "allowed_bands": [{ "lo_hz": 2.0, "hi_hz": 1.0 }] }))).starts_with("RM-19: radio.rf_envelope has a band"));
+    assert_eq!(refusal(&[("radio.tx.c0.stream", 0)], &environment(json!({ "allowed_bands": [] }))), "", "a section that parses is judged later");
+    // A request `coerce` refuses drops the membership from what it applies: a transmit stream asked for is still told first, `-1` (no stream) is not one.
+    assert!(refusal(&[("radio.tx.c0.stream", 9)], &none).starts_with("UR-41"), "a stripped membership");
+    assert_eq!(refusal(&[("radio.tx.c0.stream", -1), ("radio.rx.c0.stream", 9)], &none), "");
 }

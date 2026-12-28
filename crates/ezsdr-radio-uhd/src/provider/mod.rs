@@ -29,7 +29,7 @@ use ezsdr_kernel::event::{EventSource, Severity};
 use ezsdr_kernel::id::{ClockDomainId, ResourceId};
 use ezsdr_kernel::module_api::{ActionReceiver, CoerceReport, Driving, Endpoint, ExecutionClass, ModuleError, ModuleErrorKind, PrepareContext, Provider, ProviderInstance, Requested, Role, StopMode};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
-use ezsdr_kernel::spec::{Ident, Key, Namespace, Scalar, Value};
+use ezsdr_kernel::spec::{Constraint, Ident, Key, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::BackPressure;
 use ezsdr_kernel::time::{Duration, SampleClockHandle, TimePoint};
 use ezsdr_radio::channels;
@@ -283,6 +283,32 @@ pub fn check_simulation(environment: &BTreeMap<Namespace, Json>) -> Result<(), M
         Some(name) => Err(rejected(format!("UR-12: `{name}` has no effect on a real radio; remove it"))),
         None => Ok(()),
     }
+}
+
+/// UR-41: refuses a transmit channel in use (RM-30: one `requested` puts in a stream of `description`) when `environment` has no `radio.rf_envelope` section.
+/// It needs documents alone, so a runtime calls it before it opens a device; `prepare` calls it too, for an embedding that does not.
+pub fn check_rf_envelope(description: &channels::Description, requested: &BTreeMap<Key, Constraint>, environment: &BTreeMap<Namespace, Json>) -> Result<(), ModuleError> {
+    if let Some((_, section)) = environment.iter().find(|(name, _)| name.as_str() == ezsdr_radio::RF_ENVELOPE_SECTION) {
+        // RM-19's first refusal, here so that it comes before a device opens.
+        let envelope: ezsdr_radio::RfEnvelope = serde_json::from_value(section.clone()).map_err(|error| rejected(format!("RM-19: radio.rf_envelope does not parse: {error}")))?;
+        return match envelope.allowed_bands.iter().any(|band| band.lo_hz > band.hi_hz) {
+            true => Err(rejected("RM-19: radio.rf_envelope has a band with lo_hz above hi_hz")),
+            false => Ok(()),
+        };
+    }
+    let id = ResourceId::parse("radio").expect("a valid id");
+    let report = description.coerce(&id, &Requested { resource: id.clone(), constraints: requested.clone() })?;
+    // A refused request may have dropped the channel's membership from `applied`; it is refused anyway, so say this first.
+    let asked = !report.rejected.is_empty()
+        && requested.iter().any(|(key, constraint)| key.as_str().starts_with("radio.tx.c") && key.as_str().ends_with(".stream") && !matches!(constraint, Constraint::Eq { value: Scalar::Int(-1) }));
+    let mut config = description.defaults();
+    config.extend(report.applied.into_iter().filter(|(key, _)| channels::is_configuration(key)));
+    if !asked && (0..description.stream_count(Dir::Tx)).all(|k| description.stream_channels(&config, false, k as u32).is_empty()) {
+        return Ok(());
+    }
+    Err(rejected(
+        r#"UR-41: a transmit channel of a real radio needs the section radio.rf_envelope in the profile's environment, for example "radio.rf_envelope": {"allowed_bands": [{"lo_hz": 2.40e9, "hi_hz": 2.48e9}], "max_gain_db": 0.0}"#,
+    ))
 }
 
 /// What a binding's document alone says (UR-5).
@@ -659,6 +685,7 @@ impl Provider for UhdRadio {
         if let Some(refused) = report.rejected.first() {
             return Err(rejected(format!("UR-12: {}", refused.reason)));
         }
+        check_rf_envelope(&self.description, &requested.constraints, &ctx.environment)?;
         // UR-6: the primary root is this device's.
         let root = ctx.time.primary_root();
         let epoch = match ctx.clocks.get(root).map(|d| d.kind) {
@@ -1742,6 +1769,9 @@ mod tests {
         }
         fn ref_locked(&self) -> Result<Option<bool>, crate::DeviceError> {
             self.inner.ref_locked()
+        }
+        fn lo_locked(&self, dir: crate::Dir, chan: usize) -> Result<Option<bool>, crate::DeviceError> {
+            self.inner.lo_locked(dir, chan)
         }
         fn apply(&self, dir: Dir, chan: usize, settings: &Settings) -> Result<crate::device::Applied, crate::DeviceError> {
             self.inner.apply(dir, chan, settings)

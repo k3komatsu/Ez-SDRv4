@@ -602,16 +602,17 @@ impl Tx {
             }
         }
         if let Some(k) = self.held_first() {
+            // UR-26, UR-42: due values go to the device as soon as they may, before the burst enters the window, so that the LO's lock has the burst's lead.
+            if !device.continues_at(k) {
+                match self.values_turn(clock, k, &device) {
+                    Values::Start => {}
+                    Values::Configure(generation) => return self.configure_turn(clock, k, generation),
+                    Values::Wait => return false,
+                }
+            }
             if k < window_cut {
                 // Continuations have no timed SOB; a new device burst must still
                 // have its device lead after waiting in the owner's queue.
-                if !device.continues_at(k) {
-                    match self.values_turn(clock, k, &device) {
-                        Values::Start => {}
-                        Values::Configure(generation) => return self.configure_turn(clock, k, generation),
-                        Values::Wait => return false,
-                    }
-                }
                 let held = self.take_held(k).expect("the first key");
                 let held = if device.continues_at(k) {
                     held
@@ -689,6 +690,8 @@ impl Tx {
         };
         let rate = core.mcr as f64 / clock.n as f64;
         let result = settings.configure_tx(&core, self.channels, self.k, rate);
+        // UR-42: an abandoned booking stays held, so that the halt that superseded it cancels it.
+        let abandoned = matches!(&result, Err(error) if error.abandoned());
         core.probe("tx_configure_before_mark", None);
         {
             let mut streams = lock(&core.streams);
@@ -698,7 +701,7 @@ impl Tx {
         let refused = {
             let mut streams = lock(&core.streams);
             let lost = core.is_lost();
-            streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost), lost)
+            streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost) || abandoned, lost)
         };
         // `refused` is the booking a failed configure leaves in the owner's hand. With a Stop queued or the device lost (`lost`, read in the completing section) the record is left to the halt, but the booking is
         // still reported below as `device_failed`, as before B2: the halt's `cancelled` does not take it, because it is no longer held.

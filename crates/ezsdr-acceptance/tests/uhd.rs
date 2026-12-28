@@ -497,7 +497,7 @@ fn uhd_59_a_default_session_configures_and_opens_nothing() {
 fn uhd_59_initial_values_are_applied_before_the_streamers_open() {
     // What a Session asks at connect is configured in prepare, ahead of the arm that opens the
     // streamers, and the streams start and send afterwards (UR-12, UR-13, UR-15).
-    let envelope = json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 999_000_000.0, "hi_hz": 1_001_000_000.0 }], "max_gain_db": 20.0, "tx_enabled": [true] } });
+    let envelope = json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 999_000_000.0, "hi_hz": 1_001_500_000.0 }], "max_gain_db": 20.0, "tx_enabled": [true] } });
     let requests = [
         ("radio.rx.c0.stream", Scalar::Int(0)),
         ("radio.rx.s0.sample_rate_hz", num(2.0e6)),
@@ -529,7 +529,7 @@ fn uhd_59_initial_values_are_applied_before_the_streamers_open() {
 fn uhd_59_a_named_selector_calls_the_device_as_the_unnamed_one() {
     // RM-28: the same Session on the same layout written plain and with names: the device sees the same
     // calls, none carrying a name, and the Manifest has the same clocks.
-    let envelope = json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 999_000_000.0, "hi_hz": 1_001_000_000.0 }], "max_gain_db": 20.0, "tx_enabled": [true, true] } });
+    let envelope = json!({ "radio.rf_envelope": { "allowed_bands": [{ "lo_hz": 999_000_000.0, "hi_hz": 1_001_500_000.0 }], "max_gain_db": 20.0, "tx_enabled": [true, true] } });
     let requests = [
         ("radio.rx.c1.stream", Scalar::Int(0)),
         ("radio.rx.s0.sample_rate_hz", num(2.0e6)),

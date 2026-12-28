@@ -513,7 +513,8 @@ impl UhdRig {
             let mut ctx = PrepareContext::testing(EventSource::Node { node: rid("radio") }, time.clone(), clocks.clone(), events.clone(), queue.clone(), Arc::new(Accepting));
             ctx.run = RunId::from_string("vh8-uhd".to_owned());
             ctx.class = ExecutionClass::Hardware;
-            ctx.environment = Arc::new(BTreeMap::new());
+            // UR-41: the UHD side needs an envelope; this one limits nothing.
+            ctx.environment = Arc::new(BTreeMap::from([(Namespace::parse("radio.rf_envelope").unwrap(), json!({ "allowed_bands": [{ "lo_hz": -1e11, "hi_hz": 1e11 }] }))]));
             ctx.inputs = Arc::new(inputs);
             ctx.links = ports.iter().map(|(port, link)| AttachedPort::new(Ident::parse("radio").unwrap(), Ident::parse(port).unwrap(), Endpoint::StreamOut(link.clone()))).collect();
             ctx.host_budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, 5_000_000_000)).unwrap();

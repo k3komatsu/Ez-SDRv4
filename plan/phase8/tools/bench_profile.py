@@ -5,7 +5,7 @@
 Each --device is `<UHD args>:<board>` (slot A of that device, both directions); two --device give an N = 2 Bundle (device 0 first). The
 two --device set `clock_source`/`time_source` to `--source0` (default `internal`: device 0 is the reference) then `external` (UR-5c). The
 recorder takes `rx0_sc16`, as the default profile does (#74 S4; `crates/ezsdr-server/src/catalogue.rs` `default_profile`). The RF envelope
-allows 999-1001 MHz only and `--max-tx-gain-db` (default 0 dB) as the highest transmit gain: the owner raises it at the bench, never this file.
+allows 999-1001 MHz only (rates up to 2 MS/s, RM-19 judges the centre and half the rate on each side) and `--max-tx-gain-db` (default 0 dB) as the highest transmit gain: the owner raises it at the bench, never this file.
 The UHD Module version and the selector shape are those of `ssh-drop-driver.py` and `tests/common/mod.rs` `bench_profile`.
 """
 

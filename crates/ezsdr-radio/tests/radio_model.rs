@@ -58,6 +58,8 @@ fn tx_values(channels: usize, frequency_hz: f64, gain_db: f64) -> Vec<(&'static 
     {
         values.extend([(stream, Value::from(0_i64)), (frequency, Value::num(frequency_hz).unwrap()), (gain, Value::num(gain_db).unwrap()), (antenna, Value::from("TX/RX".to_owned()))]);
     }
+    // A rate of 0 radiates at the carrier only, so these cases judge the carrier; the width has its own cases (`rm_19_the_range_a_channel_radiates_is_judged`).
+    values.push(("radio.tx.s0.sample_rate_hz", Value::num(0.0).unwrap()));
     values
 }
 
@@ -364,7 +366,7 @@ fn rm_19_a_prepare_violation_records_no_requested_and_names_the_reported_value()
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].key.as_ref().unwrap().as_str(), "radio.tx.c0.frequency_hz");
     assert!(violations[0].requested.is_none(), "{violations:?}");
-    assert!(violations[0].reason.contains("2600000000 Hz is in no allowed band"), "{}", violations[0].reason);
+    assert!(violations[0].reason.contains("transmit channel 0 at 2.6 GHz radiates from 2.6 to 2.6 GHz; allowed is 2.4 to 2.5 GHz: use a centre of at most 2.5 GHz"), "{}", violations[0].reason);
 
     let high_gain = radio_configuration(&tx_values(1, 2_450_000_000.0, 25.0));
     let violations = run_check(base_rf_envelope(), &high_gain, &empty, CheckStage::Prepare);
@@ -783,4 +785,168 @@ fn rm_14_the_on_time_refusal_rounds_the_lateness_up_to_the_microsecond() {
     for (late_ns, ms) in [(1, "0.001"), (1_000, "0.001"), (1_001, "0.002"), (1_000_000, "1.000")] {
         assert!(ezsdr_radio::staging::on_time_refusal(late_ns).contains(&format!("the radio is {ms} ms too late")), "{late_ns}");
     }
+}
+
+/// One transmit channel in stream 0 at `frequency_hz`, at `rate_hz` when given.
+fn radiating(frequency_hz: f64, rate_hz: Option<f64>) -> BTreeMap<Ident, BTreeMap<Key, Value>> {
+    let mut values = vec![("radio.tx.c0.stream", Value::from(0_i64)), ("radio.tx.c0.frequency_hz", Value::num(frequency_hz).unwrap())];
+    if let Some(rate) = rate_hz {
+        values.push(("radio.tx.s0.sample_rate_hz", Value::num(rate).unwrap()));
+    }
+    radio_configuration(&values)
+}
+
+fn bands(ends: &[(f64, f64)]) -> JsonValue {
+    json!({ "allowed_bands": ends.iter().map(|(lo, hi)| json!({"lo_hz": lo, "hi_hz": hi})).collect::<Vec<_>>() })
+}
+
+fn reasons(section: JsonValue, configuration: &BTreeMap<Ident, BTreeMap<Key, Value>>, stage: CheckStage) -> Vec<String> {
+    let empty = BTreeMap::new();
+    let (effective, proposed) = if stage == CheckStage::Runtime { (&empty, configuration) } else { (configuration, &empty) };
+    run_check(section, effective, proposed, stage).into_iter().map(|violation| violation.reason).collect()
+}
+
+#[test]
+fn rm_19_the_range_a_channel_radiates_is_judged() {
+    let ism = || bands(&[(2.4e9, 2.48e9)]);
+    for stage in [CheckStage::Validate, CheckStage::Prepare, CheckStage::Runtime] {
+        // Exactly on each edge.
+        assert!(reasons(ism(), &radiating(2.47e9, Some(20e6)), stage).is_empty(), "{stage:?}");
+        assert!(reasons(ism(), &radiating(2.41e9, Some(20e6)), stage).is_empty(), "{stage:?}");
+        // The upper end alone leaves the band; the carrier is inside it.
+        assert_eq!(
+            reasons(ism(), &radiating(2.48e9, Some(20e6)), stage),
+            ["RM-19: radio: transmit channel 0 at 2.48 GHz and 20 MS/s radiates from 2.47 to 2.49 GHz; allowed is 2.4 to 2.48 GHz: use a centre of at most 2.47 GHz"],
+            "{stage:?}"
+        );
+        assert_eq!(
+            reasons(ism(), &radiating(2.4e9, Some(1e6)), stage),
+            ["RM-19: radio: transmit channel 0 at 2.4 GHz and 1 MS/s radiates from 2.3995 to 2.4005 GHz; allowed is 2.4 to 2.48 GHz: use a centre of at least 2.4005 GHz"],
+            "{stage:?}"
+        );
+        // Wider than every band: no centre is offered.
+        assert_eq!(
+            reasons(ism(), &radiating(2.44e9, Some(100e6)), stage),
+            ["RM-19: radio: transmit channel 0 at 2.44 GHz and 100 MS/s radiates from 2.39 to 2.49 GHz; allowed is 2.4 to 2.48 GHz: no allowed band is 100 MHz wide: use a lower rate"],
+            "{stage:?}"
+        );
+        // Two bands that touch or overlap count as one, in either order; a gap between them does not.
+        for touching in [bands(&[(2.44e9, 2.48e9), (2.4e9, 2.44e9)]), bands(&[(2.4e9, 2.45e9), (2.43e9, 2.48e9)])] {
+            assert!(reasons(touching, &radiating(2.44e9, Some(20e6)), stage).is_empty(), "{stage:?}");
+        }
+        assert_eq!(
+            reasons(bands(&[(2.4e9, 2.439e9), (2.441e9, 2.48e9)]), &radiating(2.44e9, Some(20e6)), stage),
+            ["RM-19: radio: transmit channel 0 at 2.44 GHz and 20 MS/s radiates from 2.43 to 2.45 GHz; allowed is 2.4 to 2.439 GHz and 2.441 to 2.48 GHz: use a centre of at most 2.429 GHz"],
+            "{stage:?}"
+        );
+    }
+    // Two channels of one stream take its one rate; the refusal names the channel that is out.
+    let two = radio_configuration(&[
+        ("radio.tx.c0.stream", Value::from(0_i64)),
+        ("radio.tx.c0.frequency_hz", Value::num(2.44e9).unwrap()),
+        ("radio.tx.c1.stream", Value::from(0_i64)),
+        ("radio.tx.c1.frequency_hz", Value::num(2.475e9).unwrap()),
+        ("radio.tx.s0.sample_rate_hz", Value::num(20e6).unwrap()),
+    ]);
+    let refused = reasons(ism(), &two, CheckStage::Prepare);
+    assert!(refused.len() == 1 && refused[0].contains("transmit channel 1 at 2.475 GHz and 20 MS/s"), "{refused:?}");
+}
+
+#[test]
+fn rm_19_a_rate_the_configuration_lacks_does_not_pass_silently() {
+    // At `validate` the configuration holds only what the Spec wrote, so the carrier is judged and `prepare` judges the width; later a missing rate is refused.
+    let ism = || bands(&[(2.4e9, 2.48e9)]);
+    assert!(reasons(ism(), &radiating(2.48e9, None), CheckStage::Validate).is_empty());
+    assert_eq!(reasons(ism(), &radiating(2.49e9, None), CheckStage::Validate).len(), 1);
+    for stage in [CheckStage::Prepare, CheckStage::Runtime] {
+        assert_eq!(
+            reasons(ism(), &radiating(2.44e9, None), stage),
+            ["RM-19: radio: transmit channel 0: radio.tx.s0.sample_rate_hz is not in the configuration, so the range it radiates is unknown"],
+            "{stage:?}"
+        );
+    }
+}
+
+#[test]
+fn rm_19_a_rate_that_is_no_rate_is_a_violation_of_its_own_key() {
+    for rate in [Value::num(-10e9).unwrap(), Value::from("20e6".to_owned()), Value::from(true)] {
+        let mut configuration = radiating(5e9, None);
+        configuration.values_mut().for_each(|values| drop(values.insert(Key::parse("radio.tx.s0.sample_rate_hz").unwrap(), rate.clone())));
+        for stage in [CheckStage::Validate, CheckStage::Prepare] {
+            let violations = run_check(bands(&[(2.4e9, 2.48e9)]), &configuration, &BTreeMap::new(), stage);
+            assert_eq!(violations.len(), 1, "{rate} {stage:?}: {violations:?}");
+            assert_eq!(violations[0].key.as_ref().unwrap().as_str(), "radio.tx.s0.sample_rate_hz");
+        }
+    }
+}
+
+/// The frequency a refusal offers, in Hz.
+fn offered(reason: &str) -> Option<f64> {
+    let rest = reason.split_once("use a centre of at ")?.1;
+    let mut words = rest.split_whitespace().skip(1);
+    let value: f64 = words.next()?.parse().unwrap();
+    Some(format!("{value}e{}", if words.next()?.starts_with("GHz") { 9 } else { 6 }).parse().unwrap())
+}
+
+#[test]
+fn rm_19_the_offered_centre_fits_when_typed_back() {
+    for (lo, hi) in [(2.4e9, 2.48e9), (999e6, 1001e6), (2_400_000_000.3, 2_480_000_000.7), (100e6, 400e6)] {
+        for rate in [1e6, 2e6, 19.5e6, 200e6 / 3.0, 200e6 / 7.0, 200e6 / 9.0, 12.5e6] {
+            if rate > hi - lo - 2.0 {
+                continue;
+            }
+            for asked in [lo - 30e6, hi + 30e6] {
+                let refused = reasons(bands(&[(lo, hi)]), &radiating(asked, Some(rate)), CheckStage::Prepare);
+                let centre = offered(&refused[0]).unwrap_or_else(|| panic!("{refused:?}"));
+                let again = reasons(bands(&[(lo, hi)]), &radiating(centre, Some(rate)), CheckStage::Prepare);
+                assert!(again.is_empty(), "{lo} {hi} {rate}: {centre}: {again:?}");
+                assert!(!refused[0].contains("or a lower rate"), "a carrier outside every band: {refused:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rm_19_a_lower_rate_is_offered_only_where_one_helps() {
+    let ism = || bands(&[(2.4e9, 2.48e9)]);
+    let one = |frequency, rate| reasons(ism(), &radiating(frequency, Some(rate)), CheckStage::Prepare).remove(0);
+    assert!(one(2.479e9, 20e6).ends_with("use a centre of at most 2.47 GHz or a lower rate"));
+    assert!(one(2.48e9, 20e6).ends_with("use a centre of at most 2.47 GHz"), "on the edge no rate fits");
+    assert!(one(2.44e9, 100e6).ends_with("no allowed band is 100 MHz wide: use a lower rate"));
+    assert!(one(1e9, 100e6).ends_with("no allowed band is 100 MHz wide: use a lower rate and a centre inside a band"));
+}
+
+#[test]
+fn rm_19_what_lies_below_0_hz_comes_out_above_it() {
+    let base = || bands(&[(0.0, 30e6)]);
+    for frequency in [0.0, 0.2e6, -0.2e6] {
+        assert!(reasons(base(), &radiating(frequency, Some(1e6)), CheckStage::Prepare).is_empty(), "{frequency}");
+    }
+    assert!(reasons(base(), &radiating(0.0, Some(60e6)), CheckStage::Prepare).is_empty());
+    assert!(reasons(base(), &radiating(0.0, Some(62e6)), CheckStage::Prepare)[0].contains("radiates from 0 to 31 MHz"));
+    // The fold takes the larger side.
+    assert!(reasons(base(), &radiating(-20e6, Some(62e6)), CheckStage::Prepare)[0].contains("radiates from 0 to 51 MHz"));
+    // A range that only touches 0 Hz or lies wholly below it folds too.
+    for frequency in [-0.5e6, -10e6] {
+        assert!(reasons(base(), &radiating(frequency, Some(1e6)), CheckStage::Prepare).is_empty(), "{frequency}");
+    }
+    assert!(reasons(base(), &radiating(-50e6, Some(2e6)), CheckStage::Prepare)[0].contains("radiates from 49 to 51 MHz"));
+    // 0 Hz is inside a band from 0, so a lower rate alone helps there.
+    assert!(reasons(base(), &radiating(0.0, Some(62e6)), CheckStage::Prepare)[0].ends_with("no allowed band is 62 MHz wide: use a lower rate"));
+    // What counts is where the carrier comes out.
+    assert!(reasons(base(), &radiating(-10e6, Some(62e6)), CheckStage::Prepare)[0].ends_with("no allowed band is 62 MHz wide: use a lower rate"));
+    // A band written from below 0 Hz is one from 0.
+    assert!(reasons(bands(&[(-1e6, 30e6)]), &radiating(40e6, Some(60e6)), CheckStage::Prepare)[0].contains("use a centre of at most 0 MHz"));
+}
+
+#[test]
+fn rm_19_bands_are_merged_exactly_in_any_order() {
+    // Out of order, and one inside another.
+    let nested = || bands(&[(2.44e9, 2.48e9), (2.4e9, 2.46e9), (2.41e9, 2.42e9)]);
+    assert!(reasons(nested(), &radiating(2.44e9, Some(80e6)), CheckStage::Prepare).is_empty());
+    let inside = || bands(&[(2.4e9, 2.48e9), (2.41e9, 2.42e9)]);
+    assert!(reasons(inside(), &radiating(2.47e9, Some(20e6)), CheckStage::Prepare).is_empty());
+    // A gap within the Kernel's tolerance is still a gap, at `validate` too.
+    let gap = bands(&[(2.4e9, 2.44e9), (2.44e9 + 1e-3, 2.48e9)]);
+    assert_eq!(reasons(gap, &radiating(2.44e9, Some(20e6)), CheckStage::Validate).len(), 1);
 }

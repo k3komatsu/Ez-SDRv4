@@ -1881,6 +1881,43 @@ fn ur_12_a_sim_section_refuses_a_usrp_connect_and_run_before_any_open() {
     }
 }
 
+#[test]
+fn ur_41_a_transmit_stream_without_the_envelope_refuses_a_usrp_connect_and_run_before_any_open() {
+    let temp = TempDir::new("ur41-no-envelope");
+    let mut profile = uhd_profile(&temp.0);
+    profile["environment"].as_object_mut().unwrap().remove("radio.rf_envelope");
+    let mut spec = receive_spec(10);
+    spec["resources"]["radio"]["requires"]["radio.tx.c0.stream"] = json!({ "kind": "eq", "value": 0 });
+    let run = Request::Run { spec, profile: Some(ezsdr_server::without_feeds(&profile)), inputs: Vec::new(), duration_ns: Some(1_000_000) };
+    let connect = Request::Connect { profile: Some(profile.clone()), initial: loopback(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
+    for request in [connect, run] {
+        let (mut server, opened) = fake_server(&temp.0);
+        let text = format!("{:?}", handle(&mut server, request, Vec::new()).reply);
+        assert!(text.contains("EA-7: radio: ") && text.contains("UR-41: a transmit channel of a real radio needs the section radio.rf_envelope"), "{text}");
+        assert_eq!(opened.load(Ordering::SeqCst), 0, "no device was opened");
+    }
+    // A simulated Session's child that names the radio opens none either.
+    let (mut server, opened) = fake_server(&temp.0);
+    ok(handle(&mut server, Request::Connect { profile: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    let mut spec = receive_spec(10);
+    spec["resources"]["radio"]["requires"]["radio.tx.c0.stream"] = json!({ "kind": "eq", "value": 0 });
+    let child = Request::RunChild { spec, profile: Some(ezsdr_server::without_feeds(&profile)), inputs: Vec::new(), duration_ns: Some(1_000_000) };
+    let text = format!("{:?}", handle(&mut server, child, Vec::new()).reply);
+    assert!(text.contains("UR-41: "), "{text}");
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "no device was opened");
+    // Nor does a child whose Spec does not parse, with the envelope or without.
+    for named in [profile.clone(), uhd_profile(&temp.0)] {
+        let child = Request::RunChild { spec: json!({}), profile: Some(ezsdr_server::without_feeds(&named)), inputs: Vec::new(), duration_ns: Some(1_000_000) };
+        assert_eq!(err(handle(&mut server, child, Vec::new())).kind, ErrorKind::Refused);
+        assert_eq!(opened.load(Ordering::SeqCst), 0, "no device was opened");
+    }
+    // Receive only needs none.
+    let (mut server, opened) = fake_server(&temp.0);
+    let reply = handle(&mut server, Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()).reply;
+    assert!(matches!(reply, Reply::Result(Response::Connected { .. })), "{reply:?}");
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
 fn status(server: &mut Server) -> (TimePoint, Rational, usize) {
     let Response::Status { now, root_rate, events, .. } = ok(handle(server, Request::Status {}, Vec::new())) else { panic!() };
     (now, root_rate, events)

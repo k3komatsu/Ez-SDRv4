@@ -36,11 +36,11 @@ BASE_S = 5e-3  # the baseline: the capture's first 5 ms, which must be as quiet 
 RUN = 8  # samples in a row over the threshold make an onset
 
 
-def profile(slots, replay, bench_dir, freq=1e9, tx=True):
+def profile(slots, replay, bench_dir, freq=1e9, tx=True, rate=2e6):
     layout = [f"0:{s}:{BOARD[s]}:0" for s in slots]
     selector = {"args": [ARGS], "id": "usrp", "rx": layout, "tx": layout if tx else [], "link_gbps": [10]}
     if replay:
-        selector["replay"] = True
+        selector["tx_replay"] = True
     return {
         "version": 1,
         "bindings": {
@@ -65,13 +65,13 @@ def profile(slots, replay, bench_dir, freq=1e9, tx=True):
         },
         "environment": {
             "ezsdr.time": {"class": "hardware", "start_lead_ns": 2000000000},
-            "radio.rf_envelope": {"allowed_bands": [{"lo_hz": freq - 1e6, "hi_hz": freq + 1e6}], "max_gain_db": 0.0, "tx_enabled": [True] * (len(slots) if tx else 0)},
+            "radio.rf_envelope": {"allowed_bands": [{"lo_hz": freq - max(rate, 2e6) / 2, "hi_hz": freq + max(rate, 2e6) / 2}], "max_gain_db": 0.0, "tx_enabled": [True] * (len(slots) if tx else 0)},
         },
     }
 
 
 def tone(channels, rate, length=4096):
-    # Whole cycles in the period, at most 500 kHz off the 1 GHz carrier (inside the 999-1001 MHz band) and at most rate/64; amplitude 0.5 (the bench's
+    # Whole cycles in the period, at most 500 kHz off the 1 GHz carrier (inside the envelope's band) and at most rate/64; amplitude 0.5 (the bench's
     # TX limit); the length is even (RM-13's alignment 2).
     cycles = max(1, min(length // 64, int(5e5 * length / rate)))
     k = np.arange(length)
@@ -109,7 +109,7 @@ def connect(a, rx_rate, tx=True):
     f = {c: a.freq for c in chans}
     rx = ezsdr.Stream(chans, sample_rate=rx_rate, frequency=f, gain={c: 0.0 for c in chans}, antenna={c: "RX2" for c in chans})  # the loopback lands on RX2
     txs = {0: ezsdr.Stream(chans, sample_rate=a.rate, frequency=f, gain={c: 0.0 for c in chans})} if tx else {}
-    return ezsdr.connect(profile(a.slots, not a.host, a.dir, a.freq, tx), runs_dir=os.path.join(a.dir, "runs"), rx={0: rx}, tx=txs)
+    return ezsdr.connect(profile(a.slots, not a.host, a.dir, a.freq, tx, a.rate), runs_dir=os.path.join(a.dir, "runs"), rx={0: rx}, tx=txs)
 
 
 def cmd_long(a):

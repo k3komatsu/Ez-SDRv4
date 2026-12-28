@@ -538,12 +538,22 @@ fn check_numbered_configuration(
                 let key = channel_key(false, *number, "frequency_hz");
                 match numeric(value) {
                     Some(frequency) => {
-                        if !envelope
-                            .allowed_bands
-                            .iter()
-                            .any(|band| (band.lo_hz <= frequency || tolerant && close(band.lo_hz, frequency)) && (frequency <= band.hi_hz || tolerant && close(band.hi_hz, frequency)))
-                        {
-                            push_numbered_violation(violations, check, fragment, &key, asked, format!("{frequency} Hz is in no allowed band"));
+                        // RM-19: what the channel radiates is its stream's rate wide. At `validate` the configuration holds what the Spec wrote, so an unwritten rate leaves the carrier to judge and `prepare` judges the width.
+                        let rate_key = keys::stream("tx", u32::try_from(stream).unwrap_or(u32::MAX));
+                        let rate = configuration.get(&Key::parse(&rate_key).expect("a declared Radio Model key is valid"));
+                        let refusal = match rate.map(numeric) {
+                            Some(Some(rate)) if rate.is_finite() && rate >= 0.0 => judge_range(envelope, *number, frequency, rate, tolerant),
+                            Some(_) => {
+                                let rate = rate.expect("matched Some");
+                                let key = Key::parse(&rate_key).expect("parsed above");
+                                push_numbered_violation(violations, check, fragment, &key, asked, format!("{rate_key} is not a number of samples a second that is 0 or more: {rate}"));
+                                None
+                            }
+                            None if tolerant => judge_range(envelope, *number, frequency, 0.0, tolerant),
+                            _ => Some(format!("transmit channel {number}: {rate_key} is not in the configuration, so the range it radiates is unknown")),
+                        };
+                        if let Some(detail) = refusal {
+                            push_numbered_violation(violations, check, fragment, &key, asked, detail);
                         }
                     }
                     None => push_numbered_violation(violations, check, fragment, &key, asked, format!("radio.tx.c{number}.frequency_hz is not a number: {value}")),
@@ -572,6 +582,73 @@ fn check_numbered_configuration(
         }
         check_channel_antenna(values, asked, envelope, fragment, check, (*is_rx, *number), violations);
     }
+}
+
+/// RM-19: `None` when what transmit channel `number` radiates, `frequency ± rate / 2` folded at 0 Hz, lies within one allowed band, bands that touch or overlap being one; else the refusal's detail.
+fn judge_range(envelope: &RfEnvelope, number: i64, frequency: f64, rate: f64, tolerant: bool) -> Option<String> {
+    let at_most = |a: f64, b: f64| a <= b || tolerant && close(a, b);
+    let mut sorted: Vec<(f64, f64)> = envelope.allowed_bands.iter().map(|band| (band.lo_hz, band.hi_hz)).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut bands: Vec<(f64, f64)> = Vec::new();
+    for (lo, hi) in sorted {
+        match bands.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => bands.push((lo, hi)),
+        }
+    }
+    let (mut low, mut high) = (frequency - rate / 2.0, frequency + rate / 2.0);
+    // A real output radiates |f|: what lies below 0 Hz comes out above it.
+    if low < 0.0 {
+        (low, high) = if high >= 0.0 { (0.0, high.max(-low)) } else { (-high, -low) };
+    }
+    if bands.iter().any(|&(lo, hi)| at_most(lo, low) && at_most(high, hi)) {
+        return None;
+    }
+    let allowed = if bands.is_empty() { "nothing".to_owned() } else { bands.iter().map(|&(lo, hi)| span_text(lo, hi)).collect::<Vec<_>>().join(" and ") };
+    let carrier = hz_text(frequency);
+    let at_rate = if rate > 0.0 { format!(" and {} MS/s", decimal(rate / 1e6)) } else { String::new() };
+    // The whole hertz at which the rate fits a band, so that the centre offered fits when typed back; the nearest to what was asked. A band from 0 Hz folds, so any centre down to 0 fits it.
+    let nearest = bands
+        .iter()
+        .filter_map(|&(lo, hi)| {
+            let (mut lowest, mut highest) = (if lo <= 0.0 { 0.0 } else { (lo + rate / 2.0).ceil() }, (hi - rate / 2.0).floor());
+            if lo > 0.0 && lowest - rate / 2.0 < lo {
+                lowest += 1.0;
+            }
+            if highest + rate / 2.0 > hi {
+                highest -= 1.0;
+            }
+            (lowest <= highest).then_some((lowest, highest))
+        })
+        .min_by(|a, b| (frequency - frequency.clamp(a.0, a.1)).abs().total_cmp(&(frequency - frequency.clamp(b.0, b.1)).abs()));
+    // A lower rate helps only a carrier that lies inside a band already.
+    let radiated = frequency.abs();
+    let inside = bands.iter().any(|&(lo, hi)| (lo < radiated || lo <= 0.0 && radiated == 0.0) && radiated < hi);
+    let remedy = match nearest {
+        Some((lowest, highest)) => {
+            let centre = if frequency > highest { format!("at most {}", hz_text(highest)) } else { format!("at least {}", hz_text(lowest)) };
+            format!("use a centre of {centre}{}", if rate > 0.0 && inside { " or a lower rate" } else { "" })
+        }
+        None if bands.is_empty() => "add a band".to_owned(),
+        None => format!("no allowed band is {} wide: use a lower rate{}", hz_text(rate), if inside { "" } else { " and a centre inside a band" }),
+    };
+    Some(format!("transmit channel {number} at {carrier}{at_rate} radiates from {}; allowed is {allowed}: {remedy}", span_text(low, high)))
+}
+
+/// `value` to nine decimals, without the trailing zeros.
+fn decimal(value: f64) -> String {
+    format!("{value:.9}").trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// `2.4 GHz`, or `999 MHz` below 1 GHz: how a refusal names a frequency.
+pub fn hz_text(hz: f64) -> String {
+    if hz.abs() >= 1e9 { format!("{} GHz", decimal(hz / 1e9)) } else { format!("{} MHz", decimal(hz / 1e6)) }
+}
+
+/// `2.4 to 2.48 GHz`: the unit of the larger end, written once.
+fn span_text(lo: f64, hi: f64) -> String {
+    let (scale, unit) = if lo.abs().max(hi.abs()) >= 1e9 { (1e9, "GHz") } else { (1e6, "MHz") };
+    format!("{} to {} {unit}", decimal(lo / scale), decimal(hi / scale))
 }
 
 /// `channel` is the channel's direction (`true` for receive) and number.

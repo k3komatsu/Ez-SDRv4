@@ -56,6 +56,7 @@ impl Device for Logged {
         time_last_pps() -> Result<i64, DeviceError>;
         set_time_next_pps(ticks: i64) -> Result<(), DeviceError>;
         ref_locked() -> Result<Option<bool>, DeviceError>;
+        lo_locked(dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError>;
         apply(dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError>;
         rx_open(stream: usize, channels: &[usize]) -> Result<(), DeviceError>;
         rx_start(stream: usize, at: i64) -> Result<(), DeviceError>;
@@ -130,6 +131,7 @@ impl Device for Held {
         time_last_pps() -> Result<i64, DeviceError>;
         set_time_next_pps(ticks: i64) -> Result<(), DeviceError>;
         ref_locked() -> Result<Option<bool>, DeviceError>;
+        lo_locked(dir: Dir, chan: usize) -> Result<Option<bool>, DeviceError>;
         apply(dir: Dir, chan: usize, s: &Settings) -> Result<Applied, DeviceError>;
         rx_open(stream: usize, channels: &[usize]) -> Result<(), DeviceError>;
         rx_start(stream: usize, at: i64) -> Result<(), DeviceError>;
@@ -201,7 +203,7 @@ pub fn run(open: &dyn Fn() -> Arc<dyn Device>, cell: Cell) -> Option<Ran> {
     let device = Logged::new(open());
     let dir = TempDir::new();
     // A receive-only Run declares no transmit channel, and so needs no RF envelope.
-    let environment = if cell.burst { bench_envelope(&*device) } else { json!({}) };
+    let environment = if cell.burst { bench_envelope_at(&*device, MCR as f64 / cell.decimation as f64) } else { json!({}) };
     let mut profile = bench_profile(&*device, &dir, json!({ "rx_replay": cell.replay, "block_len": cell.block_len }), environment, true);
     let selector = &mut profile["bindings"]["radio"]["selector"];
     for (dir, keep) in [("rx", cell.ports), ("tx", usize::from(cell.burst))] {

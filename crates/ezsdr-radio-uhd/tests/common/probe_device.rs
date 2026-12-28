@@ -620,6 +620,9 @@ impl Device for ProbeDevice {
     fn ref_locked(&self) -> Result<Option<bool>, DeviceError> {
         self.inner.ref_locked()
     }
+    fn lo_locked(&self, dir: ezsdr_radio_uhd::Dir, chan: usize) -> Result<Option<bool>, ezsdr_radio_uhd::DeviceError> {
+        self.inner.lo_locked(dir, chan)
+    }
     fn apply(&self, dir: Dir, chan: usize, settings: &Settings) -> Result<Applied, DeviceError> {
         let count = self.untimed_applies.fetch_add(1, Ordering::AcqRel) + 1;
         let hook = self.before_untimed_apply.lock().unwrap().take();

@@ -695,7 +695,7 @@ fn tx_session(device: Arc<dyn Device>, dir: &TempDir) -> Run {
 
 /// A transmit Session whose transmit sample rate is asked at connect (`None`: the profile's own rate).
 fn tx_session_at(device: Arc<dyn Device>, dir: &TempDir, rate: Option<f64>) -> Run {
-    let envelope = bench_envelope(&*device);
+    let envelope = bench_envelope_at(&*device, rate.unwrap_or(2e6).max(2e6));
     let profile = bench_profile(&*device, dir, serde_json::json!({}), envelope, true);
     n47s5::transmit_run(&profile, device, rate)
 }
@@ -1956,7 +1956,7 @@ fn hw_txp_b0_send_sizes() {
         let probe = Arc::new(probe_device::ProbeDevice::new(inner));
         let dir = TempDir::new();
         // Gain 0 dB and the rate are asked at connect (note 47 stage 2).
-        let profile = bench_profile(&*probe, &dir, serde_json::json!({}), bench_envelope(&*probe), true);
+        let profile = bench_profile(&*probe, &dir, serde_json::json!({}), bench_envelope_at(&*probe, rate), true);
         let initial = with_initial(
             rx0_tx0(&profile),
             &[("radio.tx.c0.gain_db", ezsdr_kernel::spec::Scalar::try_from(0.0).unwrap()), ("radio.tx.s0.sample_rate_hz", ezsdr_kernel::spec::Scalar::try_from(rate).unwrap())],
@@ -4294,7 +4294,7 @@ fn hw_c7_late_start() {
         };
         let failures = common::c7_cells::run_bench(
             device.clone(),
-            &|dir| bench_profile(&*device, dir, serde_json::json!({ "record_rows_per_kind": 100_000 }), bench_envelope(&*device), true),
+            &|dir| bench_profile(&*device, dir, serde_json::json!({ "record_rows_per_kind": 100_000 }), bench_envelope_at(&*device, common::c7_cells::RATES[1]), true),
             &board_label,
             common::c7::Mode::LateStart,
             common::c7::HW_PERIOD_US,
@@ -4322,7 +4322,7 @@ fn hw_c7_starved() {
         };
         let failures = common::c7_cells::run_bench(
             device.clone(),
-            &|dir| bench_profile(&*device, dir, serde_json::json!({ "record_rows_per_kind": 100_000 }), bench_envelope(&*device), true),
+            &|dir| bench_profile(&*device, dir, serde_json::json!({ "record_rows_per_kind": 100_000 }), bench_envelope_at(&*device, common::c7_cells::RATES[1]), true),
             &board_label,
             common::c7::Mode::Starved,
             common::c7::HW_PERIOD_US,
