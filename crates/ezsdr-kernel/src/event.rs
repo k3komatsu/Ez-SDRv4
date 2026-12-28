@@ -59,7 +59,7 @@ impl EventKind {
     /// A DataLink policy refused or discarded a block (SC-20a).
     pub const LINK_BACKPRESSURE: &'static str = "ezsdr.LINK_BACKPRESSURE";
     /// A `RelativeBudget` the Kernel defines was exceeded (TM-15).
-    pub const PROCESSOR_DEADLINE_MISS: &'static str = "ezsdr.PROCESSOR_DEADLINE_MISS";
+    pub const COMPONENT_DEADLINE_MISS: &'static str = "ezsdr.COMPONENT_DEADLINE_MISS";
     /// Vision §35 states in as many words that this is a Kernel policy (RS-27).
     pub const DEVICE_LOST: &'static str = "ezsdr.DEVICE_LOST";
     /// The stepping loop failed to quiesce (MA-30).
@@ -100,7 +100,7 @@ impl EventKind {
             EventKind::EVENTS_DROPPED,
             EventKind::EVENTS_OMITTED,
             EventKind::LINK_BACKPRESSURE,
-            EventKind::PROCESSOR_DEADLINE_MISS,
+            EventKind::COMPONENT_DEADLINE_MISS,
             EventKind::DEVICE_LOST,
             EventKind::STEP_LIVELOCK,
             EventKind::COMPONENT_ACTION_REFUSED,
@@ -141,7 +141,7 @@ pub enum EventSource {
         island: IslandId,
     },
     /// One graph component, by the Island that places it: the source of a per-component
-    /// event such as `PROCESSOR_DEADLINE_MISS`, so RS-34a bounds each component's row on its own
+    /// event such as `COMPONENT_DEADLINE_MISS`, so RS-34a bounds each component's row on its own
     /// (RS-31, RS-32).
     Component {
         /// The Island that places the component (MA-39).
@@ -236,40 +236,40 @@ pub struct Event {
 /// on the control path only (RS-32).
 pub const HOT_PAYLOAD_BYTES: usize = 32;
 
-/// The length of [`ProcessorDeadlineMissPayload`]'s hot-path form (RS-32).
-const PROCESSOR_DEADLINE_MISS_HOT_BYTES: usize = 16;
+/// The length of [`ComponentDeadlineMissPayload`]'s hot-path form (RS-32).
+const COMPONENT_DEADLINE_MISS_HOT_BYTES: usize = 16;
 
-/// `ezsdr.PROCESSOR_DEADLINE_MISS`'s payload: the component's declared budget and the time its
+/// `ezsdr.COMPONENT_DEADLINE_MISS`'s payload: the component's declared budget and the time its
 /// `step` took, both in host nanoseconds. The component is the event's source, so it is not
 /// repeated here (RS-27, RS-32, TM-15).
 ///
 /// Rule: RS-27, RS-32.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProcessorDeadlineMissPayload {
+pub struct ComponentDeadlineMissPayload {
     /// The budget the component declared, in nanoseconds of `host.monotonic` (TM-15).
     pub budget_ns: u64,
     /// How long the `step` took, in nanoseconds of `host.monotonic`.
     pub elapsed_ns: u64,
 }
 
-impl ProcessorDeadlineMissPayload {
+impl ComponentDeadlineMissPayload {
     /// The hot-path form: `budget_ns` then `elapsed_ns`, each a little-endian u64 (RS-32).
-    pub fn to_hot(&self) -> [u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES] {
-        let mut out = [0; PROCESSOR_DEADLINE_MISS_HOT_BYTES];
+    pub fn to_hot(&self) -> [u8; COMPONENT_DEADLINE_MISS_HOT_BYTES] {
+        let mut out = [0; COMPONENT_DEADLINE_MISS_HOT_BYTES];
         out[..8].copy_from_slice(&self.budget_ns.to_le_bytes());
         out[8..].copy_from_slice(&self.elapsed_ns.to_le_bytes());
         out
     }
 
     /// Reads the hot-path form, refusing another length (RS-32).
-    pub fn from_hot(bytes: &[u8]) -> Result<ProcessorDeadlineMissPayload, String> {
-        let bytes: &[u8; PROCESSOR_DEADLINE_MISS_HOT_BYTES] = bytes.try_into().map_err(|_| format!("RS-32: the hot-path form is {PROCESSOR_DEADLINE_MISS_HOT_BYTES} bytes, not {}", bytes.len()))?;
-        Ok(ProcessorDeadlineMissPayload { budget_ns: u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")), elapsed_ns: u64::from_le_bytes(bytes[8..].try_into().expect("eight bytes")) })
+    pub fn from_hot(bytes: &[u8]) -> Result<ComponentDeadlineMissPayload, String> {
+        let bytes: &[u8; COMPONENT_DEADLINE_MISS_HOT_BYTES] = bytes.try_into().map_err(|_| format!("RS-32: the hot-path form is {COMPONENT_DEADLINE_MISS_HOT_BYTES} bytes, not {}", bytes.len()))?;
+        Ok(ComponentDeadlineMissPayload { budget_ns: u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes")), elapsed_ns: u64::from_le_bytes(bytes[8..].try_into().expect("eight bytes")) })
     }
 
     /// Reads a delivered event's payload, the named object (RS-32b, RS-32d).
-    pub fn from_payload(payload: &serde_json::Value) -> Result<ProcessorDeadlineMissPayload, String> {
+    pub fn from_payload(payload: &serde_json::Value) -> Result<ComponentDeadlineMissPayload, String> {
         if !payload.is_object() {
             return Err("RS-32b: a payload is an object".to_owned());
         }
@@ -277,9 +277,9 @@ impl ProcessorDeadlineMissPayload {
     }
 }
 
-/// `PROCESSOR_DEADLINE_MISS`'s hot-path decoder (RS-32d).
+/// `COMPONENT_DEADLINE_MISS`'s hot-path decoder (RS-32d).
 pub(crate) fn decode_deadline_miss(bytes: &[u8]) -> Result<serde_json::Value, String> {
-    ProcessorDeadlineMissPayload::from_hot(bytes).and_then(|payload| serde_json::to_value(payload).map_err(|error| error.to_string()))
+    ComponentDeadlineMissPayload::from_hot(bytes).and_then(|payload| serde_json::to_value(payload).map_err(|error| error.to_string()))
 }
 
 /// `COMPONENT_ACTION_REFUSED`'s hot-path decoder (RS-32d).
@@ -1291,7 +1291,7 @@ impl WaveformRef {
     }
 }
 
-/// The closed Kernel Action set: what a Reactor emits into the real-time path.
+/// The closed Kernel Action set: what a component emits into the real-time path.
 /// Adding a member is a Kernel major.
 ///
 /// Every timed Action names its instant with an `AbsoluteDeadline`, which Vision
@@ -1747,7 +1747,7 @@ mod tests {
         for lookalike in ["ezsdr.dispatch_x", "ezsdr.dispatc", "ezsdr.dispatch.", "ezsdr.input", ""] {
             assert!(!is_frozen_dispatch_refusal(refused, &hot(lookalike)), "{lookalike:?}");
         }
-        assert!(!is_frozen_dispatch_refusal(EventKind::PROCESSOR_DEADLINE_MISS, &hot("ezsdr.dispatch")), "another kind with the same bytes");
+        assert!(!is_frozen_dispatch_refusal(EventKind::COMPONENT_DEADLINE_MISS, &hot("ezsdr.dispatch")), "another kind with the same bytes");
         let exact = hot("ezsdr.dispatch");
         assert!(!is_frozen_dispatch_refusal(refused, &exact[..31]) && !is_frozen_dispatch_refusal(refused, &exact[..14]), "a short body is not the layout `from_hot` reads");
         let mut junk = exact;
@@ -1767,7 +1767,7 @@ mod tests {
         // Two budgeted components of one Island: each pair has its own counter row, so each has its own N (RS-34a).
         let island = crate::id::IslandId::local(0);
         let component = |name: &str| EventSource::Component { island, component: Ident::parse(name).expect("an Ident") };
-        let miss = kind(EventKind::PROCESSOR_DEADLINE_MISS);
+        let miss = kind(EventKind::COMPONENT_DEADLINE_MISS);
         let c = collector_of(&[(component("a"), miss.clone()), (component("b"), miss.clone())], 8);
         let (row_a, row_b) = (row_of(&c, &component("a"), &miss), row_of(&c, &component("b"), &miss));
         assert_ne!(row_a, row_b, "one row per component");
@@ -1777,7 +1777,7 @@ mod tests {
         assert_eq!(b.admit(row_b, None, false), DELIVER, "B's first body is delivered although A's row is full");
         assert_eq!(b.omitted(row_b), 0);
         let notice = c.omitted_notice(row_a, t(7)).event;
-        assert_eq!(notice.payload, serde_json::json!({ "source": component("a"), "kind": EventKind::PROCESSOR_DEADLINE_MISS }), "the notice names A's row");
+        assert_eq!(notice.payload, serde_json::json!({ "source": component("a"), "kind": EventKind::COMPONENT_DEADLINE_MISS }), "the notice names A's row");
     }
 
     /// How many of the delivered bodies were credited to `row`.

@@ -31,7 +31,7 @@ pub(crate) use log::SessionLog;
 
 /// The Session action envelope: a closed set, and **not** the Kernel Action set.
 ///
-/// The Kernel's Actions are what a Reactor emits into the real-time path, while a
+/// The Kernel's Actions are what a component emits into the real-time path, while a
 /// lifecycle operation or a recorder request is a control-path act with no real-time
 /// meaning. Each Session Action compiles to zero or more Kernel Actions, or to a
 /// Run operation.

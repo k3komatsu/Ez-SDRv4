@@ -1,4 +1,4 @@
-//! The Mini Reactive Radio's Reactor (Vision §67 Phase 5, §58 #9): a component that
+//! The Mini Reactive Radio's responder (Vision §67 Phase 5, §58 #9): a component that
 //! hears a PING on its receive port and answers with a timed PONG.
 //!
 //! It is application logic, so it speaks only the Kernel contract and the native
@@ -204,7 +204,7 @@ pub(crate) fn input_ref(ctx: &ComponentContext, hash: ContentHash, id: &str) -> 
 }
 
 /// A `TxBurst` of `waveform` at `target`, `turnaround_ns` after `heard`: the turnaround is rescaled from `host.monotonic` into `heard`'s clock and rounded up to a whole sample (the responder's rule; the
-/// PDU chain's Reactor uses it too). `who` prefixes an error.
+/// PDU chain's answering component uses it too). `who` prefixes an error.
 pub(crate) fn timed_burst(who: &str, clocks: &ClockRegistry, heard: TimePoint, turnaround_ns: i64, target: &Target, waveform: WaveformRef, late_policy: LatePolicy) -> Result<Action, ModuleError> {
     let rejected = |error| ModuleError::rejected(format!("{who}: {error}"));
     let clock = heard.domain();

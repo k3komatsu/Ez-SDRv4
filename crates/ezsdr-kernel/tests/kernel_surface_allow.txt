@@ -208,7 +208,7 @@ event::EventHandle = counters
 event::EventSink = Event envelope
 event::CounterRow = counters
 event::HOT_PAYLOAD_BYTES = NEW: RS-32's inline payload limit, an in-process constant with no schema.
-event::ProcessorDeadlineMissPayload = NEW: RS-27's payload of the Kernel's own PROCESSOR_DEADLINE_MISS (TM-15), 16 bytes on the hot path (RS-32), with its schema.
+event::ComponentDeadlineMissPayload = NEW: RS-27's payload of the Kernel's own COMPONENT_DEADLINE_MISS (TM-15), 16 bytes on the hot path (RS-32), with its schema.
 event::ComponentActionRefusedPayload = NEW: RS-27's payload of the Kernel's own COMPONENT_ACTION_REFUSED (NX-6), 32 bytes on the hot path (RS-32c), with its schema.
 policy::EventKindDecl = NEW: RS-28 puts a kind's default reaction where the kind is registered, not in the Kernel.
 policy::HotDecoder = NEW: RS-32d's decoder of a hot-path record, registered with its kind, so a Vocabulary names its bytes without a Kernel change.
@@ -225,7 +225,7 @@ module_api::Dispatched = NEW: MA-14: what `recv` hands a Module, carrying the Ac
 module_api::WaveformKeeper = NEW: RS-44d's receiver of the waveforms a Run keeps, given by the runtime, so that the Kernel names no file.
 module_api::KeptWaveform = NEW: RS-44d's one kept waveform with its answer (`written` or `failed`), which the keeper owes the record.
 module_api::GeneratedWaveform = NEW: RS-44b's bytes of a waveform a component generated, shared and hashed at most once, which MA-14a's `submit_generated` carries.
-module_api::ActionSubmitter = NEW: MA-14a's outbound handle, without which a Reactor has no way to emit an Action.
+module_api::ActionSubmitter = NEW: MA-14a's outbound handle, without which a component has no way to emit an Action.
 
 # --- manifest (audit §13 `spec/binding`) -------------------------------------
 manifest::Manifest = Manifest envelope
@@ -275,7 +275,6 @@ module_api::KERNEL_API = ModuleId+version
 module_api::Version = ModuleId+version
 module_api::VersionReq = ModuleId+version
 module_api::ComponentDescriptor = ComponentDescriptor
-module_api::ComponentKind = NEW: MA-36 separates a Processor from a Reactor, which MA-14a's submitter exists for.
 module_api::ComponentImpl = impl hash}
 module_api::ComponentRequires = NEW: MA-36's requirements-only half, with the placement left in the BindingProfile.
 module_api::ComponentTiming = timing

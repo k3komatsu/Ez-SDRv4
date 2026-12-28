@@ -1,7 +1,7 @@
 {
   "$defs": {
     "Reaction": {
-      "description": "One of exactly four reactions. It is a table: there is no expression language\nand no rules engine, and logic that needs conditions belongs in a Reactor or in\nclient orchestration.\n\nRule: RS-26.",
+      "description": "One of exactly four reactions. It is a table: there is no expression language\nand no rules engine, and logic that needs conditions belongs in a component or in\nclient orchestration.\n\nRule: RS-26.",
       "oneOf": [
         {
           "const": "continue",

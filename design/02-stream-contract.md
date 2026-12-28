@@ -188,7 +188,7 @@ impl ContinuityBuilder {
   *Test:* `sc_33_a_stream_block_keeps_its_flags` and `sc_33_a_non_stream_block_is_refused_a_gap_or_burst_flag`, `sc_33_omitted_is_refused_outside_a_sample_stream`; none named for a contract's Vocabulary spec defining `first_sample_time`, `len` and `direction`.
 
 - **SC-34** A block of `ezsdr.pdu.bytes` is one PDU: `len` is its octets (at least 1, SC-10), `channels` is 1, `valid` is the full mask and `flags` is empty. `first_sample_time` is the instant the PDU refers to, in any domain the Run's Authority governs (TM-16a); for a PDU decoded from reception it is the instant of its first sample on that SampleClock. `direction` is `Rx` for a PDU from reception and `Tx` for one going to transmission, as its producer states. The constructor refuses a PDU block with another `channels`, `valid` or `flags`. No rule of SC-12, SC-13, SC-13a or SC-23…SC-32 applies to a PDU, and the PDUs of one link carry no order and no uniqueness on `first_sample_time`. A drop-class link carrying PDUs counts one dropped block per PDU (`DropCarry.blocks`, `LinkRecord.drops`).
-  *Test:* `sc_34_a_pdu_block_shape` and `sc_10_a_zero_length_pdu_is_unrepresentable` for the block; `hd_05_a_pdu_link_counts_blocks_and_does_no_time_arithmetic` for the link; `sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order` and `sc_34_the_reactor_takes_pdus_at_equal_backward_and_overlapping_instants` for the instants; `hd_10_a_pdu_block_is_refused_by_the_capture_sink` and `sb_17_a_pdu_sink_is_admitted_when_its_descriptor_lists_the_contract` for a Sink.
+  *Test:* `sc_34_a_pdu_block_shape` and `sc_10_a_zero_length_pdu_is_unrepresentable` for the block; `hd_05_a_pdu_link_counts_blocks_and_does_no_time_arithmetic` for the link; `sc_34_the_responder_receives_exactly_the_detectors_pdus_in_order` and `sc_34_the_responder_takes_pdus_at_equal_backward_and_overlapping_instants` for the instants; `hd_10_a_pdu_block_is_refused_by_the_capture_sink` and `sb_17_a_pdu_sink_is_admitted_when_its_descriptor_lists_the_contract` for a Sink.
 
 ### Buffers and memory domains (Vision §23 rules 5 and 6, §31)
 
@@ -521,7 +521,7 @@ finish(carry):
 
 ## 11. Deferred
 
-Link Modules beyond spec 10's pool (SC-9, HD-2) and `HostLink` (HD-5): a single-producer single-consumer ring and shared memory. The host-loop versus device-memory implementation of `repeat` and its capability constraints. A transmit-as-radiated monitor port for self-interference cancellation. The `tensor.*` contracts. The payload schema of `LINK_BACKPRESSURE`, a Kernel kind (spec 04 RS-27); the Radio Model's kinds' payloads are spec 07's (RM-22). Taint conventions for Processors whose mapping is not one-to-one.
+Link Modules beyond spec 10's pool (SC-9, HD-2) and `HostLink` (HD-5): a single-producer single-consumer ring and shared memory. The host-loop versus device-memory implementation of `repeat` and its capability constraints. A transmit-as-radiated monitor port for self-interference cancellation. The `tensor.*` contracts. The payload schema of `LINK_BACKPRESSURE`, a Kernel kind (spec 04 RS-27); the Radio Model's kinds' payloads are spec 07's (RM-22). Taint conventions for components whose mapping is not one-to-one.
 
 ---
 

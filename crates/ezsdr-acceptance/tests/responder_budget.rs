@@ -61,7 +61,7 @@ fn nx_09_a_budgeted_simulation_run_equals_an_unbudgeted_one() {
     // The Responder really ran and answered, so the equality is not of two empty Runs.
     assert_eq!(artifact(&budgeted, "rec", 0).id.as_str(), "rec");
     assert!(
-        !budgeted.events.counters.iter().any(|row| matches!(row.source, EventSource::Component { .. }) && row.kind.as_str() == EventKind::PROCESSOR_DEADLINE_MISS),
+        !budgeted.events.counters.iter().any(|row| matches!(row.source, EventSource::Component { .. }) && row.kind.as_str() == EventKind::COMPONENT_DEADLINE_MISS),
         "Simulation plans no deadline-miss row for a component: {:?}",
         budgeted.events.counters
     );

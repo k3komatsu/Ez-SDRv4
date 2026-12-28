@@ -348,14 +348,13 @@ pub struct ComponentImpl {
     pub hash: Option<ContentHash>,
 }
 
-/// What a Processor or Reactor declares about itself (MA-36).
+/// What a component declares about itself (MA-36). It may transform samples, emit
+/// Actions (through `admit()`, MA-14a), or do both.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentDescriptor {
     /// The component's name inside its document (SB-1).
     pub id: Ident,
-    /// Whether it transforms samples or reacts to them (MA-36).
-    pub kind: ComponentKind,
     /// Its ports (SC-1).
     pub ports: Vec<Port>,
     /// Its declared parameters (MA-24).
@@ -369,18 +368,6 @@ pub struct ComponentDescriptor {
     /// How its code is identified (MA-21).
     #[serde(rename = "impl")]
     pub implementation: ComponentImpl,
-}
-
-/// What kind of component this is (MA-36).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[serde(rename_all = "snake_case")]
-pub enum ComponentKind {
-    /// Transforms samples.
-    Processor,
-    /// A stateful decision component: it turns what it receives — events and messages
-    /// in Vision §19's words — into Actions, which it emits through `admit()` (MA-14a).
-    Reactor,
 }
 
 impl ComponentDescriptor {
@@ -436,7 +423,7 @@ pub struct Resource {
     pub children: Vec<Resource>,
     /// The Ports this node carries, for a node that is a stream endpoint. A Spec
     /// links a component to a bound resource through one of these, which is how
-    /// Vision §7's `PHY Processor -> SampleStream -> Radio Port` is expressible;
+    /// Vision §7's `PHY component -> SampleStream -> Radio Port` is expressible;
     /// without them `PortRef.component` could name a resource but no contract
     /// could be checked against it (MA-10, SB-15, SC-1, SC-3).
     #[serde(default)]
@@ -1189,10 +1176,10 @@ pub trait ActionReceiver: Send + Sync {
 /// another Module.
 ///
 /// Without a sender the inbound queue would have no producer: Vision §5 and §19
-/// define the Action set as what a Reactor emits into the real-time path, and §19's
-/// worked example is a Reactor that receives a decoded packet and schedules a
+/// define the Action set as what a component emits into the real-time path, and §19's
+/// worked example is a component that receives a decoded packet and schedules a
 /// `TxBurst`, so the reactive half of the architecture would have no interface at
-/// all. Routing through `admit()` keeps invariant 42 true for a Reactor's Action
+/// all. Routing through `admit()` keeps invariant 42 true for a component's Action
 /// exactly as for a Session's.
 ///
 /// Rule: MA-14a, MA-46.

@@ -149,7 +149,7 @@ ExperimentSpec
 ├── version          mandatory; read as written, migrated or refused, never reinterpreted (§10)
 ├── requirements     the Vocabulary majors the Spec is written against; constraints live in each resource's `requires`
 ├── resources        per-direction radio requests, peripherals, endpoints (§8)
-├── inputs           artifacts the Run consumes that no schedule entry carries, such as a Reactor's waveform or a calibration artifact (§26)
+├── inputs           artifacts the Run consumes that no schedule entry carries, such as a waveform a component transmits or a calibration artifact (§26)
 ├── graph            components, links and their requirements; never a placement (§20)
 ├── schedule         Action templates at a resource-relative time, resolved to AbsoluteDeadlines at arm (§19, §22)
 ├── outputs          Artifacts to produce, including CalibrationArtifacts (§26)
@@ -173,8 +173,7 @@ general function definitions
 Complex adaptive algorithms belong in:
 
 - Python orchestration,
-- Processor implementations,
-- Reactor implementations,
+- component implementations,
 - Rust/C++,
 - WASM,
 - GPU/FPGA code.
@@ -217,7 +216,7 @@ Normative: [design/03-spec-and-binding.md](../03-spec-and-binding.md), rules SB-
 
 The Core composes Module plan fragments.
 
-The ExecutionPlan is a set of fragments, one per role slot: a Provider fragment per bound resource, one per Island, one per bound output's Sink, and the Authority's when it stands alone; the Kernel builds a Provider fragment's content from the selector and the matched request and reads no other content, so no fragment type names a resource model. Each fragment carries its dependency edges. The Core drives `prepare → arm → start → running → stop → cleanup` as one transaction: `prepare` and `arm` run in dependency order (the device that sources PPS before the devices that consume it), any fragment's failure fails the whole Run, and cleanup runs in reverse order. `prepare` returns one PrepareReport per fragment, holding that fragment's effective configuration, coercions and warnings. `run.effective()` exposes their effective configurations, per fragment, to Python and Reactors, and the Manifest records the reports. There is no merged view: registered checks judge the configuration per fragment, and a key two fragments name keeps both values. Each coercion is judged by its key's policy, `accept`, `warn` or `reject`: the Spec's `policies.coercion` first, then `warn` for a Session, then the Vocabulary's declared default, which the Radio Model is to set to `reject` for sample rate and frequency and `warn` for gain, because a publication Run must not silently change its waveform timing.
+The ExecutionPlan is a set of fragments, one per role slot: a Provider fragment per bound resource, one per Island, one per bound output's Sink, and the Authority's when it stands alone; the Kernel builds a Provider fragment's content from the selector and the matched request and reads no other content, so no fragment type names a resource model. Each fragment carries its dependency edges. The Core drives `prepare → arm → start → running → stop → cleanup` as one transaction: `prepare` and `arm` run in dependency order (the device that sources PPS before the devices that consume it), any fragment's failure fails the whole Run, and cleanup runs in reverse order. `prepare` returns one PrepareReport per fragment, holding that fragment's effective configuration, coercions and warnings. `run.effective()` exposes their effective configurations, per fragment, to Python and components, and the Manifest records the reports. There is no merged view: registered checks judge the configuration per fragment, and a key two fragments name keeps both values. Each coercion is judged by its key's policy, `accept`, `warn` or `reject`: the Spec's `policies.coercion` first, then `warn` for a Session, then the Vocabulary's declared default, which the Radio Model is to set to `reject` for sample rate and frequency and `warn` for gain, because a publication Run must not silently change its waveform timing.
 
 Normative: [design/03-spec-and-binding.md](../03-spec-and-binding.md), rules SB-22b, SB-24, SB-39, SB-41, SB-42, SB-44…SB-46 (the fragments: table SB-T1); [design/04-run-and-session.md](../04-run-and-session.md), rules RS-2, RS-3, RS-6; [design/05-module-api.md](../05-module-api.md), MA-7; [design/06-kernel-coordinator.md](../06-kernel-coordinator.md), KC-27.
 

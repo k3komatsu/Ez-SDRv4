@@ -35,13 +35,11 @@ Reactive operation includes:
 
 ---
 
-# 19. Processor and Reactor
+# 19. Component
 
-The Core should define the semantic contract of two main active components.
+The Core should define the semantic contract of an active component. A component may transform samples, emit Actions, or do both.
 
-## Processor
-
-A Processor is primarily a data transformation component.
+A component may transform data.
 
 ```text
 input
@@ -64,9 +62,7 @@ Examples:
 - coding/decoding,
 - SIC.
 
-## Reactor
-
-A Reactor is primarily a stateful event-driven decision component.
+A component may also keep state and make event-driven decisions.
 
 ```text
 events / messages
@@ -85,9 +81,9 @@ Examples:
 - IBFD control logic,
 - smart-antenna controller.
 
-A Reactor's actions are the closed Kernel Action set — `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` — and adding one is a Kernel major ([design/04-run-and-session.md](../04-run-and-session.md), rules RS-48…RS-52).
+A component's Actions are the closed Kernel Action set — `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` — and adding one is a Kernel major ([design/04-run-and-session.md](../04-run-and-session.md), rules RS-48…RS-52).
 
-The Core defines these concepts.
+The Core defines this concept.
 
 Concrete execution engines remain Modules.
 
@@ -97,19 +93,19 @@ Normative: [design/14-native-executor.md](../14-native-executor.md) (the first, 
 
 The Kernel owns the **descriptor** of a component and the **vocabulary** it speaks, not the way it is called:
 
-A ComponentDescriptor declares its kind (Processor or Reactor), its ports (§21), its params, each with the update class under which it may change or none when it is fixed for the Run (§27), its timing (a processing budget), its requirements — never a placement — and the identity and hash of its implementation ([design/05-module-api.md](../05-module-api.md) §4, rules MA-36, MA-37).
+A ComponentDescriptor declares its ports (§21), its params, each with the update class under which it may change or none when it is fixed for the Run (§27), its timing (a processing budget), its requirements — never a placement — and the identity and hash of its implementation ([design/05-module-api.md](../05-module-api.md) §4, rules MA-36, MA-37).
 
 The execution ABI — how a native, WASM or GPU component is invoked, how buffers are handed to it — belongs to each Executor (§20). Executors interoperate through DataLinks carrying `SampleBlock`s and the Kernel's Action path, never through a shared call signature. This keeps the Kernel out of the block-API business that GNU Radio carries in its core and lets a GPU batch executor and a WASM block executor coexist without a lowest common denominator.
 
 ## Cycles
 
-A Reactor that receives a decoded packet and schedules a TxBurst forms a cycle through the radio. In v4.0 the graph has no Event or Action edges: every graph link is a DataLink, a `SampleStream` or a PDU stream (§21), and a cycle of them is refused (a resource is one node). The Reactor's Action reaches the radio through the Kernel's Action path, which is not an edge of the graph, and Actions that cycle at one instant end in `STEP_LIVELOCK`. Graph links never form cycles. Adaptive feedback inside a Processor (filter coefficients updated from its own output) is internal state, not graph structure.
+A component that receives a decoded packet and schedules a TxBurst forms a cycle through the radio. In v4.0 the graph has no Event or Action edges: every graph link is a DataLink, a `SampleStream` or a PDU stream (§21), and a cycle of them is refused (a resource is one node). The component's Action reaches the radio through the Kernel's Action path, which is not an edge of the graph, and Actions that cycle at one instant end in `STEP_LIVELOCK`. Graph links never form cycles. Adaptive feedback inside a component (filter coefficients updated from its own output) is internal state, not graph structure.
 
 Normative: [design/05-module-api.md](../05-module-api.md), rules MA-22, MA-30.
 
 ## Two kinds of deadline
 
-There are two kinds of deadline, and they are distinct types. A RelativeBudget is a processing time, measured in host time over each `step` of a component; it is always in `host.monotonic`, because a static descriptor cannot name a domain created at `prepare`. It is checked at run time on hardware only (the device-paced classes), by the native Executor around each component's `step`, a miss being a counted event, `PROCESSOR_DEADLINE_MISS`, bounded like every event row and not an end of the Run unless the Policy says so; Simulation never checks it. An AbsoluteDeadline is a TxBurst or Command target in a device ClockDomain — for a TxBurst, the transmit stream's SampleClock — and a missed one follows the burst's late policy (§22). Admission does not compare budgets with block periods. Envelope checks compare absolute deadlines.
+There are two kinds of deadline, and they are distinct types. A RelativeBudget is a processing time, measured in host time over each `step` of a component; it is always in `host.monotonic`, because a static descriptor cannot name a domain created at `prepare`. It is checked at run time on hardware only (the device-paced classes), by the native Executor around each component's `step`, a miss being a counted event, `COMPONENT_DEADLINE_MISS`, bounded like every event row and not an end of the Run unless the Policy says so; Simulation never checks it. An AbsoluteDeadline is a TxBurst or Command target in a device ClockDomain — for a TxBurst, the transmit stream's SampleClock — and a missed one follows the burst's late policy (§22). Admission does not compare budgets with block periods. Envelope checks compare absolute deadlines.
 
 Normative: [design/01-time-model.md](../01-time-model.md), rules TM-15, TM-21; [design/14-native-executor.md](../14-native-executor.md), rule NX-10; [design/04-run-and-session.md](../04-run-and-session.md), rules RS-27, RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), SC-23.
 
@@ -127,9 +123,9 @@ WASM
 GPU
 ```
 
-RFNoC is deliberately absent from this list. RFNoC blocks are device-side functions that the Radio Provider configures (Replay for `tx.repeat`, DDC/DUC for rate conversion, device FFT); placing an arbitrary user Processor there would mean building an FPGA image, which is a non-goal (§63). RFNoC therefore appears as **Radio Model capabilities implemented by the UHD Provider**, with their constraints (memory size, word alignment), not as a Processor placement target (§35). Custom blocks remain reachable through `extensions.uhd.rfnoc.*`.
+RFNoC is deliberately absent from this list. RFNoC blocks are device-side functions that the Radio Provider configures (Replay for `tx.repeat`, DDC/DUC for rate conversion, device FFT); placing an arbitrary user component there would mean building an FPGA image, which is a non-goal (§63). RFNoC therefore appears as **Radio Model capabilities implemented by the UHD Provider**, with their constraints (memory size, word alignment), not as a component placement target (§35). Custom blocks remain reachable through `extensions.uhd.rfnoc.*`.
 
-The same high-level Processor concept may have multiple implementations.
+The same high-level component concept may have multiple implementations.
 
 Placement is **explicit, not selected**: the BindingProfile's `placements` section states which Executor and which MemoryDomain each processing component runs in. The Spec states requirements only (`executor_kind`, budget, memory needs) and never names a placement, so the same Spec can be bound to a GPU host, a CPU-only HIL rig or a pure simulation. The Core validates the choice against:
 
@@ -191,7 +187,7 @@ or:
 ```text
 IQ samples
    ↓
-OTFS Processor
+OTFS component
    ↓
 Delay-Doppler Tensor
 ```
@@ -208,7 +204,7 @@ This is required for:
 
 ## Format conversion is explicit
 
-Two connected ports must name the same DataContract, or a declared compatibility must exist; otherwise `validate()` rejects the link. There is no automatic insertion of conversion components in v4.0. A standard `Convert` Processor (`sc16 → cf32`, interleaving changes, scaling) is placed explicitly in the graph like any other component; automatic insertion is future work (§64). The over-the-wire format between host and device (`sc16`, `sc8`) is a Provider-internal choice reported in its PerformanceEnvelope (§34), not a graph contract. v3 carried `srvfmt`/`devfmt` per streamer and rejected mismatches at set-up time; v4 keeps the explicitness and moves the check to `validate()`.
+Two connected ports must name the same DataContract, or a declared compatibility must exist; otherwise `validate()` rejects the link. There is no automatic insertion of conversion components in v4.0. A standard `Convert` component (`sc16 → cf32`, interleaving changes, scaling) is placed explicitly in the graph like any other component; automatic insertion is future work (§64). The over-the-wire format between host and device (`sc16`, `sc8`) is a Provider-internal choice reported in its PerformanceEnvelope (§34), not a graph contract. v3 carried `srvfmt`/`devfmt` per streamer and rejected mismatches at set-up time; v4 keeps the explicitness and moves the check to `validate()`.
 
 ---
 
@@ -222,7 +218,7 @@ finite
 repeat
 ```
 
-A Processor or Reactor must be able to generate a burst dynamically during RUN.
+A component must be able to generate a burst dynamically during RUN.
 
 A TxBurst is a Kernel Action carrying a waveform by reference, a `repeat` attribute, a target `at`, the originally requested target, a late policy and namespaced metadata. `TxBurst.format` is determined by the transmit stream's Stream Contract, and the burst uses every channel of that stream; a Radio Model's channel mapping travels in namespaced metadata, not in a Kernel field (Phase 2). A waveform a component computes during the Run travels as bytes beside the Action's document, never in a Spec; the Run records its length in every burst's record and, as the Spec's `policies.generated_waveforms` says (`count`, `hash` or `keep`), its hash and a file (RS-44b…RS-44d).
 
@@ -234,11 +230,11 @@ This is essential for:
 - reactive protocols,
 - closed-loop experiments.
 
-The target is an AbsoluteDeadline in the transmit stream's SampleClock: a target in another exactly related domain is converted, advanced to the next sample instant only when the conversion is inexact, with both times kept, and one in an unrelated domain is refused. Every burst carries a **late policy** — `reject_at_plan`, `send_asap_and_flag` or `drop_and_flag` — decided against the target Provider's `min_command_lead` (§13), declared in `host.monotonic` and compared exactly; `reject_at_plan` is legal only for a statically known target. When the lead is statically known (scheduled actions), the coordinator checks it at arm, once T0 exists and before start; it uses the ProviderInstance's generic `min_command_lead` value, not a Radio Model key. When it is decided at run time (Reactor responses), the Provider enforces it and emits a typed event of the Radio Model's, while the lateness itself is recorded on the burst's record. `LATE` is a block flag (§23), not the name of this event.
+The target is an AbsoluteDeadline in the transmit stream's SampleClock: a target in another exactly related domain is converted, advanced to the next sample instant only when the conversion is inexact, with both times kept, and one in an unrelated domain is refused. Every burst carries a **late policy** — `reject_at_plan`, `send_asap_and_flag` or `drop_and_flag` — decided against the target Provider's `min_command_lead` (§13), declared in `host.monotonic` and compared exactly; `reject_at_plan` is legal only for a statically known target. When the lead is statically known (scheduled actions), the coordinator checks it at arm, once T0 exists and before start; it uses the ProviderInstance's generic `min_command_lead` value, not a Radio Model key. When it is decided at run time (a component's responses), the Provider enforces it and emits a typed event of the Radio Model's, while the lateness itself is recorded on the burst's record. `LATE` is a block flag (§23), not the name of this event.
 
 Normative: [design/04-run-and-session.md](../04-run-and-session.md), rules RS-44b…RS-44d, RS-49, RS-51; [design/02-stream-contract.md](../02-stream-contract.md), rules SC-23, SC-23a, SC-23b, SC-26…SC-29a; [design/05-module-api.md](../05-module-api.md), MA-14.
 
-MockRadio applies the same policy with the same envelope, so a Reactor whose response leaves the device too little lead — counted from when the device delivered the samples it reacts to — fails in simulation as on hardware. Simulation charges a component no processing time of its own; a component's declared budget, which the native Executor checks at run time on hardware (§19), is where that is exposed.
+MockRadio applies the same policy with the same envelope, so a component whose response leaves the device too little lead — counted from when the device delivered the samples it reacts to — fails in simulation as on hardware. Simulation charges a component no processing time of its own; a component's declared budget, which the native Executor checks at run time on hardware (§19), is where that is exposed.
 
 A TxBurst is **one burst** of the TX stream (§23), and `repeat` is an attribute of the burst, not a stream of re-sent blocks.
 
@@ -283,7 +279,7 @@ The numbered rules below are cited by number; each is now stated by the rules it
 | RX 7 | Transmit blocks carry their first sample's target time, in continuous mode too | SC-23 |
 | RX 8 | Every link declares a policy and a capacity; `block` is back-pressure by refusal, not a wait for room; Sink links are drop-class | SC-19…SC-21 |
 
-A Mock may deliver any block length and should offer a length-jitter option, so that a Processor assuming a fixed block size fails in simulation, and MockRadio saturates as the device's `sc16` quantizer does (MR-36).
+A Mock may deliver any block length and should offer a length-jitter option, so that a component assuming a fixed block size fails in simulation, and MockRadio saturates as the device's `sc16` quantizer does (MR-36).
 
 An overflow on UHD hardware returns zero samples, distinguishes buffer overrun from host-side sequence error, and restarts a continuous stream once the host has read the samples it had buffered, so the restart comes later by a time that depends on the host; under this contract it appears as one block boundary with `GAP_BEFORE`, `RESTARTED` and the whole loss as its time jump, identically from a UHD Provider and from a MockRadio fault injection (SC-18, RM-17).
 

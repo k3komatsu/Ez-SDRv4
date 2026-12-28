@@ -2968,3 +2968,25 @@ fn rx4_p01_a_port_that_loses_the_head_of_a_record_is_proved_at_the_arm() {
         assert!(o.events(kinds::RX_OVERFLOW).is_empty(), "{lost}: {:?}", o.events(kinds::RX_OVERFLOW));
     }
 }
+
+#[test]
+fn rm_25_a_late_start_is_told_before_a_stalled_record_settles() {
+    // The device's clock stands before the origin while the host's goes on: the record settles by the host's clock (UR-29a), the late start told first.
+    let mut o = own(1, 1, 0, vec![]);
+    o.start(0, 1_000, Some(-MS));
+    let origin = o.recording(0);
+    assert!(o.dev() < origin);
+    o.pass();
+    assert!(o.events(kinds::LATE_COMMAND).is_empty(), "not before the segment begins");
+    o.spy.freeze_time();
+    // 10 ms a turn: the spy gives a still clock up after 10 000 reads.
+    for _ in 0..200 {
+        o.at(o.dev() + 10 * MS);
+        o.pass();
+        if o.states() != ["recording"] {
+            break;
+        }
+    }
+    assert!(o.states() != ["recording"], "the record settles by the host's clock");
+    assert_eq!(o.events(kinds::LATE_COMMAND).len(), 1, "{:?}", o.names());
+}

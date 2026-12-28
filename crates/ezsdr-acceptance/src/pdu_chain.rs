@@ -1,12 +1,12 @@
-//! Phase 10 stage D1's test components (Vision §58 #9's remainder): a detector that turns a PING into one PDU, and a Reactor that answers a PDU with a timed PONG whose content follows the PDU's.
-//! Both are application logic on the native Executor's component ABI and not shipped (the crate is `publish = false`). The Reactor has two modes: choosing (the default: one of two declared inputs) and, since stage G,
+//! Phase 10 stage D1's test components (Vision §58 #9's remainder): a detector that turns a PING into one PDU, and a component that answers a PDU with a timed PONG whose content follows the PDU's.
+//! Both are application logic on the native Executor's component ABI and not shipped (the crate is `publish = false`). The answering component has two modes: choosing (the default: one of two declared inputs) and, since stage G,
 //! generating (`generate` sets the base length: it makes the PONG's waveform from the PDU's class and `seq` and pushes it with its bytes, MA-14a, RS-44b).
 //!
 //! The detector reads a receive port of `ezsdr.stream.cf32` and, like the Phase 5 responder, hears a PING as the first sample whose power exceeds `threshold` after `rearm_samples` quiet ones. It
 //! publishes a 2-octet PDU `[class, seq]` of `ezsdr.pdu.bytes` (SC-34) on every link of its `frames` port: `class` is 1 when that first sample's power is at least `class_threshold`, else 0; `seq`
 //! counts detections modulo 256. The PDU refers to the PING's first sample, on the receive SampleClock, direction `Rx`. It counts the quiet in samples delivered, as the responder does (`responder.rs`), so a receive gap shortens nothing. It reads channel 0 only, and a block whose channel 0 is not valid fails the detector's step (it hears no PING in samples a Provider marked invalid). A `Full` link fails the detector's step, so the Run fails visibly: nothing here drops a PDU silently.
 //!
-//! The Reactor reads a `frames` port and, for each PDU in link order, hands its Executor a `TxBurst` of the waveform its first octet selects (`waveform0` for class 0, `waveform1` for class 1), `turnaround_ns`
+//! The answering component reads a `frames` port and, for each PDU in link order, hands its Executor a `TxBurst` of the waveform its first octet selects (`waveform0` for class 0, `waveform1` for class 1), `turnaround_ns`
 //! after the PDU's `first_sample_time`. Generating, it hands over `pong_bytes(class, seq, base_len)` instead. It applies no ordering, uniqueness or time arithmetic to the PDUs (SC-34).
 
 use std::sync::Arc;
@@ -25,8 +25,8 @@ use serde_json::{Value as Json, json};
 
 /// The detector's implementation id.
 pub const DETECT_ID: &str = "ezsdr.acceptance.pdu_detector";
-/// The Reactor's implementation id.
-pub const ANSWER_ID: &str = "ezsdr.acceptance.pdu_reactor";
+/// The answering component's implementation id.
+pub const ANSWER_ID: &str = "ezsdr.acceptance.pdu_answer";
 
 /// The parameter keys, under the native Executor's `ext.` prefix (MA-34).
 pub mod params {
@@ -36,21 +36,21 @@ pub mod params {
     pub const CLASS_THRESHOLD: &str = "ext.ezsdr.exec.native.pdu.class_threshold";
     /// The detector: quiet samples after which the next PING is detected (int).
     pub const REARM_SAMPLES: &str = "ext.ezsdr.exec.native.pdu.rearm_samples";
-    /// The Reactor: from the PDU's instant to the PONG's target, in nanoseconds (int).
+    /// The answering component: from the PDU's instant to the PONG's target, in nanoseconds (int).
     pub const TURNAROUND_NS: &str = "ext.ezsdr.exec.native.pdu.turnaround_ns";
-    /// The Reactor: the transmit stream as a resource target, `<resource>/<path>` (str).
+    /// The answering component: the transmit stream as a resource target, `<resource>/<path>` (str).
     pub const TARGET: &str = "ext.ezsdr.exec.native.pdu.target";
-    /// The Reactor: when present, the base length of the PONG it generates from the PDU instead of choosing a declared input (int, samples; see `generate`).
+    /// The answering component: when present, the base length of the PONG it generates from the PDU instead of choosing a declared input (int, samples; see `generate`).
     pub const GENERATE_LEN: &str = "ext.ezsdr.exec.native.pdu.generate_len";
-    /// The Reactor: the class-0 PONG's content hash, one of the Spec's inputs (str).
+    /// The answering component: the class-0 PONG's content hash, one of the Spec's inputs (str).
     pub const WAVEFORM_0: &str = "ext.ezsdr.exec.native.pdu.waveform0";
-    /// The Reactor: the class-1 PONG's content hash, one of the Spec's inputs (str).
+    /// The answering component: the class-1 PONG's content hash, one of the Spec's inputs (str).
     pub const WAVEFORM_1: &str = "ext.ezsdr.exec.native.pdu.waveform1";
-    /// The Reactor: `send_asap_and_flag` or `drop_and_flag` (str).
+    /// The answering component: `send_asap_and_flag` or `drop_and_flag` (str).
     pub const LATE_POLICY: &str = "ext.ezsdr.exec.native.pdu.late_policy";
 }
 
-/// The bytes of the PONG a generating Reactor makes for the PDU `[class, seq]`: `base_len + 200 * class` samples of one channel, every sample `((256 * class + seq + 1) / 1024, 0)` as little-endian f32 pairs. The
+/// The bytes of the PONG a generating component makes for the PDU `[class, seq]`: `base_len + 200 * class` samples of one channel, every sample `((256 * class + seq + 1) / 1024, 0)` as little-endian f32 pairs. The
 /// magnitude (the channel rotates the phase) tells the PDU, at most 0.5 for any `seq` (exactly 0.5 for class 1, seq 255), and two PDUs of one class differ. The tests write the expected bytes out themselves.
 pub fn pong_bytes(class: u8, seq: u8, base_len: usize) -> Vec<u8> {
     let re = (256.0 * f32::from(class) + f32::from(seq) + 1.0) / 1024.0;
@@ -67,9 +67,9 @@ pub fn detector_hash() -> ContentHash {
     ContentHash::of_bytes(b"ezsdr.acceptance.pdu_detector 1.0.0")
 }
 
-/// The Reactor's implementation hash.
-pub fn reactor_hash() -> ContentHash {
-    ContentHash::of_bytes(b"ezsdr.acceptance.pdu_reactor 1.0.0")
+/// The answering component's implementation hash.
+pub fn answer_hash() -> ContentHash {
+    ContentHash::of_bytes(b"ezsdr.acceptance.pdu_answer 1.0.0")
 }
 
 /// The compiled-in detector.
@@ -77,14 +77,14 @@ pub fn detector() -> Implementation {
     Implementation { id: DETECT_ID.to_owned(), hash: detector_hash(), make: || Box::new(Detector::default()) }
 }
 
-/// The compiled-in Reactor.
-pub fn reactor() -> Implementation {
-    Implementation { id: ANSWER_ID.to_owned(), hash: reactor_hash(), make: || Box::new(Reactor::default()) }
+/// The compiled-in answering component.
+pub fn answer() -> Implementation {
+    Implementation { id: ANSWER_ID.to_owned(), hash: answer_hash(), make: || Box::new(Answer::default()) }
 }
 
 /// Both, for the rig's assembly of the native Executor.
 pub fn implementations() -> Vec<Implementation> {
-    vec![detector(), reactor()]
+    vec![detector(), answer()]
 }
 
 fn param<'a>(ctx: &'a ComponentContext, key: &str) -> Result<&'a Value, ModuleError> {
@@ -221,10 +221,10 @@ impl Detector {
     }
 }
 
-// ---- the Reactor ----
+// ---- the answering component ----
 
 #[derive(Default)]
-struct Reactor {
+struct Answer {
     frames: Option<Arc<dyn DataLink>>,
     clocks: Option<Arc<ClockRegistry>>,
     turnaround_ns: i64,
@@ -235,31 +235,31 @@ struct Reactor {
     late_policy: Option<LatePolicy>,
 }
 
-impl Component for Reactor {
+impl Component for Answer {
     fn prepare(&mut self, ctx: ComponentContext) -> Result<(), ModuleError> {
         self.turnaround_ns = int(&ctx, params::TURNAROUND_NS)?;
         if self.turnaround_ns < 0 {
-            return Err(ModuleError::rejected("reactor: turnaround must be ≥ 0"));
+            return Err(ModuleError::rejected("answer: turnaround must be ≥ 0"));
         }
         self.target = Some(crate::responder::target_of(text(&ctx, params::TARGET)?).ok_or_else(|| wrong(params::TARGET))?);
         self.late_policy = Some(crate::responder::late_policy_of(text(&ctx, params::LATE_POLICY)?).ok_or_else(|| wrong(params::LATE_POLICY))?);
         self.generate = match optional_int(&ctx, params::GENERATE_LEN)? {
             Some(len) if len >= 1 => Some(len as usize),
-            Some(_) => return Err(ModuleError::rejected("reactor: generate_len must be ≥ 1")),
+            Some(_) => return Err(ModuleError::rejected("answer: generate_len must be ≥ 1")),
             None => None,
         };
         for (key, id) in [(params::WAVEFORM_0, "pong0"), (params::WAVEFORM_1, "pong1")].into_iter().filter(|_| self.generate.is_none()) {
             let hash = crate::responder::content_hash(text(&ctx, key)?).ok_or_else(|| wrong(key))?;
-            self.waveforms.push(crate::responder::input_ref(&ctx, hash, id).map_err(|reason| ModuleError::rejected(format!("reactor: {reason}")))?);
+            self.waveforms.push(crate::responder::input_ref(&ctx, hash, id).map_err(|reason| ModuleError::rejected(format!("answer: {reason}")))?);
         }
         for attached in &ctx.links {
             match (&attached.endpoint, attached.port.as_str()) {
                 (Endpoint::StreamIn(link), "frames") => self.frames = Some(link.clone()),
-                _ => return Err(ModuleError::rejected(format!("reactor: unexpected link end on port {}", attached.port))),
+                _ => return Err(ModuleError::rejected(format!("answer: unexpected link end on port {}", attached.port))),
             }
         }
         if self.frames.is_none() {
-            return Err(ModuleError::rejected("reactor: port frames is not linked"));
+            return Err(ModuleError::rejected("answer: port frames is not linked"));
         }
         self.clocks = Some(ctx.clocks.clone());
         Ok(())
@@ -271,21 +271,21 @@ impl Component for Reactor {
         let mut progressed = false;
         while let Some((block, _)) = frames.receive() {
             progressed = true;
-            let bytes = block.host_bytes().ok_or_else(|| ModuleError::rejected("reactor: a PDU is not in host memory"))?;
+            let bytes = block.host_bytes().ok_or_else(|| ModuleError::rejected("answer: a PDU is not in host memory"))?;
             let class = bytes[0] as usize;
             // Generating, the PONG is made here from the PDU and pushed with its bytes; choosing, it is the declared input the class names.
             let (waveform, generated) = match self.generate {
                 Some(base_len) => {
                     if bytes.len() != 2 || bytes[0] > 1 {
-                        return Err(ModuleError::rejected(format!("reactor: a PDU is not [class, seq] with class 0 or 1 (generating): {bytes:?}")));
+                        return Err(ModuleError::rejected(format!("answer: a PDU is not [class, seq] with class 0 or 1 (generating): {bytes:?}")));
                     }
                     let made = GeneratedWaveform::new(pong_bytes(bytes[0], bytes[1], base_len));
                     (made.reference(), Some(made))
                 }
-                None => (self.waveforms.get(class).ok_or_else(|| ModuleError::rejected(format!("reactor: no PONG for class {class}")))?.clone().into(), None),
+                None => (self.waveforms.get(class).ok_or_else(|| ModuleError::rejected(format!("answer: no PONG for class {class}")))?.clone().into(), None),
             };
             let burst = crate::responder::timed_burst(
-                "reactor",
+                "answer",
                 &clocks,
                 block.header().first_sample_time,
                 self.turnaround_ns,
@@ -311,24 +311,23 @@ impl Component for Reactor {
 
 /// Rewrites a `ping_pong` Spec and its BindingProfile (or a carrier of the same shape): the component `responder` becomes the pair `detect` (`rx` in, `frames` out) and `answer` (`frames` in), joined by a
 /// `block` link of capacity 16, and the receive link that fed `responder` feeds `detect`. `pongs` are the class-0 and class-1 PONG waveforms (both become Spec inputs, their bytes the caller's); the
-/// detector keeps the responder's `threshold` and `rearm_samples`, the Reactor its `turnaround_ns`, `target` and `late_policy`. `producer` stands in for the detector when given: a test component with
+/// detector keeps the responder's `threshold` and `rearm_samples`, the answering component its `turnaround_ns`, `target` and `late_policy`. `producer` stands in for the detector when given: a test component with
 /// the same two ports (it reads the same parameters or none).
 pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&InputRef; 2], class_threshold: f64, producer: Option<&Implementation>) {
     let responder = spec["graph"]["components"].as_object_mut().expect("a graph").remove("responder").expect("the Spec has a responder");
     let default_of = |key: &str| responder["params"].as_array().unwrap().iter().find(|p| p["key"] == key).unwrap_or_else(|| panic!("the responder has no parameter {key}"))["default"].clone();
     let declare = |key: &str, default: Json| json!({ "key": key, "schema": {}, "default": default });
     let (producer_id, producer_hash) = producer.map_or((DETECT_ID.to_owned(), detector_hash()), |p| (p.id.clone(), p.hash.clone()));
-    // The detector transforms samples into PDUs and submits no Action: a Processor (MA-36); the Reactor submits Actions.
-    let component = |id: &str, kind: &str, ports: Json, params: Vec<Json>, implementation: (&str, &ContentHash)| {
+    // The detector transforms samples into PDUs and submits no Action; the responder submits Actions (MA-36).
+    let component = |id: &str, ports: Json, params: Vec<Json>, implementation: (&str, &ContentHash)| {
         json!({
-            "id": id, "kind": kind, "ports": ports, "params": params, "timing": {},
+            "id": id, "ports": ports, "params": params, "timing": {},
             "requires": { "executor_kind": "ezsdr.exec.native" },
             "impl": { "kind": "ezsdr.impl.native", "id": implementation.0, "hash": implementation.1 }
         })
     };
     spec["graph"]["components"]["detect"] = component(
         "detect",
-        "processor",
         json!([{ "name": "rx", "direction": "in", "contract": "ezsdr.stream.cf32" }, { "name": "frames", "direction": "out", "contract": "ezsdr.pdu.bytes" }]),
         vec![
             declare(params::THRESHOLD, default_of("ext.ezsdr.exec.native.ping.threshold")),
@@ -339,7 +338,6 @@ pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&InputRef; 2], class_t
     );
     spec["graph"]["components"]["answer"] = component(
         "answer",
-        "reactor",
         json!([{ "name": "frames", "direction": "in", "contract": "ezsdr.pdu.bytes" }]),
         vec![
             declare(params::TURNAROUND_NS, default_of("ext.ezsdr.exec.native.ping.turnaround_ns")),
@@ -348,7 +346,7 @@ pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&InputRef; 2], class_t
             declare(params::WAVEFORM_1, json!(pongs[1].hash)),
             declare(params::LATE_POLICY, default_of("ext.ezsdr.exec.native.ping.late_policy")),
         ],
-        (ANSWER_ID, &reactor_hash()),
+        (ANSWER_ID, &answer_hash()),
     );
     // The receive link of the responder now ends at `detect`; the PDU link joins the pair.
     let links = spec["graph"]["links"].as_array_mut().expect("graph links");
@@ -376,7 +374,7 @@ pub fn chain(spec: &mut Json, profile: &mut Json, pongs: [&InputRef; 2], class_t
     links.push(json!({ "link": module, "from": { "component": "detect", "port": "frames" }, "to": { "component": "answer", "port": "frames" } }));
 }
 
-/// Makes the Reactor of a chained Spec generate its PONG from the PDU (`pong_bytes`, `base_len` samples for class 0) instead of choosing a declared input.
+/// Makes the answering component of a chained Spec generate its PONG from the PDU (`pong_bytes`, `base_len` samples for class 0) instead of choosing a declared input.
 pub fn generate(spec: &mut Json, base_len: i64) {
-    spec["graph"]["components"]["answer"]["params"].as_array_mut().expect("the chain's Reactor").push(json!({ "key": params::GENERATE_LEN, "schema": {}, "default": base_len }));
+    spec["graph"]["components"]["answer"]["params"].as_array_mut().expect("the chain's answering component").push(json!({ "key": params::GENERATE_LEN, "schema": {}, "default": base_len }));
 }

@@ -104,7 +104,7 @@ Parts per class: H 26, T 45, D 24, U 11. Entries with at least one part of the c
 - Freeze: no (new fault kinds are additive).
 
 ### 6. KL-61: the received DC is removed and nothing can turn it off; the Mock keeps it (SILENT)
-- Missing: a selector or channel setting for UHD's RX DC correction (no `dc_offset` call anywhere under `crates/`), and the Mock stage. UHD's C API is believed to have `uhd_usrp_set_rx_dc_offset_enabled` (INFERRED: headers not found here).
+- Missing: a selector or channel setting for UHD's RX DC correction (no `dc_offset` call anywhere under `crates/`), and the Mock stage. UHD's C API has `uhd_usrp_set_rx_dc_offset_enabled` (`usrp.h`, UHD 4.10; checked 2026-12-28).
 - Told: no.
 - Fix: one optional selector key and one device call; record it in `applied`; Mock notch later. About 50 lines plus bench check.
 - Freeze: decide the default now (users' measurements depend on it); the key itself is additive.

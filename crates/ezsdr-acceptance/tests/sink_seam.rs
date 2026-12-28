@@ -233,7 +233,7 @@ fn gated_session(temp: &rig::TempDir, closed_from: i64, closed_to: i64) -> RunHa
     let gate = stream_clock::gate();
     let params = [(stream_clock::params::CLOSED_FROM, closed_from), (stream_clock::params::CLOSED_TO, closed_to)];
     let mut component = json!({
-        "id": "gate", "kind": "reactor", "ports": [port("rx", "in"), port("out", "out")],
+        "id": "gate", "ports": [port("rx", "in"), port("out", "out")],
         "params": params.iter().map(|(key, value)| json!({ "key": key, "schema": {}, "default": value })).collect::<Vec<_>>(),
         "timing": {}, "requires": { "executor_kind": "ezsdr.exec.native" },
         "impl": { "kind": "ezsdr.impl.native", "id": gate.id, "hash": gate.hash }

@@ -78,7 +78,6 @@ fn carrier(temp: &rig::TempDir, shape: &Shape) -> (Json, Json) {
     let mut add = |id: &str, implementation: &ezsdr_exec_native::Implementation, ports: Json, params: &[(&str, Json, Option<&str>)]| {
         let mut component = component_json(id, implementation, params);
         component["ports"] = ports;
-        component["kind"] = json!("processor");
         components.insert(id.to_owned(), component);
     };
     let outs: &[&str] = if shape.feed == Feed::Via { &["out"] } else { &[] };

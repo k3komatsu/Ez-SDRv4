@@ -210,7 +210,6 @@ pub fn ping_pong(
             "components": {
                 "responder": {
                     "id": "responder",
-                    "kind": "reactor",
                     "ports": [{ "name": "rx", "direction": "in", "contract": "ezsdr.stream.cf32" }],
                     "params": [
                         param("ext.ezsdr.exec.native.ping.threshold", json!(0.02)),

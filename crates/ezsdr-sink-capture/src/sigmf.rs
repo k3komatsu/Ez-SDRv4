@@ -77,18 +77,32 @@ pub fn sigmf_meta(map: &ContinuityMap, rate: Rational, contract: &DataContractId
         .iter()
         .map(|segments| segments.iter().map(|s| Ok(serde_json::json!({ "sample_start": file_index(tick(s.start)?)?, "sample_count": s.len }))).collect::<Result<Vec<_>, String>>())
         .collect::<Result<Vec<_>, String>>()?;
-    let mut channel_gaps = map.channel_gaps.iter().map(|g| Ok((file_index(tick(g.start)?)?, g))).collect::<Result<Vec<_>, String>>()?;
-    // The builder emits a channel's break when it closes, so a short break on a high
-    // channel can precede a long one below it; SigMF requires start order.
-    channel_gaps.sort_by_key(|(index, g)| (*index, g.channel));
-    let annotations: Vec<_> = channel_gaps
+    // What a channel's valid segments leave of the file: `channel_gaps` lists no break of a channel that was not yet valid when the capture began (SC-31c).
+    let delivered = file_index(tick(map.end)?)?;
+    let mut invalid = Vec::new();
+    for (channel, segments) in map.valid.iter().enumerate() {
+        let mut next = 0;
+        for s in segments {
+            let start = file_index(tick(s.start)?)?;
+            if start > next {
+                invalid.push((next, channel, start - next));
+            }
+            next = start.checked_add(s.len).filter(|end| *end <= delivered).ok_or_else(|| format!("HD-15: channel {channel} is valid past the end of the file"))?;
+        }
+        if delivered > next {
+            invalid.push((next, channel, delivered - next));
+        }
+    }
+    // SigMF requires start order.
+    invalid.sort_unstable();
+    let annotations: Vec<_> = invalid
         .into_iter()
-        .map(|(index, g)| {
+        .map(|(start, channel, count)| {
             serde_json::json!({
-                "core:sample_start": index,
-                "core:sample_count": g.len,
+                "core:sample_start": start,
+                "core:sample_count": count,
                 "core:label": "invalid channel",
-                "ezsdr:channel": g.channel,
+                "ezsdr:channel": channel,
             })
         })
         .collect();

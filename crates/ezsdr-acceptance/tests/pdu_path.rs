@@ -1,5 +1,5 @@
 //! Phase 10 stage D1: the minimal PDU path (SC-34, Vision §58 #9's remainder) in the Simulation class. The Mini Reactive Radio of `reactive.rs` supplies the PING; its responder is rewritten by
-//! `pdu_chain::chain` into a detector (cf32 to PDU) and a Reactor (PDU to a timed PONG whose content follows the PDU's). Test components of this file stand beside them: a probe that logs every PDU it
+//! `pdu_chain::chain` into a detector (cf32 to PDU) and an answering component (PDU to a timed PONG whose content follows the PDU's). Test components of this file stand beside them: a probe that logs every PDU it
 //! receives, a defect that builds a block a constructor must refuse, and a scripted PDU source.
 //!
 //! The arithmetic is `reactive.rs`'s (its header): at 1 Msps a PING at transmit sample 10 000 reaches the responder's radio at receive sample 10 046, the block holding it is published at 12 000 µs, and a
@@ -68,7 +68,7 @@ fn pongs() -> [(Vec<u8>, InputRef); 2] {
     [(bytes0, pong0), (bytes1, pong1)]
 }
 
-/// The Mini Reactive Radio with its responder rewritten into the chain: `a` sends a PING of 1 000 samples at each `(transmit sample, amplitude)`, and `b`'s detector and Reactor answer.
+/// The Mini Reactive Radio with its responder rewritten into the chain: `a` sends a PING of 1 000 samples at each `(transmit sample, amplitude)`, and `b`'s detector and answering component answer.
 fn carrier(temp: &rig::TempDir, pings: &[(i64, Ping)], turnaround_ns: i64, late_policy: &str, jitter: bool, producer: Option<&Implementation>) -> Carrier {
     // Two amplitudes are two inputs of two names (KC-9).
     let waveform = |ping: Ping| {
@@ -465,7 +465,7 @@ fn expected_header(domain: ClockDomainId, sample: i64) -> BlockHeader {
 }
 
 #[test]
-fn sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order() {
+fn sc_34_the_responder_receives_exactly_the_detectors_pdus_in_order() {
     let _guard = guard();
     let temp = rig::TempDir::new("sc-34-order");
     let mut c = carrier(&temp, &THREE, TURNAROUND_NS, "drop_and_flag", false, None);
@@ -474,7 +474,7 @@ fn sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order() {
     let manifest = run(&c, executor);
     clean_stop(&manifest);
 
-    // The probe beside the Reactor: exactly three PDUs, in order, each as SC-34 says; the instants are the PINGs' first received samples, in b's receive SampleClock.
+    // The probe beside the answering component: exactly three PDUs, in order, each as SC-34 says; the instants are the PINGs' first received samples, in b's receive SampleClock.
     let domain = rx_domain(&manifest);
     let got = probed("probe");
     assert_eq!(got.len(), 3, "{got:#?}");
@@ -483,7 +483,7 @@ fn sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order() {
         assert_eq!(pdu.bytes, vec![class, k as u8], "PDU {k}");
         assert_eq!(pdu.carry, DropCarry::default(), "PDU {k}");
     }
-    // The Reactor received the same three: one burst each, 500, 700 and 500 samples, at the PDU's instant plus the turnaround.
+    // The answering component received the same three: one burst each, 500, 700 and 500 samples, at the PDU's instant plus the turnaround.
     let answered = bursts(&manifest, "dev_b");
     assert_eq!(answered.iter().map(|b| (b.target.ticks_in(b.target.domain()).unwrap() - TX_AT_T0, b.samples)).collect::<Vec<_>>(), vec![(15_046, 500), (19_046, 700), (23_046, 500)]);
     assert_eq!(submitted(&log).len(), 3, "{:?}", submitted(&log));
@@ -518,7 +518,7 @@ type Pdus = Vec<(i64, Vec<u8>)>;
 type Bursts = Vec<(i64, u64)>;
 
 /// A first PING whose last loud sample, 11 995, is four samples before the receive block boundary 12 000 (transmit 10 950: onset 10 996, 1 000 samples), then a second PING at transmit sample `second`
-/// (its onset is 46 later), with `GapRelay` in front of the detector when `gap`. Returns the PDUs the probe took as (instant, bytes), the PONG bursts as (target, samples) and the number of Actions the Reactor submitted.
+/// (its onset is 46 later), with `GapRelay` in front of the detector when `gap`. Returns the PDUs the probe took as (instant, bytes), the PONG bursts as (target, samples) and the number of Actions the answering component submitted.
 fn two_pings(name: &str, second: i64, gap: bool) -> (Pdus, Bursts, usize) {
     PDUS.lock().unwrap().clear();
     let temp = rig::TempDir::new(name);
@@ -577,7 +577,7 @@ fn magnitude((re, im): (f32, f32)) -> f64 {
 }
 
 #[test]
-fn v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu() {
+fn v58_09_a_pdu_responder_answers_a_ping_with_a_pong_whose_content_follows_the_pdu() {
     let _guard = guard();
     let temp = rig::TempDir::new("v58-09-pdu");
     let c = carrier(&temp, &TWO, TURNAROUND_NS, "drop_and_flag", false, None);
@@ -619,21 +619,21 @@ fn v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu
     let [(_, pong0), (_, pong1)] = pongs();
     assert!(manifest.inputs.contains(&pong0) && manifest.inputs.contains(&pong1), "{:?}", manifest.inputs);
     assert_eq!(manifest.components.get(&Ident::parse("detect").unwrap()), Some(&pdu_chain::detector_hash()));
-    assert_eq!(manifest.components.get(&Ident::parse("answer").unwrap()), Some(&pdu_chain::reactor_hash()));
+    assert_eq!(manifest.components.get(&Ident::parse("answer").unwrap()), Some(&pdu_chain::answer_hash()));
 }
 
 /// Three PINGs, classes 0, 0 and 1: the PDUs are `[0, 0]`, `[0, 1]` and `[1, 2]`. A generated PONG is `GENERATED_BASE` samples plus 200 per class.
 const GENERATED_PINGS: [(i64, Ping); 3] = [(10_000, LOW), (11_500, LOW), (13_000, HIGH)];
 const GENERATED_BASE: usize = 100;
 
-/// The PONG the generating Reactor is specified to make for `[class, seq]`, written out from its description (spec of `pdu_chain::pong_bytes`, not by calling it): `base + 200 * class` samples of one
+/// The PONG the generating component is specified to make for `[class, seq]`, written out from its description (spec of `pdu_chain::pong_bytes`, not by calling it): `base + 200 * class` samples of one
 /// channel, each the little-endian f32 pair (`(256 * class + seq + 1) / 1024`, 0).
 fn expected_pong(class: u8, seq: u8, base: usize) -> Vec<u8> {
     let magnitude = (256.0 * f32::from(class) + f32::from(seq) + 1.0) / 1024.0;
     (0..base + 200 * usize::from(class)).flat_map(|_| magnitude.to_le_bytes().into_iter().chain(0.0_f32.to_le_bytes())).collect()
 }
 
-/// The Carrier with its Reactor generating the PONG from the PDU (A1) and the Spec keeping the generated waveforms' hashes (RS-44c).
+/// The Carrier with its component `answer` generating the PONG from the PDU (A1) and the Spec keeping the generated waveforms' hashes (RS-44c).
 fn generating_carrier(temp: &rig::TempDir) -> Carrier {
     let mut c = carrier(temp, &GENERATED_PINGS, TURNAROUND_NS, "drop_and_flag", false, None);
     pdu_chain::generate(&mut c.spec, GENERATED_BASE as i64);
@@ -642,7 +642,7 @@ fn generating_carrier(temp: &rig::TempDir) -> Carrier {
 }
 
 #[test]
-fn v58_09_a_generating_reactor_makes_each_pong_from_its_pdu() {
+fn v58_09_a_generating_responder_makes_each_pong_from_its_pdu() {
     let _guard = guard();
     let temp = rig::TempDir::new("v58-09-pdu-generated");
     let c = generating_carrier(&temp);
@@ -684,14 +684,14 @@ fn v58_09_a_generating_reactor_makes_each_pong_from_its_pdu() {
         assert!((magnitude(*sample) - want * gain).abs() < 4e-5, "sample {k}: {sample:?} for {want}");
     }
 
-    // The component that generated them is the Reactor, recorded by its implementation hash (KC-45).
-    assert_eq!(manifest.components.get(&Ident::parse("answer").unwrap()), Some(&pdu_chain::reactor_hash()));
+    // The component that generated them is the answering component, recorded by its implementation hash (KC-45).
+    assert_eq!(manifest.components.get(&Ident::parse("answer").unwrap()), Some(&pdu_chain::answer_hash()));
 }
 
 #[test]
-fn v58_09_a_generating_reactor_reads_the_pdu_s_own_octets() {
+fn v58_09_a_generating_responder_reads_the_pdu_s_own_octets() {
     let _guard = guard();
-    // `PduSource` publishes `[1, 7]`, `[0, 7]` and `[0, 200]`: the same seq in both classes, and seqs that are not the PDUs' arrival order (a Reactor-local counter would send 0, 1, 2).
+    // `PduSource` publishes `[1, 7]`, `[0, 7]` and `[0, 200]`: the same seq in both classes, and seqs that are not the PDUs' arrival order (a counter local to the answering component would send 0, 1, 2).
     let pdus: [(u8, u8); 3] = [(1, 7), (0, 7), (0, 200)];
     *SOURCE_BYTES.lock().unwrap() = Some(pdus.iter().map(|(class, seq)| vec![*class, *seq]).collect());
     let temp = rig::TempDir::new("v58-09-pdu-octets");
@@ -708,7 +708,7 @@ fn v58_09_a_generating_reactor_reads_the_pdu_s_own_octets() {
 }
 
 #[test]
-fn v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq() {
+fn v58_09_a_generating_responder_refuses_a_pdu_that_is_not_class_and_seq() {
     let _guard = guard();
     let source = source();
     for bad in [vec![1], vec![2, 0], vec![0, 0, 0]] {
@@ -719,19 +719,19 @@ fn v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq() {
         let manifest = run(&c, recording(implementations()).0);
         let (stage, reason) = failure(&manifest);
         assert_eq!(stage, Stage::Run, "{bad:?}: {reason}");
-        assert!(reason.contains("reactor: a PDU is not [class, seq] with class 0 or 1"), "{bad:?}: {reason}");
+        assert!(reason.contains("answer: a PDU is not [class, seq] with class 0 or 1"), "{bad:?}: {reason}");
     }
 }
 
 #[test]
-fn v58_09_a_generating_reactor_refuses_a_base_length_below_one() {
+fn v58_09_a_generating_responder_refuses_a_base_length_below_one() {
     let _guard = guard();
     let temp = rig::TempDir::new("v58-09-pdu-generated-zero");
     let mut c = carrier(&temp, &GENERATED_PINGS, TURNAROUND_NS, "drop_and_flag", false, None);
     pdu_chain::generate(&mut c.spec, 0);
     let manifest = run(&c, recording(implementations()).0);
     let (_, reason) = failure(&manifest);
-    assert!(reason.contains("reactor: generate_len must be"), "{reason}");
+    assert!(reason.contains("answer: generate_len must be"), "{reason}");
 }
 
 #[test]
@@ -756,7 +756,7 @@ fn nx_09_a_simulation_run_of_generated_pdu_pongs_reproduces() {
 fn v58_09_a_pdu_pong_short_of_the_lead_is_late_as_with_the_single_component() {
     let _guard = guard();
     // 1 ms turnaround: the target 11 046 is before the device's 14 000, so the PONG is dropped and flagged: the numbers of `v58_09_a_pong_short_of_the_lead_is_late_as_on_hardware`, so the PDU hop took no
-    // virtual time (the detector and the Reactor run in the instant the block is delivered).
+    // virtual time (the detector and the answering component run in the instant the block is delivered).
     let temp = rig::TempDir::new("v58-09-pdu-late");
     let c = carrier(&temp, &[(10_000, LOW)], 1_000_000, "drop_and_flag", false, None);
     let manifest = run(&c, recording(implementations()).0);
@@ -790,20 +790,20 @@ fn nx_09_a_simulation_pdu_chain_run_reproduces() {
     assert_eq!(first_probed, second_probed);
     // The recording Executor's whole Action log, ids and order: a component that iterates a HashMap or reads a clock cannot hide in a projection that leaves the ids out.
     assert_eq!(first_log, second_log);
-    // Exactly one PDU and one PONG per PING: a detector that re-fires or a Reactor that answers a PDU twice fails here even though the two Runs agree.
+    // Exactly one PDU and one PONG per PING: a detector that re-fires or an answering component that replies to a PDU twice fails here even though the two Runs agree.
     assert_eq!(first_probed.len(), 2, "{first_probed:#?}");
     let texts: Vec<_> = first_log.iter().filter_map(|(seen, _)| if let Seen::Submitted(Some(_), text) = seen { Some(text.as_str()) } else { None }).collect();
     assert_eq!(texts.len(), 2, "{texts:?}");
     assert!(texts.iter().all(|text| text.starts_with("tx b/tx/s0 ")), "{texts:?}");
 }
 
-// ---- T3: a drop link under PDUs, and a Reactor under unordered instants ----
+// ---- T3: a drop link under PDUs, and an answering component under unordered instants ----
 
 #[test]
 fn sc_20_a_pdu_link_drop_is_counted_end_to_end() {
     let _guard = guard();
     // Two PINGs 1 100 samples apart: their onsets, 10 046 and 11 146, are in one 2 000-sample block, so the detector publishes both PDUs in one step. A second consumer on a capacity-1 `drop_oldest` link
-    // loses the first; the Reactor, on its `block` link of capacity 16, gets both.
+    // loses the first; the answering component, on its `block` link of capacity 16, gets both.
     let temp = rig::TempDir::new("sc-20-pdu-drop");
     let mut c = carrier(&temp, &[(10_000, LOW), (11_100, LOW)], TURNAROUND_NS, "drop_and_flag", false, None);
     add_probe(&mut c, "probe_all", "block", 16);
@@ -814,7 +814,7 @@ fn sc_20_a_pdu_link_drop_is_counted_end_to_end() {
 
     let all = probed("probe_all");
     assert_eq!(all.iter().map(|p| (ticks(p.header.first_sample_time), p.bytes.clone())).collect::<Vec<_>>(), vec![(10_046, vec![0, 0]), (11_146, vec![0, 1])]);
-    // The Reactor answered both PINGs, on time, and no gap or time error was delivered.
+    // The answering component replied to both PINGs, on time, and no gap or time error was delivered.
     assert_eq!(submitted(&log).len(), 2, "{:?}", submitted(&log));
     assert_eq!(bursts(&manifest, "dev_b").iter().map(decision).collect::<Vec<_>>(), vec![(TX_AT_T0 + 15_046, None, None, 500, BurstEnd::Eob), (TX_AT_T0 + 16_146, None, None, 500, BurstEnd::Eob)]);
     for kind in [ezsdr_radio::kinds::TIME_ERROR, ezsdr_radio::kinds::RX_OVERFLOW] {
@@ -826,7 +826,7 @@ fn sc_20_a_pdu_link_drop_is_counted_end_to_end() {
     assert_eq!(kept.len(), 1, "{kept:#?}");
     assert_eq!((kept[0].header.first_sample_time, kept[0].bytes.clone()), (all[1].header.first_sample_time, vec![0, 1]));
     assert_eq!(kept[0].carry, DropCarry { flags: BlockFlags::NONE, lost: None, blocks: 1 });
-    // The Manifest counts one drop on the probe's link and none on the Reactor's or the probe_all's.
+    // The Manifest counts one drop on the probe's link and none on the answering component's or the probe_all's.
     let plan = manifest.plan.as_ref().unwrap();
     assert_eq!(plan.links.len(), manifest.links.len());
     let drops = |to: &str| {
@@ -838,10 +838,10 @@ fn sc_20_a_pdu_link_drop_is_counted_end_to_end() {
 }
 
 #[test]
-fn sc_34_the_reactor_takes_pdus_at_equal_backward_and_overlapping_instants() {
+fn sc_34_the_responder_takes_pdus_at_equal_backward_and_overlapping_instants() {
     let _guard = guard();
     // `PduSource` replaces the detector and publishes SCRIPT in one step: [class 0, 8 octets] at F + 1 000, [1, 1] at F + 1 001, [0, 8] at F + 1 001, [1, 1] at F + 999, [1, 8] at F + 60 000 (an overlap if a PDU
-    // were a span of its octets, an equal instant, a backward step and a far one). The Reactor proposes one PONG per PDU, in link order, none lost, merged, reordered or turned into a gap; what the radio then
+    // were a span of its octets, an equal instant, a backward step and a far one). The answering component proposes one PONG per PDU, in link order, none lost, merged, reordered or turned into a gap; what the radio then
     // does with bookings that overlap each other is its timeline's rule and is not asserted.
     let temp = rig::TempDir::new("sc-34-unordered");
     let source = source();
@@ -867,7 +867,7 @@ fn sc_20a_a_full_pdu_link_fails_the_detector_loudly() {
     let (stage, reason) = failure(&manifest);
     assert_eq!(stage, Stage::Run, "{reason}");
     assert!(reason.starts_with("KC-30: ") && reason.contains("detector: the PDU link is full (SC-20a)"), "{reason}");
-    // Nothing was dropped silently: the Reactor answered at most the PDU that fitted, and not the one the detector could not publish.
+    // Nothing was dropped silently: the answering component replied to at most the PDU that fitted, and not the one the detector could not publish.
     assert!(submitted(&log).len() <= 1, "{:?}", submitted(&log));
 }
 

@@ -38,7 +38,7 @@ memory placement
 transfer reachability
 ```
 
-A GPU Processor that requires repeated host/device copies may be worse than a CPU implementation. The Core neither measures nor uses that cost, and it does not move the Processor for you: the placement is the one the BindingProfile states (§20).
+A GPU component that requires repeated host/device copies may be worse than a CPU implementation. The Core neither measures nor uses that cost, and it does not move the component for you: the placement is the one the BindingProfile states (§20).
 
 The Core must not hard-code one ring-buffer implementation. Module contracts exchange `BufferRef` handles tagged with a `MemoryDomain` (§23), never raw host slices, so that a ring, a pinned-memory pool, a GPU buffer or WASM linear memory can back the same contract.
 
@@ -165,7 +165,7 @@ The bridge should:
 - prevent STL/C++ implementation types from crossing ABI boundaries,
 - convert UHD metadata and asynchronous errors into typed RuntimeEvents,
 - hide most RFNoC/Replay/device-specific details behind Provider planning,
-- implement Radio Model capabilities such as `tx.repeat` (Replay block, with DRAM size and word-alignment constraints), `rx.decimation` / `tx.interpolation` (DDC/DUC) and device-side FFT through RFNoC graphs, exposing them as capabilities with constraints rather than as Processor placement targets (§20).
+- implement Radio Model capabilities such as `tx.repeat` (Replay block, with DRAM size and word-alignment constraints), `rx.decimation` / `tx.interpolation` (DDC/DUC) and device-side FFT through RFNoC graphs, exposing them as capabilities with constraints rather than as component placement targets (§20).
 
 Expert UHD extensions remain available when needed. Custom RFNoC blocks are reached through `extensions.uhd.rfnoc.*`.
 

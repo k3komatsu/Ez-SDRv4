@@ -1,7 +1,7 @@
 //! B10-P (Phase 10 stage B): the Provider-receipt boundary a responder's PONG meets, on a controlled clock. `DropAndFlag` judges a timed burst at the
 //! Provider's receipt (`control.rs`, RM-14): on time iff its target is at least the device lead (2 ms, `profile::DEVICE_LEAD_NS`) after the receipt's
 //! instant, which is the device clock at receipt and not before the transmit clock's origin less the lead (`timeline::decided_at`). Device time moves only
-//! through `device_at`, so the receipt is exactly the value a test set and nothing sleeps; the end-to-end Run (`ezsdr-acceptance`'s `uhd_reactor.rs`) cannot
+//! through `device_at`, so the receipt is exactly the value a test set and nothing sleeps; the end-to-end Run (`ezsdr-acceptance`'s `uhd_responder.rs`) cannot
 //! control it (its device clock runs while its participants idle), so it books a turnaround well over the lead and one always inside it, and this file
 //! pins the boundary itself, both sides. 1 MS/s: 200 root ticks and a microsecond a sample, so the lead is 2 000 samples.
 

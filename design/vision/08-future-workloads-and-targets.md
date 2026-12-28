@@ -5,7 +5,7 @@
 
 ---
 
-# 42. WASM is a future Processor/Reactor implementation target
+# 42. WASM is a future component implementation target
 
 WASM is attractive for:
 
@@ -52,7 +52,7 @@ It is not a replacement for deterministic real-time execution.
           real-time boundary
 ──────────────────────────────────
                        │
-             Processor/Reactor graph
+             component graph
                        │
                   Radio / Hardware
 ```
@@ -155,7 +155,7 @@ clipping/saturation observability
 external attenuator / phase-shifter control
 ```
 
-The Processor/Reactor + Peripheral + Calibration architecture must support this without special-case Core APIs.
+The component + Peripheral + Calibration architecture must support this without special-case Core APIs.
 
 The same IBFD graph should be runnable in:
 
@@ -183,7 +183,7 @@ camera
 external trigger
 GPU processing
 communication PHY
-radar/sensing Processor
+radar/sensing component
 ```
 
 The same Run should correlate:

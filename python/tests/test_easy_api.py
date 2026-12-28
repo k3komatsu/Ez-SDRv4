@@ -2393,7 +2393,7 @@ class DurationRequests(unittest.TestCase):
         self.assertEqual(sdr._connection.call.call_args.args[0], {"op": "run_child", "spec": {}, "inputs": []})
 
     def test_capture_waits_again_with_the_first_horizon(self) -> None:
-        # The first answer is another requester's, a Reactor's say (action 4): it is skipped,
+        # The first answer is another requester's, a component's say (action 4): it is skipped,
         # not counted, and the wait goes on for this request's own (HD-16).
         sdr = self.session({})
         horizon = {"domain": {"node": 0, "path": "clock"}, "ticks": 12}
@@ -2496,7 +2496,7 @@ class StartValues(unittest.TestCase):
             submits = [r for r in sent if r["op"] == "submit"]
             event = {"kind": "radio.COMMAND_REJECTED", "payload": {"action": len(submits), "kind": "update_parameter", "reason": "streaming"}}
             refused = [event] if len(submits) == refused_on else []
-            return ({"entry": {"outcome": {"kind": "admitted", "dispatched": [len(submits)]}, "action": request["action"]}, "refused": refused, "now": self.AT, "events": 0}, b"")
+            return ({"entry": {"outcome": {"kind": "admitted", "dispatched": [len(submits)], **({} if request["action"].get("at") else {"at": self.AT})}, "action": request["action"]}, "refused": refused, "now": self.AT, "events": 0}, b"")
 
         connection = Mock()
         connection.call.side_effect = call
@@ -2829,7 +2829,7 @@ class RecorderChoice(unittest.TestCase):
 
 class ChildCapture(unittest.TestCase):
     def test_run_result_capture_is_the_output_s_own_capture(self) -> None:
-        # HD-10: the output's own capture has the output's id; a Reactor's request under
+        # HD-10: the output's own capture has the output's id; a component's request under
         # the same output (`capture_<n>`) is not it, so the call raises without reading.
         session = Mock()
         domain = {"node": 0, "local": 7}

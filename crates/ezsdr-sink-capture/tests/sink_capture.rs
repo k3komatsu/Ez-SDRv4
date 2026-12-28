@@ -1230,6 +1230,25 @@ fn hd_13_partial_on_abort_and_on_an_unfinished_capture() {
 }
 
 #[test]
+fn hd_13_a_request_the_run_ends_before_is_answered() {
+    for mode in [StopMode::Abort, StopMode::Orderly] {
+        let mut rig = Rig::new("unstarted", sample_count(5_000));
+        rig.push_ramp(0, 4_000);
+        for _ in 0..2 {
+            rig.env.actions.push(request(Value::from(100), None));
+        }
+        rig.step().expect("the own capture records");
+        assert_eq!(rig.stop(mode).len(), 1, "the own capture alone");
+        let (_, rejected) = rig.announced();
+        assert_eq!(
+            rejected.iter().map(|r| (&r["action"], &r["reason"])).collect::<Vec<_>>(),
+            [(&json!(1), &json!("HD-13: the Run ended before the capture began")), (&json!(2), &json!("HD-13: the Run ended before the capture began"))],
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
 fn hd_13_stop_preserves_trailing_drop_carry() {
     for mode in [StopMode::Abort, StopMode::Orderly] {
         let mut rig = Rig::with_link("trailing-carry", sample_count(100), BackPressure::DropOldest, 1);
@@ -1670,11 +1689,10 @@ fn hd_15_an_omitted_gap_is_written_as_kind_omitted() {
 
 #[test]
 fn hd_15_annotations_are_sorted_by_index_then_channel() {
-    // The builder emits a break when it closes: channel 2's [20, 30) closes before
-    // channel 1's [10, 40), so the map lists channel 2 first (SC-31d).
+    // Channel 1 is off in [20, 30) and channel 2 in [10, 40): the lower channel's run starts later, so neither the map's order (SC-31d) nor the channels' is the file's.
     let clock = ClockDomainId::local(9);
     let mut builder = ezsdr_kernel::stream::ContinuityBuilder::new(clock, 3, false);
-    for (first, valid) in [(0, 0b111), (10, 0b101), (20, 0b001), (30, 0b101), (40, 0b111)] {
+    for (first, valid) in [(0, 0b111), (10, 0b011), (20, 0b001), (30, 0b011), (40, 0b111)] {
         let header = BlockHeader {
             first_sample_time: TimePoint::new(clock, first),
             len: 10,
@@ -1688,11 +1706,34 @@ fn hd_15_annotations_are_sorted_by_index_then_channel() {
         builder.push(&header, DropCarry::default()).expect("a well-formed header");
     }
     let map = builder.finish(DropCarry::default());
-    assert_eq!(map.channel_gaps.iter().map(|g| g.channel).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(map.channel_gaps.iter().map(|g| g.channel).collect::<Vec<_>>(), [1, 2]);
     let meta = sigmf_meta(&map, Rational::integer(1).unwrap(), &cf32(), false).unwrap();
     let order: Vec<_> =
         meta["annotations"].as_array().unwrap().iter().map(|a| (a["core:sample_start"].as_u64().unwrap(), a["ezsdr:channel"].as_u64().unwrap(), a["core:sample_count"].as_u64().unwrap())).collect();
-    assert_eq!(order, [(10, 1, 30), (20, 2, 10)]);
+    assert_eq!(order, [(10, 2, 30), (20, 1, 10)]);
+}
+
+#[test]
+fn hd_15_a_channel_invalid_at_the_start_or_throughout_is_annotated() {
+    // Blocks of 10 with a link drop of 5 after the first: 0 is always valid, 1 comes on at the third block, 2 never, 3 goes off for the last.
+    let clock = ClockDomainId::local(9);
+    let mut builder = ezsdr_kernel::stream::ContinuityBuilder::new(clock, 4, false);
+    for (first, valid) in [(0, 0b1001), (15, 0b1001), (25, 0b1011), (35, 0b0011)] {
+        let header = BlockHeader {
+            first_sample_time: TimePoint::new(clock, first),
+            len: 10,
+            channels: 4,
+            direction: Direction::Rx,
+            valid: ChannelMask::from_bits(valid),
+            flags: BlockFlags::NONE,
+            lost: None,
+            contract: cf32(),
+        };
+        builder.push(&header, DropCarry::default()).expect("a well-formed header");
+    }
+    let meta = sigmf_meta(&builder.finish(DropCarry::default()), Rational::integer(1).unwrap(), &cf32(), false).unwrap();
+    let runs: Vec<_> = meta["annotations"].as_array().unwrap().iter().map(|a| [&a["core:sample_start"], &a["core:sample_count"], &a["ezsdr:channel"]].map(|v| v.as_u64().unwrap())).collect();
+    assert_eq!(runs, [[0, 20, 1], [0, 40, 2], [30, 10, 3]]);
 }
 
 #[test]
@@ -1702,10 +1743,14 @@ fn hd_15_a_map_it_cannot_describe_is_refused() {
     // SigMF (a `core:sample_start` below 0).
     let mut before_first = map_of(&[(100, 10, BlockFlags::NONE, None, DropCarry::default())], DropCarry::default());
     before_first.gaps.push(ezsdr_kernel::stream::Gap { start: TimePoint::new(before_first.domain, 0), len: 5, lost: None, cause: ezsdr_kernel::stream::GapCause::Stream {}, link_dropped: 0 });
-    assert!(sigmf_meta(&before_first, Rational::integer(1).unwrap(), &cf32(), false).unwrap_err().starts_with("HD-15"));
+    let refused = sigmf_meta(&before_first, Rational::integer(1).unwrap(), &cf32(), false).unwrap_err();
+    assert!(refused.starts_with("HD-15") && refused.contains("has no file index"), "{refused}");
     let mut huge = map_of(&[(0, 10, BlockFlags::NONE, None, DropCarry::default())], DropCarry::default());
     huge.gaps.push(ezsdr_kernel::stream::Gap { start: TimePoint::new(huge.domain, 10), len: u64::MAX, lost: None, cause: ezsdr_kernel::stream::GapCause::Stream {}, link_dropped: 0 });
     assert!(sigmf_meta(&huge, Rational::integer(1).unwrap(), &cf32(), false).unwrap_err().starts_with("HD-15"));
+    let mut long = map_of(&[(0, 10, BlockFlags::NONE, None, DropCarry::default())], DropCarry::default());
+    long.valid[0][0].len = u64::MAX;
+    assert!(sigmf_meta(&long, Rational::integer(1).unwrap(), &cf32(), false).unwrap_err().starts_with("HD-15"));
 }
 
 #[test]
@@ -1942,8 +1987,8 @@ fn hd_16_every_answer_names_its_action() {
 
 #[test]
 fn hd_16_each_requester_gets_its_own_answer() {
-    // Two clients and a Reactor between them capture on one recorder: each answer names
-    // its own Action and artifact, so the Reactor's capture shifts neither client's.
+    // Two clients and a component between them capture on one recorder: each answer names
+    // its own Action and artifact, so the component's capture shifts neither client's.
     let mut rig = Rig::new("requesters", BTreeMap::new());
     rig.env.actions.push(request(Value::from(3), None));
     rig.env.actions.push(request(Value::from(2), None));
@@ -3414,7 +3459,7 @@ fn f1_5b_a_malformed_cancel_is_refused_on_its_own_id_and_the_queue_is_untouched(
 
 #[test]
 fn f1_6_a_cancel_with_an_instant_is_refused_and_one_without_is_taken_whatever_its_origin() {
-    // A Session's untimed cancel arrives with the earliest instant and `Dispatched.untimed`; a Module's or a Reactor's has `at: None` and `untimed: false`; a timed one carries an `at`.
+    // A Session's untimed cancel arrives with the earliest instant and `Dispatched.untimed`; a Module's or a component's has `at: None` and `untimed: false`; a timed one carries an `at`.
     for (origin, served) in [("timed", 1_usize), ("session", 0), ("module", 0)] {
         let mut rig = Rig::new(&format!("f1-6-{origin}"), BTreeMap::new());
         let at = at_tick(&rig, 1_000);

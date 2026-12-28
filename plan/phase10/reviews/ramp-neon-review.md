@@ -5,7 +5,7 @@
    - [device.rs:1771](../../../crates/ezsdr-radio-uhd/src/device.rs#L1771), [device.rs:3275](../../../crates/ezsdr-radio-uhd/src/device.rs#L3275): `t / rx_ratio`, `t / ratio` (`i64`) をそのまま渡し同値。
    - [c7_rf.rs:56](../../../crates/ezsdr-radio-uhd/tests/common/c7_rf.rs#L56), [c7_rf.rs:511](../../../crates/ezsdr-radio-uhd/tests/common/c7_rf.rs#L511): `sc16::g(idle_ramp(tick / per)[0])`（虚部 0）で旧式と同値。
    - [fake.rs:2420](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2420), [2441](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2441), [2678](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2678), [2823](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2823): いずれも `idle_ramp(..)[0]` と `sc16::g` / `SCALE` / `(code, 0)` の組み合わせが旧式と同値。
-   - [reactor/mod.rs:353](../../../crates/ezsdr-acceptance/tests/reactor/mod.rs#L353): `cf32_from_iq(idle_ramp(count))` で実部・虚部 0 ともに旧式と同値。
+   - [reactor/mod.rs:353](../../../crates/ezsdr-acceptance/tests/ping_pong/mod.rs#L353): `cf32_from_iq(idle_ramp(count))` で実部・虚部 0 ともに旧式と同値。
 2. **テスト独立性**: 問題なし。新設の [device.rs:2840-2845](../../../crates/ezsdr-radio-uhd/src/device.rs#L2840-L2845) `ur_33_the_idle_ramp_is_the_index_as_a_wrapping_int16` が 7 点 `(0,0),(1,1),(32_767,32_767),(32_768,-32_768),(65_535,-1),(65_536,0),(-1,-1)` と虚部 `0` をリテラル固定。[fake.rs:2441](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2441) の全点ループは `idle_ramp` を共有するが、直後の [fake.rs:2445-2450](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2445-L2450) が独立の `rem_euclid` 探索＋ビットリテラル（`0x3F80_0000`, `0xBF80_0100`, `0xB800_0100`, `0x0000_0000`）で両境界を実測検証しており実質的な独立性喪失はない。他の置換箇所はヘッド長・時刻整合・マスク処理の検証。
 3. **残置式と漏れ確認**: 残置した 5 箇所はいずれも別物で妥当。FakeDevice idle ramp の置換漏れなし（`crates/`・`python/` 全検索済）。
    - [fake.rs:2445](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2445), [2449](../../../crates/ezsdr-radio-uhd/tests/fake.rs#L2449): 境界インデックス探索（リテラル検証の独立性維持に必須）。
@@ -21,7 +21,7 @@
 - **Blocking**: なし
 - **Major**: なし
 - **Minor**:
-  - [c7_rf.rs:49](../../../crates/ezsdr-radio-uhd/tests/common/c7_rf.rs#L49): doc コメントが ``(`device.rs`'s `ramp_at`)`` のまま（56 行で公開の `idle_ramp` を呼ぶようになり、[reactor/mod.rs:351](../../../crates/ezsdr-acceptance/tests/reactor/mod.rs#L351) は `idle_ramp` に更新済なので表記を揃えると親切）。
+  - [c7_rf.rs:49](../../../crates/ezsdr-radio-uhd/tests/common/c7_rf.rs#L49): doc コメントが ``(`device.rs`'s `ramp_at`)`` のまま（56 行で公開の `idle_ramp` を呼ぶようになり、[reactor/mod.rs:351](../../../crates/ezsdr-acceptance/tests/ping_pong/mod.rs#L351) は `idle_ramp` に更新済なので表記を揃えると親切）。
 
 未検証・リスク: 読取専用制約のため `cargo test`/`clippy`/`mutate.py`/`rules.py` 本体の実行は行っておらず、コンパイル・実行時の挙動は静的精査と `anchor.py` 照合のみに基づきます。
 

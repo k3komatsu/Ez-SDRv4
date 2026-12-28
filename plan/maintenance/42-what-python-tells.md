@@ -103,7 +103,7 @@ It was done, then stopped: a warning, once. Three places in `tx.rs` end a burst 
 - **A send that raises** already emits `COMMAND_REJECTED` with the device's message and no id; it stays, and is told as a refusal. A resume point or a switch's boundary that does not fit the clock also emits `TX_UNDERFLOW` without `resumes_at` beside its note, because the pause was told as one that resumes (B3).
 
 ### After the code reviews (2026-12-28)
-- A late timed `rx.start(at=...)` is not warned of by the client, which cannot tell which start a segment belongs to; the radio, which plans the segments, is to tell it in a later step (KL-72).
+- A late timed `rx.start(at=...)` is not warned of by the client, which cannot tell which start a segment belongs to; the radio, which plans the segments, tells it (section 12).
 - Clipping is RM-13's rule. A queued warning takes the artifact and span of the call that gives it. `run()`'s instants count from `armed`.
 - `LINK_BACKPRESSURE` is always told, also where a capture's gap tells the loss: it comes only from a `block` link, chosen to be told at once. Silent besides the table: a component's Action refused because the Run was ending, a request the user cancelled.
 
@@ -186,3 +186,7 @@ class RecordBoundWarning(EzsdrWarning): ...     # exists; its base changes
 | Neon 6: `run` leaks servers, counts `undelivered`, silences `abort` | yes; the server is closed early only when there is no artifact |
 | Neon 7: `accept`, double clipping, texts without advice, dropped bursts | yes; dropped bursts warn, since their policy asked for it |
 | Neon 10: `aligned`, late `pieces(handle)` | yes: docstring; warning |
+
+## 12. The radio tells a late receive start (2026-12-28)
+
+`radio.LATE_COMMAND { requested: <asked>, applied: <origin> }` when a segment a timed `start_rx` began has its origin later than the first lattice instant at or after the asked one (RM-25; `timeline::late_start`), once, when the origin is reached; EA-16f words it. No new kind, member or type. A late start followed by a capture at the same instant is told twice (`CaptureGap`, then the warning): left, KL-72.

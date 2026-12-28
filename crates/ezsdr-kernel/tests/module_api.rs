@@ -12,9 +12,9 @@ use ezsdr_kernel::event::{Action, ActionId, EventCollector, EventKind};
 use ezsdr_kernel::id::{ClockDomainId, DataLinkId, IslandId, MemoryDomainId};
 use ezsdr_kernel::manifest::{ArtifactRef, InputRef};
 use ezsdr_kernel::module_api::{
-    ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Executor, ExecutorDescriptor, Factories,
-    GeneratedWaveform, IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ModuleReq, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy,
-    Sink, SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, StopOutcome, UpdateClass, Version, VersionReq, step_until_quiescent,
+    ActionSubmitter, Authority, ComponentDescriptor, ComponentImpl, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Executor, ExecutorDescriptor, Factories, GeneratedWaveform,
+    IslandDecl, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, ModuleRegistry, ModuleReq, ParamDecl, PrepareContext, Provider, Requested, Resource, Role, RtPolicy, Sink,
+    SinkDescriptor, StepOutcome, SteppedInstance, SteppedRef, StopMode, StopOutcome, UpdateClass, Version, VersionReq, step_until_quiescent,
 };
 use ezsdr_kernel::plan::{IslandContext, PrepareReport, admit_islands, check_cycles, check_effective_narrows};
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -677,7 +677,7 @@ fn ma_14_a_generated_burst_arrives_with_its_bytes_and_a_json_round_trip_drops_th
 }
 
 #[test]
-fn ma_14a_reactor_emits_through_admit() {
+fn ma_14a_a_component_emits_through_admit() {
     let submitter = TestSubmitter::new().with_ceiling(20.0);
     let burst = |grid: f64| Action::TxBurst {
         target: support::target("radio/tx/0"),
@@ -711,7 +711,6 @@ fn ma_26_sink_returns_partial_on_abort() {
 fn component(name: &str) -> ComponentDescriptor {
     ComponentDescriptor {
         id: id(name),
-        kind: ComponentKind::Processor,
         ports: vec![Port { name: id("in"), direction: PortDirection::In, contract: cf32() }, Port { name: id("out"), direction: PortDirection::Out, contract: cf32() }],
         params: vec![ParamDecl { key: key("test.flag"), schema: serde_json::json!({ "type": "boolean" }), update_class: Some(UpdateClass::BlockBoundary), default: Value::from(false) }],
         timing: ComponentTiming::default(),
@@ -758,6 +757,15 @@ fn ma_37_a_non_host_budget_is_refused_at_the_document_boundary() {
         "version": 1, "graph": { "components": { "a": descriptor } }
     });
     assert!(ezsdr_kernel::spec::ExperimentSpec::from_json(&spec).is_err());
+}
+
+#[test]
+fn ma_36_a_descriptor_that_writes_kind_is_refused_as_an_unknown_field() {
+    let mut json = serde_json::to_value(component("a")).expect("descriptor");
+    assert!(json.get("kind").is_none());
+    json["kind"] = serde_json::json!("processor");
+    let refused = serde_json::from_value::<ComponentDescriptor>(json).expect_err("`kind` is no member");
+    assert!(refused.to_string().contains("unknown field `kind`"), "{refused}");
 }
 
 // ---------------------------------------------------------------- island admission

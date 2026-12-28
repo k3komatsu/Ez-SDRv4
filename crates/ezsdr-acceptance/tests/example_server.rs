@@ -54,7 +54,7 @@ fn docs(temp: &rig::TempDir, setup: &Setup) -> (Json, Json) {
     });
     let port = |name: &str, direction: &str| json!({ "name": name, "direction": direction, "contract": "ezsdr.stream.cf32" });
     let component = json!({
-        "id": "sq", "kind": "reactor", "ports": [{ "name": "rx", "direction": "in", "contract": setup.contract }, port("out", "out")],
+        "id": "sq", "ports": [{ "name": "rx", "direction": "in", "contract": setup.contract }, port("out", "out")],
         "params": [{ "key": squelch::THRESHOLD, "schema": {}, "default": setup.threshold, "update_class": "block_boundary" }],
         "timing": {}, "requires": { "executor_kind": "ezsdr.exec.native" },
         "impl": { "kind": "ezsdr.impl.native", "id": squelch::IMPL_ID, "hash": squelch::impl_hash() }

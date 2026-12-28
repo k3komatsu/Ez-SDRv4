@@ -351,7 +351,7 @@ fn rs_28_policy_defaults_table() {
     assert_eq!(policy.reaction_for(&k(EventKind::EVENTS_DROPPED)), Reaction::MarkArtifact);
     assert_eq!(policy.reaction_for(&k(EventKind::EVENTS_OMITTED)), Reaction::Continue, "a notice per row must not mark every artifact");
     assert_eq!(policy.reaction_for(&k(EventKind::LINK_BACKPRESSURE)), Reaction::MarkArtifact);
-    assert_eq!(policy.reaction_for(&k(EventKind::PROCESSOR_DEADLINE_MISS)), Reaction::MarkArtifact);
+    assert_eq!(policy.reaction_for(&k(EventKind::COMPONENT_DEADLINE_MISS)), Reaction::MarkArtifact);
     assert_eq!(policy.reaction_for(&k(EventKind::DEVICE_LOST)), Reaction::Abort);
     assert_eq!(policy.reaction_for(&k(EventKind::STEP_LIVELOCK)), Reaction::Abort);
     // A component's refused Action is the Run's answer to it, so it neither marks an artifact nor ends the Run unless the Spec says so (NX-6).

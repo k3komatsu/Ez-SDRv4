@@ -15,9 +15,9 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, MemoryDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
-    ActionReceiver, ActionSubmitter, CoerceReport, CompileRule, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentRequires, ComponentTiming, Dispatched, Driving, Executor,
-    ExecutorDescriptor, Fidelity, IslandDecl, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleErrorKind, ModuleRef, ParamDecl, PrepareContext, Provider, ProviderInstance, RejectedRequest,
-    Requested, Resource, Role, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome, UpdateClass, VerbDecl, Version, VocabularyDescriptor,
+    ActionReceiver, ActionSubmitter, CoerceReport, CompileRule, ComponentDescriptor, ComponentImpl, ComponentRequires, ComponentTiming, Dispatched, Driving, Executor, ExecutorDescriptor, Fidelity,
+    IslandDecl, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleErrorKind, ModuleRef, ParamDecl, PrepareContext, Provider, ProviderInstance, RejectedRequest, Requested, Resource, Role, Sink,
+    SinkDescriptor, StepOutcome, StopMode, StopOutcome, UpdateClass, VerbDecl, Version, VocabularyDescriptor,
 };
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::policy::{EventKindDecl, Reaction};
@@ -356,7 +356,7 @@ impl TestProvider {
             // whether SB-15 resolved the port on the bound node or on some other.
             ports: vec![
                 Port { name: id("rx"), direction: PortDirection::Out, contract: DataContractId::parse("ezsdr.stream.sc16").expect("a valid literal") },
-                // The TX end of Vision §7's `PHY Processor -> Radio Port`: a link
+                // The TX end of Vision §7's `PHY component -> Radio Port`: a link
                 // whose **consumer** is a resource port, which is the case the plan's
                 // `links` resolved to a default contract rather than to this one.
                 Port { name: id("tx"), direction: PortDirection::In, contract: DataContractId::parse("ezsdr.stream.sc16").expect("a valid literal") },
@@ -1072,7 +1072,6 @@ pub fn test_link_descriptor() -> LinkDescriptor {
 pub fn recorder_component(contract: DataContractId) -> ComponentDescriptor {
     ComponentDescriptor {
         id: id("recorder"),
-        kind: ComponentKind::Processor,
         ports: vec![Port { name: id("in"), direction: PortDirection::In, contract }],
         params: vec![ParamDecl { key: key("test.capture"), schema: serde_json::json!({ "type": "boolean" }), update_class: Some(UpdateClass::BlockBoundary), default: Value::from(false) }],
         timing: ComponentTiming::default(),
@@ -1082,7 +1081,7 @@ pub fn recorder_component(contract: DataContractId) -> ComponentDescriptor {
 }
 
 /// A component with one `out` port, for a link whose **consumer** is a resource port
-/// — Vision §7's `PHY Processor -> Radio Port`, the TX direction.
+/// — Vision §7's `PHY component -> Radio Port`, the TX direction.
 pub fn source_component(contract: DataContractId) -> ComponentDescriptor {
     let mut c = recorder_component(contract.clone());
     c.id = id("source");

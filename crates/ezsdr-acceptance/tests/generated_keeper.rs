@@ -59,7 +59,7 @@ fn child_request(c: &GeneratedCarrier) -> (Request, Vec<u8>) {
     (Request::RunChild { spec: c.spec.clone(), profile: Some(c.profile.clone()), inputs, duration_ns: Some(DURATION_NS) }, body)
 }
 
-/// A Session on the carrier's radios and Authority with no Executor, which only a child places (the pattern of `v58_09_a_reactor_runs_in_a_child_run_of_a_session`); `c` supplies the documents only.
+/// A Session on the carrier's radios and Authority with no Executor, which only a child places (the pattern of `v58_09_a_responder_runs_in_a_child_run_of_a_session`); `c` supplies the documents only.
 fn connect_request(c: &GeneratedCarrier) -> (Request, Vec<u8>) {
     let mut profile: Json = c.profile.clone();
     profile["bindings"].as_object_mut().unwrap().remove("exec");

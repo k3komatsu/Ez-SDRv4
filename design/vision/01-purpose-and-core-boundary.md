@@ -76,7 +76,7 @@ Advanced users should be able to descend into:
 - streams,
 - timed operations,
 - dynamic bursts,
-- Processor/Reactor graphs,
+- component graphs,
 - external peripherals,
 - expert backend extensions,
 
@@ -204,7 +204,7 @@ A Module depends on the Kernel and on specific versions of the Vocabulary crates
 - structured event and action semantics, and the failure policy,
 - provenance, Run/Session identity, and reproducibility.
 
-The Kernel does not own per-sample execution, radio-specific capability keys, Processor execution ABIs, placement optimisation, or calibration algorithms.
+The Kernel does not own per-sample execution, radio-specific capability keys, component execution ABIs, placement optimisation, or calibration algorithms.
 
 > **The invariant "Core remains small" applies to the Kernel.** A new experiment type may add a Vocabulary crate; it must not add Kernel concepts.
 
@@ -233,7 +233,7 @@ smart-antenna SDKs
 IEEE 802.11 algorithms
 OTFS equalizer implementations
 IBFD canceller implementations
-Processor execution ABIs
+component execution ABIs
 automatic placement optimisation
 expression or template languages inside ExperimentSpec
 a rules engine for failure Policy
@@ -303,7 +303,7 @@ IEEE80211 Module
 Good:
 
 ```text
-IEEE80211 PHY Processor
+IEEE80211 PHY component
       │ SampleStream
       ▼
     Radio Port
@@ -318,7 +318,7 @@ IEEE80211 PHY Processor
 Similarly:
 
 ```text
-Beam Reactor
+Beam controller
       │ Command
       ▼
 Peripheral Port

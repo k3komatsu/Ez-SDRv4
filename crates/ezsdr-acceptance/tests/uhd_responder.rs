@@ -1,14 +1,14 @@
 //! Phase 10 stage B on the FakeDevice (plan/phase10/00-overview.md P10-2, P10-4): the Phase 5
 //! responder on the native Executor in the device-paced classes, with a UHD radio that is also
 //! the Authority and answers its own PING through the FakeDevice's loopback. The same Run on an
-//! X310 is B10 (`hardware_reactor.rs`, `#[ignore]`).
+//! X310 is B10 (`hardware_responder.rs`, `#[ignore]`).
 //!
 //! The FakeDevice answers a receive that has no transmit under it with a ramp of power up to
 //! 1.00006 (`FakeDevice::sample_at`), so the PING here is louder than any ramp sample (`FAKE_LEVELS`:
 //! amplitude 1.08, power 1.166, both components within full scale) and the responder's threshold
 //! lies above the ramp; the PONG, of power 0.29, is below the threshold and is not answered.
 
-mod reactor;
+mod ping_pong;
 mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,7 +23,7 @@ use ezsdr_kernel::module_api::{Authority, AuthorityDescriptor, ModuleError, Step
 use ezsdr_kernel::time::{ClockRelation, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
 use ezsdr_radio::payloads::TimeErrorOutcome;
 use ezsdr_radio_uhd::profile::DEVICE_LEAD_NS;
-use reactor::*;
+use ping_pong::*;
 use support::artifact;
 
 #[test]
@@ -60,7 +60,7 @@ fn synthetic(len: usize, onset: usize, pong_at: usize, amps: (f32, f32)) -> Vec<
 fn uhd_b10_the_ping_and_pong_are_tones_with_no_dc_and_their_amplitude_s_power() {
     // P10-B10 (bench 2026-12-07): a constant waveform leaves the X310's DC-offset correction a tail that the verdict reads as energy; the tone at +fs/8 has a zero mean over every 8 samples and the
     // constant power the responder's threshold and `analyse` assume.
-    let wave = reactor::tone(0.5, 1_000, 0.0);
+    let wave = ping_pong::tone(0.5, 1_000, 0.0);
     assert_eq!(wave.len(), 1_000);
     assert!(wave.iter().all(|(re, im)| ((re * re + im * im) - 0.25).abs() < 1e-6), "{:?}", &wave[..8]);
     for block in wave.chunks_exact(8) {
@@ -69,7 +69,7 @@ fn uhd_b10_the_ping_and_pong_are_tones_with_no_dc_and_their_amplitude_s_power() 
     }
     assert!(wave[2].1 > 0.49, "+fs/8: the phase advances by pi/4 a sample: {:?}", &wave[..3]);
     // The FakeDevice's start phase (22.5 degrees): the same constant power and no DC, and no sample has a lone component, so the power over the idle ramp's peak (1.00006) holds on every sample, the first included.
-    let shifted = reactor::tone(FAKE_LEVELS.ping, 1_000, FAKE_LEVELS.phase);
+    let shifted = ping_pong::tone(FAKE_LEVELS.ping, 1_000, FAKE_LEVELS.phase);
     let power = f64::from(FAKE_LEVELS.ping).powi(2);
     assert!(shifted.iter().all(|(re, im)| (f64::from(re * re + im * im) - power).abs() < 1e-5 && re.abs() <= 1.0 && im.abs() <= 1.0), "{:?}", &shifted[..8]);
     assert!(
@@ -343,7 +343,7 @@ fn nx_10_a_slow_step_in_the_orderly_cleanups_last_round_emits_one_miss() {
         .iter()
         .filter(|event| event.kind == miss_kind() && matches!(&event.source, EventSource::Component { component, .. } if component.as_str() == "tail"))
         .filter_map(|event| {
-            let body = ezsdr_kernel::event::ProcessorDeadlineMissPayload::from_payload(&event.payload).unwrap();
+            let body = ezsdr_kernel::event::ComponentDeadlineMissPayload::from_payload(&event.payload).unwrap();
             (untils.contains(&event.time) && body.elapsed_ns >= TAIL_SLOW_NS as u64).then_some((event.time, body))
         })
         .collect();

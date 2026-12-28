@@ -69,6 +69,8 @@ pub struct Retained {
     pub rx_plan: usize,
     /// `start_rx` snapshots the receive streams hold.
     pub snapshots: usize,
+    /// Asked instants of timed `start_rx` the receive streams hold (RM-25).
+    pub asked: usize,
 }
 
 /// The Module descriptor for `ezsdr.radio.mock` 2.0.0 (MR-1).
@@ -438,6 +440,8 @@ struct RxStream {
     readouts: std::collections::VecDeque<Readout>,
     /// The `radio.rx.samples` each booked `start_rx` took, by arrival order, kept as long as `snapshots` is (MR-46).
     limits: BTreeMap<u64, i64>,
+    /// The instant each booked timed `start_rx` asked for, by arrival order, kept as long as `snapshots` is (RM-25).
+    asked: BTreeMap<u64, i64>,
     /// The links the stream's cf32 view `rx<k>` is attached to (MR-7).
     links: Vec<std::sync::Arc<dyn DataLink>>,
     /// The links the stream's sc16 view `rx<k>_sc16` is attached to (MR-7).
@@ -466,6 +470,7 @@ impl RxStream {
             begun: false,
             readouts: std::collections::VecDeque::new(),
             limits: BTreeMap::new(),
+            asked: BTreeMap::new(),
             links: Vec::new(),
             links16: Vec::new(),
             pool: None,
@@ -840,6 +845,7 @@ impl MockRadio {
             rx_items: rx_lines().map(|line| line.items.len()).sum(),
             rx_plan: rx_lines().map(|line| line.plan.len()).sum(),
             snapshots: self.rx.iter().map(|stream| stream.snapshots.len()).sum(),
+            asked: self.rx.iter().map(|stream| stream.asked.len()).sum(),
         }
     }
 
@@ -2226,6 +2232,16 @@ impl MockRadio {
             recorded_to: None,
         });
         self.rx[k].begun = true;
+        let asked = segment.by.and_then(|by| self.rx[k].asked.get(&by).copied());
+        // RM-25: a device lost at the origin, a fault that follows at this tick, leaves the segment unbegun.
+        let lost = self.faults.iter().any(|fault| fault.fires() && fault.entry.fault == FaultKind::DeviceLost && fault.tick == segment.origin);
+        if let Some(asked) = timeline::late_start(asked, segment.origin, segment.config.ratio).filter(|_| !lost) {
+            let root = self.root.expect("prepared root");
+            let origin = TimePoint::new(root, segment.origin);
+            let payload = serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { requested: TimePoint::new(root, asked), applied: origin }).expect("a payload");
+            let path = self.rx[k].path.clone();
+            self.emit_event(&path, ezsdr_radio::kinds::LATE_COMMAND, Severity::Warning, payload, origin)?;
+        }
         self.rx[k].pool = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * 8));
         self.rx[k].pool16 = Some(HostPool::new(self.profile.block_len() as usize * 2 * channels.count() as usize * channels::RxView::Sc16.bytes_per_sample() as usize));
         self.rx[k].from = segment.origin.saturating_add(1);
@@ -2540,7 +2556,7 @@ impl MockRadio {
             }
             // RM-12, RM-21, RM-29: `start_rx` turns the receive stream on at its `at`, or at its
             // receipt if that is later, never before T0 nor before the bound of the segment the
-            // line ends on; it is never late. Only a receive stream's own node is that command;
+            // line ends on; it is never refused as late, and a late segment is told when it begins (RM-25). Only a receive stream's own node is that command;
             // its params are RM-12's, parsed before its instant is converted.
             Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_start_rx(&ns, &verb) => {
                 let Addressed::Stream { direction: Direction::Rx, k } = self.addressed(node) else {
@@ -2561,7 +2577,9 @@ impl MockRadio {
                     Ok(snapshot) => snapshot,
                     Err(refusal) => return self.reject_action_at(Some(id), "command", &format!("MR-29: {}", refusal.reason()), now),
                 };
-                let e = timeline::command_instant(line, requested, now);
+                // RM-25: an untimed start takes effect at its receipt, not at the instant the Kernel gave it (RS-19).
+                let asked = requested.filter(|_| !untimed);
+                let e = timeline::command_instant(line, asked, now);
                 // MR-46, RM-40: a receive Replay's next segment is ready after the readout and the sweep of the one before it (the stream's last booking on the queue, or its finished readout).
                 let ready = if self.profile.rx_replay().is_some() { self.rx_replay_ready(k, now)? } else { now };
                 let seq = self.arrival();
@@ -2571,6 +2589,10 @@ impl MockRadio {
                 }
                 if let Some(bound) = bound {
                     self.rx[k].limits.insert(seq, bound);
+                }
+                // An unlinked stream begins no segment, so nothing would read it.
+                if let Some(asked) = asked.filter(|_| self.rx[k].linked()) {
+                    self.rx[k].asked.insert(seq, asked);
                 }
                 self.rx[k].snapshots.insert(seq, snapshot);
                 Ok(())
@@ -3346,6 +3368,7 @@ impl MockRadio {
             if let Some(line) = self.lines.line(key) {
                 self.rx[k].snapshots.retain(|seq, _| line.names(*seq));
                 self.rx[k].limits.retain(|seq, _| line.names(*seq));
+                self.rx[k].asked.retain(|seq, _| line.names(*seq));
             }
         }
     }

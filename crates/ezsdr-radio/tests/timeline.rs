@@ -2306,3 +2306,14 @@ fn rm_26_the_timeline_against_the_model() {
     assert!(cov.bound_cuts >= 100, "segments cut by their bound: {cov:?}");
     assert!(cov.stop_cuts >= 40, "segments cut by a Stop: {cov:?}");
 }
+
+#[test]
+fn rm_25_late_start_is_an_origin_past_the_first_lattice_instant_of_the_asked_one() {
+    let ratio = Rational::new(1_000, 3).unwrap();
+    let late = ezsdr_radio::timeline::late_start;
+    assert_eq!(late(Some(1_500), 2_000, ratio), None, "the first lattice instant at or after it");
+    assert_eq!(late(Some(2_000), 2_000, ratio), None, "exactly on the lattice");
+    assert_eq!(late(Some(2_000), 3_000, ratio), Some(2_000));
+    assert_eq!(late(Some(-5_000), 0, ratio), Some(-5_000), "an instant in the past");
+    assert_eq!(late(None, 9_000, ratio), None, "an untimed start is never late");
+}

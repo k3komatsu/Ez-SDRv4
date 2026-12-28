@@ -589,7 +589,7 @@ impl RunHandle {
         // device-paced class, the only place its Executor checks the budget (NX-10); a pair not planned would
         // share RS-33's fallback row.
         let refused = EventKind::parse(EventKind::COMPONENT_ACTION_REFUSED).expect("Kernel event kind");
-        let miss = EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).expect("Kernel event kind");
+        let miss = EventKind::parse(EventKind::COMPONENT_DEADLINE_MISS).expect("Kernel event kind");
         for (component, fragment) in &routing.island_of {
             let Some(island) = routing.islands.get(fragment) else {
                 continue;

@@ -57,7 +57,7 @@ Before UHD is implemented, the Core + Mock system should prove:
 
 1. **Binding substitution works.**
 2. **Virtual time works faster than wall clock**, driven by the Simulation Engine (§15).
-3. **Deterministic runs reproduce with a seed** (Simulation class), including the order of events and Reactor decisions.
+3. **Deterministic runs reproduce with a seed** (Simulation class), including the order of events and component decisions.
 4. **RuntimeEvents flow through the same path used by hardware.**
 5. **Fault injection triggers cleanup and policy behavior.**
 6. **Sample continuity/validity can represent gaps** as Stream Contract flags, and an injected overflow shows the same gap, restart and flags as a UHD overflow (§23).
@@ -66,7 +66,7 @@ Before UHD is implemented, the Core + Mock system should prove:
 9. **Reactive execution can receive an event and generate a dynamic TxBurst.**
 10. **Application logic does not depend on Mock-specific APIs.**
 11. **Mock enforces the envelope.** A timed TX issued with less than `min_timed_command_lead` on an `x3xx` Mock produces the same typed `TIME_ERROR` as hardware; a request for 19.5 Msps is coerced to 20 Msps and reported as requested-versus-applied (§13). A request beyond the profile's PerformanceEnvelope is rejected at `validate()`.
-12. **Block-size independence.** A Processor keeps working when the Mock's block-length jitter option is enabled (§23).
+12. **Block-size independence.** A component keeps working when the Mock's block-length jitter option is enabled (§23).
 13. **Sessions leave provenance.** Using only the Easy API produces a Manifest with the action log, waveform hash and effective configuration (§3).
 14. **Environment portability.** Re-running with the same Spec and a BindingProfile that differs only in `environment` (channel model, fault schedule) is possible without editing the Spec (§8).
 15. **TX bursts are closed and contiguous.** The Stream Contract path never hands a device an unclosed burst followed by a timed block: its burst tracker closes the open burst, reports `TX_DISCONTINUITY` and starts a new one (§23). A Provider that bypasses it gets the same `TIME_ERROR` from Mock's device model as from hardware; a `repeat` burst does not underflow at the wrap; a time jump inside a burst is a `TX_DISCONTINUITY` event, never zero padding (§23).
@@ -79,7 +79,7 @@ Radio A sends PING
         ↓
 Radio B receives PING
         ↓
-Reactor
+Component
         ↓
 dynamic timed PONG
         ↓
@@ -198,7 +198,7 @@ Test categories should eventually include:
 - continuity/validity tests,
 - event-storm tests,
 - malformed/fuzz tests,
-- Processor/Reactor contract tests,
+- component contract tests,
 - memory/copy regression tests,
 - throughput/latency benchmarks,
 - peripheral plugin tests,

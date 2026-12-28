@@ -85,6 +85,8 @@ struct Stream {
     one_packet: bool,
     /// The timed start's instant: the segment's origin (UR-17).
     start: i64,
+    /// The instant a timed `start_rx` asked for, when this segment begins later than that and has not told it (RM-25).
+    late: Option<i64>,
     /// The streamer's packet in samples as this segment's open reported it, 0 when unknown (UR-17): the receive wait reads it, and a reopen reads the new streamer's.
     packet: usize,
     /// Blocks before this root tick are the previous stream's, still in flight after its
@@ -107,6 +109,7 @@ impl Stream {
             stale_overrun: false,
             one_packet: false,
             start: clock.origin,
+            late: None,
             packet,
             not_before: not_before.unwrap_or(i64::MIN),
         }
@@ -369,7 +372,21 @@ impl Rx {
         self.finish_locked(&mut chain, end);
     }
 
+    /// RM-25: tells a late start once its segment has begun (`begun`, or its origin passed) and the plan still holds it; one cut before its origin never began.
+    fn tell_late(&mut self, begun: bool) {
+        let Some(stream) = self.stream.as_mut() else { return };
+        if stream.late.is_none() || !begun && self.core.now() < stream.clock.origin {
+            return;
+        }
+        let held = lock(&self.core.streams).line(stream_key(Dir::Rx, self.k)).and_then(|line| line.segment(stream.clock.origin, stream.config)).is_some();
+        let Some(asked) = stream.late.take().filter(|_| held) else { return };
+        let origin = self.core.at(stream.clock.origin);
+        let payload = serde_json::to_value(LateCommandPayload { requested: self.core.at(asked), applied: origin }).expect("a payload");
+        self.core.emit_at(&self.core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, payload, origin);
+    }
+
     fn finish_locked(&mut self, chain: &mut RxChain, end: Option<i64>) {
+        self.tell_late(false);
         let stream = self.stream.take();
         chain.finish();
         if let Some(stream) = stream {
@@ -482,7 +499,9 @@ impl Rx {
                 let clock = Clock { domain: handle.id(), origin, n: next.n() };
                 self.pool = HostPool::new(self.core.block_len * channels.count().max(1) as usize * 8);
                 self.pool16 = HostPool::new(self.core.block_len * channels.count().max(1) as usize * RxView::Sc16.bytes_per_sample() as usize);
-                self.stream = Some(Stream::new(clock, handle, channels, self.core.device.rx_packet_samples(self.k), self.last_stop.take()));
+                let mut begun = Stream::new(clock, handle, channels, self.core.device.rx_packet_samples(self.k), self.last_stop.take());
+                begun.late = ezsdr_radio::timeline::late_start(next.settings.as_ref().and_then(|settings| settings.asked), origin, next.segment.config.ratio);
+                self.stream = Some(begun);
                 let mut streams = lock(&self.core.streams);
                 streams.started(key, origin, next.segment.config);
                 drop(streams);
@@ -559,6 +578,9 @@ impl Rx {
     }
 
     pub(super) fn receive(&mut self, result: RxRecv) {
+        // The device's clock is an extrapolation: samples stamped at or after the origin say the segment has begun, before their block is published.
+        let begun = matches!(&result, RxRecv::Samples { first_tick, .. } if self.stream.as_ref().is_some_and(|stream| *first_tick >= stream.clock.origin && *first_tick >= stream.not_before));
+        self.tell_late(begun);
         let now = self.core.now();
         if matches!(&result, RxRecv::Timeout) {
             self.timeout(now);
@@ -641,6 +663,7 @@ impl Rx {
                     self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), self.core.now()),
                 );
                 if let Some(bound) = past_bound {
+                    self.tell_late(true); // RM-25: the segment ends here, with the clock perhaps before its origin
                     self.core.timing(json!({ "what": "rx_stop_late", "cut": bound, "at": now }));
                     self.core.rx_chain[self.k].lock().request_end_now();
                     self.try_end();
@@ -5372,6 +5395,66 @@ mod tests {
         }
         while link.receive().is_some() {}
         (rx, core, device, time, events, link)
+    }
+
+    /// `bounded_rig` with its start timed: it asked for 15 ms and its segment begins at 25 ms.
+    fn late_rig(bound: Option<i64>) -> BoundedRig {
+        let mut rig = bounded_rig(bound, false);
+        let asked = rig.1.ticks(15_000_000);
+        let mut settings = ColdConfig::new(BTreeMap::new());
+        settings.asked = Some(asked);
+        lock(&rig.1.streams).stream_mut(stream_key(Dir::Rx, 0)).configs.insert(2, Arc::new(settings));
+        assert!(rig.0.begin());
+        rig.0.poll();
+        while rig.5.receive().is_some() {}
+        drained(&rig.4);
+        rig
+    }
+
+    #[test]
+    fn rm_25_samples_tell_a_late_start_while_the_clock_reads_before_its_origin() {
+        // The device's clock is an extrapolation and may lag the sample stamps: a segment whose samples have arrived has begun, a short one that they end too.
+        for bound in [None, Some(500)] {
+            let (mut rx, core, _device, _time, events, link) = late_rig(bound);
+            let clock = rx.stream.as_ref().unwrap().clock;
+            assert!(core.now() < clock.origin, "{bound:?}");
+            rx.receive(samples(clock.instant(0), 500));
+            let late = late_of(&drained(&events));
+            assert_eq!(late.len(), 1, "{bound:?}: {late:?}");
+            assert_eq!(late[0].applied.ticks_in(core.root).unwrap(), clock.origin);
+            assert!(link.receive().is_some(), "{bound:?}: the block is published");
+        }
+    }
+
+    #[test]
+    fn rm_25_a_missed_start_past_its_bound_tells_the_late_start_before_it_ends() {
+        // UR-17: the restart would be past the bound, so the segment ends at once, the clock still before its origin.
+        let (mut rx, core, _device, time, events, _link) = late_rig(Some(2));
+        let origin = rx.stream.as_ref().unwrap().clock.origin;
+        time.advance_to(core.at(core.ticks(20_000_000))).unwrap();
+        rx.receive(RxRecv::LateCommand);
+        assert!(rx.stream.is_none());
+        let late = late_of(&drained(&events));
+        assert_eq!(late.len(), 2, "{late:?}");
+        assert_eq!(late.iter().filter(|late| late.applied.ticks_in(core.root).unwrap() == origin).count(), 1, "{late:?}");
+    }
+
+    #[test]
+    fn rm_25_a_segment_ended_after_its_origin_tells_the_late_start() {
+        let (mut rx, core, _device, time, events, _link) = late_rig(None);
+        time.advance_to(core.at(core.ticks(26_000_000))).unwrap();
+        core.rx_chain[0].lock().request_end_now(); // as a failure of the device ends it
+        rx.try_end();
+        assert_eq!(late_of(&drained(&events)).len(), 1);
+    }
+
+    #[test]
+    fn rm_25_a_late_start_cut_before_its_origin_is_not_told_after_it() {
+        let (mut rx, core, _device, time, events, _link) = late_rig(None);
+        book(&core, core.ticks(20_000_000), 3, Kind::Stop);
+        time.advance_to(core.at(core.ticks(26_000_000))).unwrap();
+        rx.receive(RxRecv::Timeout);
+        assert_eq!(late_of(&drained(&events)).len(), 0);
     }
 
     fn late_of(events: &[ezsdr_kernel::event::Event]) -> Vec<LateCommandPayload> {

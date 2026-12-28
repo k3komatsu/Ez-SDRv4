@@ -87,7 +87,7 @@ fn session(temp: &rig::TempDir, components: &[(&str, Implementation)]) -> RunHan
         .iter()
         .map(|(name, implementation)| {
             let params = json!([{ "key": K, "schema": {}, "default": 0, "update_class": "atomic_realtime" }]);
-            let component = json!({ "id": name, "kind": "reactor", "ports": [], "params": params, "timing": {}, "requires": { "executor_kind": "ezsdr.exec.native" },
+            let component = json!({ "id": name, "ports": [], "params": params, "timing": {}, "requires": { "executor_kind": "ezsdr.exec.native" },
                 "impl": { "kind": "ezsdr.impl.native", "id": implementation.id, "hash": implementation.hash } });
             ((*name).to_owned(), component)
         })

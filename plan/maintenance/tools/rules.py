@@ -56,7 +56,8 @@ LISTS = ["maintenance", "phase3", "phase4", "phase5", "phase6", "phase7"]
 # Names the accepted specs cited, as history, before plan 31 while no test had them; no
 # other name may be cited without existing.
 KNOWN_MISSING = {"rs_14_capture_without_recorder_rejected", "sb_22h_the_sink_path_segment_is_reserved",
-                 "sc_08_buffer_map_host_none_for_gpu_domain", "se_01_register_adds_the_descriptor_and_both_checks"}
+                 "sc_08_buffer_map_host_none_for_gpu_domain", "se_01_register_adds_the_descriptor_and_both_checks",
+                 "ma_14a_reactor_emits_through_admit"}
 
 
 def doc_paths(rev):
@@ -176,6 +177,8 @@ def rows_exact_once(rows_of, read):
             if row["id"] in seen:
                 problems.append(f"mutation row {name}/{row['id']} id used twice")
             seen.add(row["id"])
+            if "python" not in row and not {"crate", "test_bin", "filter"} <= set(row):
+                problems.append(f"mutation row {name}/{row['id']} names no test (crate, test_bin and filter, or python)")
             if row["file"] not in texts:
                 texts[row["file"]] = read(row["file"])
             try:
@@ -280,10 +283,13 @@ def self_test():
                             {"id": "Z4", "file": "a.rs", "old": "x = 1", "new": "x = 0", "old2": "y = 1", "new2": ""},
                             {"id": "Z5", "file": "a.rs", "old": "x = 1; y", "new": "q", "old2": "y = 1", "new2": ""},
                             {"id": "Z6", "file": "a.rs", "old": "z = 2", "new": "z = 2; z = 3", "old2": "z = 3", "new2": ""}]}
+    rows["maintenance"] = [{"python": "t", **row} for row in rows["maintenance"]] + [
+        {"id": "Z7", "file": "a.rs", "old": "x = 1", "new": "x = 0", "crate": "c", "filter": "f"}]
     got = sorted(rows_exact_once(lambda n: rows.get(n, []), lambda f: texts.get(f, "")))
     want = ["mutation row maintenance/Z2 old occurs 2 times in a.rs",
             "mutation row maintenance/Z3 old occurs 0 times in a.rs",
-            "mutation row maintenance/Z5 old2 occurs 0 times after old is replaced in a.rs"]
+            "mutation row maintenance/Z5 old2 occurs 0 times after old is replaced in a.rs",
+            "mutation row maintenance/Z7 names no test (crate, test_bin and filter, or python)"]
     assert got == want, got  # Z6's old2 is made by its new: accepted, as mutate.py would
     rust = 'fn first(){ let x=1; } fn second() { let x = 1; }'
     assert len(anchor.find(rust, "let x = 1;", path="a.rs")) == 2, "self-test: Rust whitespace-insensitive matches"

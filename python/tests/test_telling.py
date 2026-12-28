@@ -124,10 +124,20 @@ class Texts(unittest.TestCase):
             (event("ezsdr.LINK_BACKPRESSURE", stream="radio/rx/s0"), E,
              "ezsdr.LINK_BACKPRESSURE from radio/rx/s0 at 0.001000 s: {}. See the event tables of the specifications for what to do"),
             (event("radio.LATE_COMMAND", applied=1), E, 'radio.LATE_COMMAND from radio/tx/s0 at 0.001000 s: {"applied": 1}. See the event tables of the specifications for what to do'),
+            ({**event("radio.LATE_COMMAND", requested=point(1), applied=point(3)), "source": {"kind": "node", "node": {"node": 0, "path": "radio/rx/s0"}}}, E,
+             "rx stream 0 of radio was asked to start at 0.001000 s and started at 0.003000 s: ask further ahead"),
         ]
         for given, cls, text in rows:
             with self.subTest(text=text):
                 self.assertEqual(self.told(given), [(cls, text)])
+
+    def test_ea_16c_a_late_start_and_a_device_miss_are_told_apart(self) -> None:
+        source = {"kind": "node", "node": {"node": 0, "path": "radio2/rx/s1"}}
+        start, miss = [{**event("radio.LATE_COMMAND", requested=point(a), applied=point(b)), "source": source} for a, b in ((1, 3), (3, 4))]
+        self.assertEqual([text for _, text in self.told(start, miss)], [
+            "rx stream 1 of radio2 was asked to start at 0.001000 s and started at 0.003000 s: ask further ahead",
+            "rx stream 1 of radio2 was asked to start at 0.003000 s and started at 0.004000 s: ask further ahead",
+        ])
 
     def test_ea_16c_the_silent_events(self) -> None:
         for quiet in (
@@ -547,7 +557,7 @@ class Mock(unittest.TestCase):
             self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning, ezsdr.EzsdrWarning])
             self.assertIn("ms after the asked instant: ask further ahead", str(caught[0].message))
 
-    def test_ea_16c_a_late_timed_start_is_not_warned_of(self) -> None:
+    def test_ea_16c_a_late_timed_start_is_warned_of(self) -> None:
         with self.connect() as sdr:
             sdr.rx.stop()
             sdr.sleep(0.01)
@@ -555,9 +565,67 @@ class Mock(unittest.TestCase):
                 at = sdr.after(0.001)  # nearer than the start lead after a Stop
                 sdr.rx.start(at=at)
                 sdr.sleep(0.05)
-            self.assertEqual(caught, [], "KL-72")
+            self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
+            self.assertRegex(str(caught[0].message), r"^rx stream 0 of radio was asked to start at [\d.]+ s and started at [\d.]+ s: ask further ahead$")
             with self.assertRaises(ezsdr.CaptureGap):
                 sdr.rx.capture(1000, at=at)
+
+    def test_ea_16c_a_healthy_start_is_not_warned_of(self) -> None:
+        with self.connect() as sdr:
+            with recorded() as caught:
+                sdr.rx.stop()
+                sdr.rx.start(at=sdr.after(0.001))  # nearer than the lead, and stopped before its origin: it never begins
+                sdr.sleep(0.003)
+                sdr.rx.stop()
+                sdr.rx.start(at=sdr.after(0.05))
+                sdr.rx.capture(1000)
+                sdr.rx.stop()
+                before = len(sdr.events())
+                sdr.rx.start()
+                sdr.sleep(0.05)
+                self.assertEqual([event["kind"] for event in sdr.events()[before:]], [], "nobody asked for an instant")
+            self.assertEqual(caught, [])
+
+    def test_ea_16c_a_request_the_session_ends_before_is_told_at_close(self) -> None:
+        with recorded() as caught:
+            with self.connect() as sdr:
+                sdr.rx.request(1000, at=sdr.after(10.0))
+        self.assertEqual(len(caught), 1, [str(w.message) for w in caught])
+        self.assertIn("the Run ended before the capture began", str(caught[0].message))
+
+    def test_ea_16_a_bare_start_stopped_at_once_leaves_the_stream_off(self) -> None:
+        # RM-25: an untimed start takes effect at its receipt, so the `stop()` after it ends it; on a receive Replay radio with `samples` too.
+        with self.connect() as sdr:
+            replay = copy.deepcopy(sdr.profile)
+        replay["bindings"]["radio"]["selector"].update(rx_replay=True, link_gbps=[10])
+        for profile, kw in ((None, {}), (replay, {"samples": 1000})):
+            with self.subTest(**kw), promoted(), self.connect(profile) as sdr:
+                if not kw:
+                    sdr.rx.stop()
+                    sdr.sleep(0.02)
+                sdr.rx.start(**kw)
+                sdr.rx.stop()
+                sdr.sleep(0.05)
+                if not kw:
+                    sdr.rx.start()  # refused while a start is booked or runs
+                else:  # a finite segment refuses no start: the stopped one has made no SampleClock
+                    self.assertEqual([c for c in sdr._status()["sample_clocks"] if "/rx/" in (c.get("stream") or {}).get("path", "")], [])
+
+    def test_ea_16c_a_late_start_a_spec_scheduled_is_told_by_run(self) -> None:
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        feed = profile["bindings"]["rec"].pop("feed")  # a Spec Run declares it in `outputs[]` (SB-22g), and only a linked stream runs
+        spec, inputs = self.spec(5000)
+        # A receive Replay stream is off until its first `start_rx` (RM-40); the second of two at one instant begins behind the first.
+        profile["bindings"]["radio"]["selector"].update(rx_replay=True, link_gbps=[10])
+        spec["requirements"]["vocabularies"].append({"id": "sink", "major": 1})
+        spec["outputs"] = [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 100}, "feed": feed}]
+        spec["resources"]["radio"]["requires"]["radio.rx.c0.stream"] = {"kind": "eq", "value": 0}
+        spec["schedule"] += 2 * [{"at": {"clock": "radio", "offset_ticks": 0}, "action": {
+            "kind": "command", "ns": "radio", "verb": "start_rx", "target": {"kind": "resource", "resource": "radio", "path": "rx/s0"}, "params": {"radio.rx.samples": 1000}}}]
+        with recorded() as caught:
+            ezsdr.run(spec, profile, inputs, duration=0.1, runs_dir=self.runs).close()
+        self.assertEqual([str(w.message).split(" was asked")[0] for w in caught], ["rx stream 0 of radio"], [str(w.message) for w in caught])
 
     def test_ea_16c_the_user_s_own_cancel_is_not_told(self) -> None:
         with self.connect() as sdr:
@@ -597,6 +665,17 @@ class Mock(unittest.TestCase):
         with recorded() as caught:
             sdr.close()
         self.assertEqual(caught, [], "the fault had not happened yet")
+
+    def test_ea_16c_a_capture_that_raised_run_ended_is_not_told_again_at_close(self) -> None:
+        with self.connect() as sdr:
+            profile = copy.deepcopy(sdr.profile)
+        profile["environment"]["sim.faults"] = [{"at_ns": 100_000_000, "fault": "device_lost", "target": "radio"}]
+        sdr = self.connect(profile)
+        with self.assertRaises(ezsdr.RunEnded):
+            sdr.rx.capture(1000, at=sdr.after(10.0))
+        with recorded() as caught:
+            sdr.close()
+        self.assertEqual([str(w.message) for w in caught], [])
 
     def test_ea_16c_the_record_bound_is_told_once_by_run_and_by_the_events_of_a_session(self) -> None:
         with self.connect() as sdr:

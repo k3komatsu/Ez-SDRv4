@@ -45,22 +45,24 @@ pub(crate) struct ColdConfig {
     action: Option<ActionId>,
     /// The transmit stream's generation the snapshot carries (RM-21); none for a receive start.
     generation: Option<u64>,
+    /// The root tick a timed `start_rx` asked for (RM-25); none for an untimed one and for a burst.
+    pub(crate) asked: Option<i64>,
 }
 
 impl ColdConfig {
     #[cfg(test)]
     pub(crate) fn new(base: impl Into<Arc<BTreeMap<Key, Value>>>) -> Self {
-        Self { base: base.into(), action: None, generation: None }
+        Self { base: base.into(), action: None, generation: None, asked: None }
     }
 
     /// The snapshot of the `start_rx` `id`.
     pub(crate) fn of(base: impl Into<Arc<BTreeMap<Key, Value>>>, id: ActionId) -> Self {
-        Self { base: base.into(), action: Some(id), generation: None }
+        Self { base: base.into(), action: Some(id), generation: None, asked: None }
     }
 
     /// The snapshot of the transmit burst `id` at the stream's `generation` (RM-21).
     pub(crate) fn of_tx(base: impl Into<Arc<BTreeMap<Key, Value>>>, id: ActionId, generation: u64) -> Self {
-        Self { base: base.into(), action: Some(id), generation: Some(generation) }
+        Self { base: base.into(), action: Some(id), generation: Some(generation), asked: None }
     }
 
     pub(crate) fn action(&self) -> Option<ActionId> {
@@ -112,7 +114,7 @@ impl ColdConfig {
     /// The snapshot of a booking a halt released (RM-41): the Action and the generation the owner still reads, and no values.
     pub(crate) fn released(&self) -> ColdConfig {
         static NONE: std::sync::OnceLock<Arc<BTreeMap<Key, Value>>> = std::sync::OnceLock::new();
-        ColdConfig { base: NONE.get_or_init(Default::default).clone(), action: self.action, generation: self.generation }
+        ColdConfig { base: NONE.get_or_init(Default::default).clone(), action: self.action, generation: self.generation, asked: self.asked }
     }
 }
 
@@ -548,7 +550,7 @@ impl Control {
             Action::Stop { target: None } | Action::Abort { .. } => {}
             Action::SetTimer { .. } => self.core.command_rejected(Some(id), "set_timer", "UR-26: not supported by this Provider"),
             // RM-12, RM-21: `start_rx` turns the receive stream on at its `at`, or at its booking
-            // if that is later; it is never late. A stream the layout holds no channel for is
+            // if that is later; it is never refused as late, and a late segment is told when it begins (RM-25). A stream the layout holds no channel for is
             // accepted and carries out nothing, as MockRadio's does (D14).
             // Another target, with or without params, is an unserved command (below).
             Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_start_rx(&ns, &verb) && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
@@ -576,12 +578,14 @@ impl Control {
                     }
                 };
                 let (seq, now) = (streams.next_seq(), self.core.now());
-                let e = timeline::command_instant(streams.line(stream), requested, now);
+                // RM-25: an untimed start takes effect at its receipt, not at the instant the Kernel gave it (RS-19).
+                let asked = requested.filter(|_| !untimed);
+                let e = timeline::command_instant(streams.line(stream), asked, now);
                 // The configuration is kept only for a start the line booked (#145): none for an unlinked stream or an instant that overflows.
                 // RM-40: a receive Replay's next segment is ready after the readout and the sweep of the one before it.
                 let ready = super::replay::rx::ready(&self.core, &streams, stream, now);
                 if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {
-                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));
+                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig { asked, ..ColdConfig::of(snapshot, id) }));
                 }
                 self.core.release_streams(streams);
             }
@@ -2372,6 +2376,25 @@ mod tests {
                 other => panic!("no frequency in the snapshot: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn rm_25_an_untimed_start_keeps_no_asked_instant() {
+        // RS-19: the Kernel gives an untimed start an instant of its own, which the user never asked for.
+        for untimed in [false, true] {
+            let (core, mut control, _device, _events, _guard) = staging_rig();
+            book_stop(&mut control, &core, 1);
+            let action = Action::Command {
+                target: crate::provider::test_support::target_of(&core.rx_id),
+                ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+                verb: ezsdr_kernel::spec::Ident::parse("start_rx").unwrap(),
+                params: BTreeMap::new(),
+                at: Some(AbsoluteDeadline::new(core.at(1_000))),
+            };
+            control.book(if untimed { Dispatched::new_untimed(ActionId(2), action, Some(core.rx_id.clone())) } else { Dispatched::new(ActionId(2), action, Some(core.rx_id.clone())) });
+            let asked: Vec<_> = lock(&core.streams).stream(stream_key(Dir::Rx, 0)).configs.values().map(|config| config.asked).collect();
+            assert_eq!(asked, [(!untimed).then_some(1_000)], "untimed {untimed}");
+        }
     }
 
     #[test]

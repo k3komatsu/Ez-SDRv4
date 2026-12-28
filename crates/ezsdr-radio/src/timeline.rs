@@ -430,6 +430,11 @@ pub fn lattice(t: i64, ratio: Rational) -> Result<i64, TimeError> {
     narrow(ceil_div(i128::from(t), num) * num)
 }
 
+/// RM-25: the instant a timed `start_rx` asked for (`asked`; none for an untimed one), when the segment it began has its origin later than the first lattice instant at or after it.
+pub fn late_start(asked: Option<i64>, origin: i64, ratio: Rational) -> Option<i64> {
+    asked.filter(|asked| lattice(*asked, ratio).is_ok_and(|first| origin > first))
+}
+
 /// The segments of one stream, in order (RM-16, RM-21, RM-25). Items take effect at their
 /// instants, in that order and, at one instant, in the order of their arrival. A receive
 /// segment cut with no sample has no SampleClock and is left out; a transmit one is kept. A

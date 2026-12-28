@@ -1,4 +1,4 @@
-//! Shared by `uhd_reactor.rs` (FakeDevice, default suite) and `hardware_reactor.rs` (an X310, GZ-8): the Mini Reactive Radio's carrier on one
+//! Shared by `uhd_responder.rs` (FakeDevice, default suite) and `hardware_responder.rs` (an X310, GZ-8): the Mini Reactive Radio's carrier on one
 //! USRP and the readings of its Manifest. The Run wrapper and the per-test watchdog are the radio-uhd tests' (`run.rs` takes `creation_limit`
 //! and `infra` from this module's root).
 #![allow(dead_code)]
@@ -128,7 +128,7 @@ pub fn carrier_at(temp: &rig::TempDir, late_policy: &str, turnaround_ns: i64, le
     Carrier { spec, profile, inputs: BTreeMap::from([(ping.1.hash.clone(), ping.0), (pong_ref.hash.clone(), pong_bytes)]) }
 }
 
-/// The responder's descriptor declares `budget_ns` (host.monotonic), as `reactor_budget.rs` writes it.
+/// The responder's descriptor declares `budget_ns` (host.monotonic), as `responder_budget.rs` writes it.
 pub fn budgeted(mut carrier: Carrier, component: &str, budget_ns: i64) -> Carrier {
     carrier.spec["graph"]["components"][component]["timing"] = json!({ "budget": { "duration": { "domain": ClockDomainId::HOST_MONOTONIC, "ticks": budget_ns } } });
     carrier
@@ -137,7 +137,7 @@ pub fn budgeted(mut carrier: Carrier, component: &str, budget_ns: i64) -> Carrie
 /// Adds a component `id` of the implementation `implementation` (no ports, no parameters) to the Island, with a budget when `budget_ns` is given.
 pub fn with_stub(mut carrier: Carrier, id: &str, implementation: &Implementation, budget_ns: Option<i64>) -> Carrier {
     let mut component = json!({
-        "id": id, "kind": "reactor", "ports": [], "params": [], "timing": {},
+        "id": id, "ports": [], "params": [], "timing": {},
         "requires": { "executor_kind": "ezsdr.exec.native" },
         "impl": { "kind": "ezsdr.impl.native", "id": implementation.id, "hash": implementation.hash }
     });
@@ -248,7 +248,7 @@ pub fn completed(manifest: &Manifest) {
 }
 
 pub fn miss_kind() -> EventKind {
-    EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).unwrap()
+    EventKind::parse(EventKind::COMPONENT_DEADLINE_MISS).unwrap()
 }
 
 /// The counter row of `component`'s deadline misses.
@@ -258,7 +258,7 @@ pub fn miss_row<'a>(manifest: &'a Manifest, component: &str) -> &'a ezsdr_kernel
         .counters
         .iter()
         .find(|row| row.kind == miss_kind() && matches!(&row.source, EventSource::Component { component: c, .. } if c.as_str() == component))
-        .unwrap_or_else(|| panic!("no PROCESSOR_DEADLINE_MISS row for {component}: {:?}", manifest.events.counters))
+        .unwrap_or_else(|| panic!("no COMPONENT_DEADLINE_MISS row for {component}: {:?}", manifest.events.counters))
 }
 
 // ---------------------------------------------------------------- the loopback verdict (B10), used by the FakeDevice's rehearsal and by the X310's test

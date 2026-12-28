@@ -1,10 +1,10 @@
-//! Phase 10 stage B's pure decisions: the `PROCESSOR_DEADLINE_MISS` payload (RS-32), the `component` event source and which view admits it (RS-31, RS-32), and which execution
+//! Phase 10 stage B's pure decisions: the `COMPONENT_DEADLINE_MISS` payload (RS-32), the `component` event source and which view admits it (RS-31, RS-32), and which execution
 //! classes are device-paced (KC-2). No Run, no thread, no clock.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ezsdr_kernel::event::{Event, EventCollector, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity};
+use ezsdr_kernel::event::{ComponentDeadlineMissPayload, Event, EventCollector, EventKind, EventSink, EventSource, Severity};
 use ezsdr_kernel::id::{ClockDomainId, IslandId, ResourceId};
 use ezsdr_kernel::module_api::ExecutionClass;
 use ezsdr_kernel::policy::EventKindRegistry;
@@ -17,7 +17,7 @@ fn ident(name: &str) -> Ident {
 }
 
 fn miss() -> EventKind {
-    EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).unwrap()
+    EventKind::parse(EventKind::COMPONENT_DEADLINE_MISS).unwrap()
 }
 
 fn component(island: u32, name: &str) -> EventSource {
@@ -32,20 +32,20 @@ fn at() -> TimePoint {
 
 #[test]
 fn rs_32_the_deadline_miss_payload_is_sixteen_bytes_budget_first() {
-    let payload = ProcessorDeadlineMissPayload { budget_ns: 0x0102_0304_0506_0708, elapsed_ns: 0x1112_1314_1516_1718 };
+    let payload = ComponentDeadlineMissPayload { budget_ns: 0x0102_0304_0506_0708, elapsed_ns: 0x1112_1314_1516_1718 };
     let hot = payload.to_hot();
     assert_eq!(hot.len(), 16);
     assert!(hot.len() <= ezsdr_kernel::event::HOT_PAYLOAD_BYTES, "RS-32's inline limit");
     assert_eq!(&hot[..8], &payload.budget_ns.to_le_bytes(), "the budget first");
     assert_eq!(&hot[8..], &payload.elapsed_ns.to_le_bytes(), "then the elapsed time");
-    assert_eq!(ProcessorDeadlineMissPayload::from_hot(&hot), Ok(payload));
-    assert!(ProcessorDeadlineMissPayload::from_hot(&hot[..15]).is_err(), "15 bytes are refused");
-    assert!(ProcessorDeadlineMissPayload::from_hot(&[hot.as_slice(), &[0]].concat()).is_err(), "17 bytes are refused");
+    assert_eq!(ComponentDeadlineMissPayload::from_hot(&hot), Ok(payload));
+    assert!(ComponentDeadlineMissPayload::from_hot(&hot[..15]).is_err(), "15 bytes are refused");
+    assert!(ComponentDeadlineMissPayload::from_hot(&[hot.as_slice(), &[0]].concat()).is_err(), "17 bytes are refused");
     // A delivered payload is the object; neither the bytes nor the members in order stand for it (RS-32d).
-    assert_eq!(ProcessorDeadlineMissPayload::from_payload(&serde_json::to_value(payload).unwrap()), Ok(payload));
+    assert_eq!(ComponentDeadlineMissPayload::from_payload(&serde_json::to_value(payload).unwrap()), Ok(payload));
     let bytes = serde_json::Value::Array(hot.iter().map(|b| serde_json::Value::from(*b)).collect());
     for refused in [bytes, serde_json::json!([1, 2]), serde_json::json!("x")] {
-        assert!(ProcessorDeadlineMissPayload::from_payload(&refused).is_err(), "{refused}");
+        assert!(ComponentDeadlineMissPayload::from_payload(&refused).is_err(), "{refused}");
     }
 }
 
@@ -145,7 +145,7 @@ fn rs_32d_the_deadline_miss_and_the_refusal_are_delivered_as_objects() {
     let policy = kinds.compile(&BTreeMap::new()).unwrap();
     let source = component(0, "a");
     let events = EventCollector::new(&[(source.clone(), miss()), (source.clone(), refused.clone())], &kinds.kinds(), 4, &policy);
-    let miss_bytes = ProcessorDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_500 }.to_hot();
+    let miss_bytes = ComponentDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_500 }.to_hot();
     let refused_bytes = ezsdr_kernel::event::ComponentActionRefusedPayload { action: 2, violations: 1, check: "ezsdr.update_class".to_owned() }.to_hot();
     assert_eq!(
         drained(&events, &[(source.clone(), miss(), &miss_bytes), (source, refused, &refused_bytes)]),
@@ -172,7 +172,7 @@ fn rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one() {
     let plain = EventKind::parse("test.PLAIN").unwrap();
     let mut kinds = EventKindRegistry::with_kernel_kinds();
     assert_eq!(kinds.register_hot_decoder(None, &plain, named), Err(RunError::UnknownEventKind { kind: "test.PLAIN".to_owned() }));
-    assert_eq!(kinds.register_hot_decoder(None, &miss(), named), Err(RunError::EventKindAlreadyRegistered { kind: EventKind::PROCESSOR_DEADLINE_MISS.to_owned() }));
+    assert_eq!(kinds.register_hot_decoder(None, &miss(), named), Err(RunError::EventKindAlreadyRegistered { kind: EventKind::COMPONENT_DEADLINE_MISS.to_owned() }));
     let decl = ezsdr_kernel::policy::EventKindDecl { kind: plain.clone(), default: ezsdr_kernel::policy::Reaction::Continue, severity: Severity::Info };
     kinds.register(None, decl).unwrap();
     // The kind is its owner's: another's decoder is refused, and leaves the place free.

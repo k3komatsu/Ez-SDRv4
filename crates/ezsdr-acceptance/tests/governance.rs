@@ -265,7 +265,7 @@ fn rust_files(root: &Path) -> Vec<PathBuf> {
 fn gz_08_hardware_tests_are_gated() {
     let root = workspace_root();
     // The two hardware files: radio-uhd's for Provider tests, acceptance's for tests that need the native Executor (which radio-uhd's tests cannot depend on).
-    let hardware = [root.join("crates/ezsdr-radio-uhd/tests/hardware.rs"), root.join("crates/ezsdr-acceptance/tests/hardware_reactor.rs")];
+    let hardware = [root.join("crates/ezsdr-radio-uhd/tests/hardware.rs"), root.join("crates/ezsdr-acceptance/tests/hardware_responder.rs")];
     for file in &hardware {
         let name = file.file_name().unwrap().to_string_lossy();
         let source = fs::read_to_string(file).unwrap();

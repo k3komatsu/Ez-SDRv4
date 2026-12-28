@@ -1,5 +1,5 @@
 //! Phase 10 stage B, the Kernel's part (B-1): a native Executor's components are stepped by the coordinator's one data thread in the device-paced classes (KC-46), their
-//! `PROCESSOR_DEADLINE_MISS` events come from a `component` source with a counter row each (RS-31, RS-34a, KC-8), and what stays true of that thread: a blocked step fails
+//! `COMPONENT_DEADLINE_MISS` events come from a `component` source with a counter row each (RS-31, RS-34a, KC-8), and what stays true of that thread: a blocked step fails
 //! a client's submit (KC-21a), cleanup joins the thread before any Executor stops (KC-46c, RS-6 step 3).
 //!
 //! No verdict is a wall interval. A positive wait is a condition with a 10 s expiry that fails through `infra` and is meant to be a hundred times what the right
@@ -17,7 +17,7 @@ use std::time::Duration as Wall;
 use ezsdr_kernel::coordinator::lock_record::{self, Held};
 use ezsdr_kernel::coordinator::start_probe::{self, FreezePoint, Point};
 use ezsdr_kernel::coordinator::{RunHandle, connect_session_spec, start_spec_run};
-use ezsdr_kernel::event::{EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity, Target};
+use ezsdr_kernel::event::{ComponentDeadlineMissPayload, EventKind, EventSink, EventSource, Severity, Target};
 use ezsdr_kernel::id::IslandId;
 use ezsdr_kernel::manifest::Manifest;
 use ezsdr_kernel::module_api::{Executor, ExecutorDescriptor, IslandDecl, ModuleError, PrepareContext, StepOutcome, StopMode};
@@ -38,7 +38,7 @@ fn ident(name: &str) -> Ident {
 }
 
 fn miss() -> EventKind {
-    EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).unwrap()
+    EventKind::parse(EventKind::COMPONENT_DEADLINE_MISS).unwrap()
 }
 
 fn component(name: &str) -> EventSource {
@@ -174,7 +174,7 @@ impl Executor for GatedExecutor {
     }
 }
 
-/// A [`ProbeExecutor`] that emits, on the hot path, one `PROCESSOR_DEADLINE_MISS` per step: first `repeats` of component `c1`, then one of `c2`, each carrying a 16-byte payload,
+/// A [`ProbeExecutor`] that emits, on the hot path, one `COMPONENT_DEADLINE_MISS` per step: first `repeats` of component `c1`, then one of `c2`, each carrying a 16-byte payload,
 /// and then nothing. No clock: the counts are scripted.
 struct ScriptedMissExecutor {
     inner: ProbeExecutor,
@@ -218,7 +218,7 @@ impl Executor for ScriptedMissExecutor {
             _ => None,
         };
         if let Some(handle) = handle {
-            let payload = ProcessorDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_000 + self.steps as u64 }.to_hot();
+            let payload = ComponentDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_000 + self.steps as u64 }.to_hot();
             events.emit(handle, until, Severity::Warning, &payload).map_err(|e| ModuleError::rejected(format!("test: {e}")))?;
             self.steps += 1;
             if self.steps > self.repeats {
@@ -239,7 +239,7 @@ impl Executor for ScriptedMissExecutor {
 
 // ---------------------------------------------------------------- B9 through the coordinator: each Island's view admits its own components only
 
-/// A [`ProbeExecutor`] that, in each `prepare` (one per Island), tries to resolve the `PROCESSOR_DEADLINE_MISS` source of its own component (`c1` on Island 0, `c2` on Island 1)
+/// A [`ProbeExecutor`] that, in each `prepare` (one per Island), tries to resolve the `COMPONENT_DEADLINE_MISS` source of its own component (`c1` on Island 0, `c2` on Island 1)
 /// and of the other Island's component under both Islands' ids, and records each verdict.
 struct CrossIslandExecutor(ProbeExecutor, Probe);
 
@@ -309,7 +309,7 @@ fn rs_30_a_miss_stamped_at_the_pass_instant_marks_only_the_artifacts_open_then_a
     // default reaction is `mark_artifact`) and the data thread goes on stepping.
     let probe = Probe::new();
     let (spec, profile) = docs(&[]);
-    let executor = ProbeExecutor::new("x", &probe).emitting_from(component("c1"), EventKind::PROCESSOR_DEADLINE_MISS, Severity::Warning);
+    let executor = ProbeExecutor::new("x", &probe).emitting_from(component("c1"), EventKind::COMPONENT_DEADLINE_MISS, Severity::Warning);
     let spans = [(-10, -5), (-10, i64::MAX / 2), (i64::MAX / 4, i64::MAX / 2)];
     let run = start(&spec, &profile, &probe, executor, RecordingSink::new("rec", &probe).returning_spans(&spans));
     let kept_stepping = |lines: &[String]| lines.iter().filter(|l| l.starts_with("x:step:")).count() >= 3;
@@ -330,7 +330,7 @@ fn rs_30_a_miss_stamped_at_the_pass_instant_marks_only_the_artifacts_open_then_a
 
 // ---------------------------------------------------------------- KC-8: the rows planned for budgeted components
 
-/// The `(source, count)` of every `component` row of PROCESSOR_DEADLINE_MISS (the Kernel's own row of that kind is not one).
+/// The `(source, count)` of every `component` row of COMPONENT_DEADLINE_MISS (the Kernel's own row of that kind is not one).
 fn miss_rows(manifest: &Manifest) -> Vec<(EventSource, u64)> {
     manifest.events.counters.iter().filter(|row| row.kind == miss() && matches!(row.source, EventSource::Component { .. })).map(|row| (row.source.clone(), row.count)).collect()
 }
@@ -406,10 +406,10 @@ fn rs_34a_a_run_delivers_three_of_a_components_eight_misses_and_the_next_compone
     assert_eq!((b.count, b.omitted, b.dropped, delivered(&component("c2"))), (1, 0, 0, 1), "{b:?}");
     let notices: Vec<_> = manifest.events.delivered.iter().filter(|event| event.kind == EventKind::parse(EventKind::EVENTS_OMITTED).unwrap()).collect();
     assert_eq!(notices.len(), 1, "one announcement, for c1's row only: {notices:?}");
-    assert_eq!(notices[0].payload, serde_json::json!({ "source": component("c1"), "kind": EventKind::PROCESSOR_DEADLINE_MISS }));
+    assert_eq!(notices[0].payload, serde_json::json!({ "source": component("c1"), "kind": EventKind::COMPONENT_DEADLINE_MISS }));
     support::assert_row_identity(&manifest);
     let payloads: Vec<_> =
-        manifest.events.delivered.iter().filter(|event| event.source == component("c1")).map(|event| ProcessorDeadlineMissPayload::from_payload(&event.payload).unwrap().elapsed_ns).collect();
+        manifest.events.delivered.iter().filter(|event| event.source == component("c1")).map(|event| ComponentDeadlineMissPayload::from_payload(&event.payload).unwrap().elapsed_ns).collect();
     assert_eq!(payloads, [2_000, 2_001, 2_002], "the first three are the ones delivered, with the payload the Executor emitted");
 }
 
@@ -432,7 +432,7 @@ fn gated_session(probe: &Probe, timeline: &Timeline, hold: &Gate) -> RunHandle {
     run
 }
 
-/// A device-paced Session on `session_docs` whose Executor emits a `PROCESSOR_DEADLINE_MISS` for `c1` once its first step is released, with `policies` as the `session_spec`'s, and a Sink holding one artifact
+/// A device-paced Session on `session_docs` whose Executor emits a `COMPONENT_DEADLINE_MISS` for `c1` once its first step is released, with `policies` as the `session_spec`'s, and a Sink holding one artifact
 /// open throughout. The first step waits for the returned guard's gate (opened on drop), so the miss cannot be reacted to before `connect` returns and the Run is `Running` (KC-21a).
 fn missing_session(policies: Option<serde_json::Value>, probe: &Probe) -> (RunHandle, OpenOnDrop) {
     let (mut session_spec, profile) = session_docs();
@@ -442,7 +442,7 @@ fn missing_session(policies: Option<serde_json::Value>, probe: &Probe) -> (RunHa
     let hold = gate();
     // Made before `connect`, so a failing `connect` or `Running` assertion opens the gate on unwinding instead of leaving the data thread parked on it.
     let open_on_drop = OpenOnDrop(hold.clone());
-    let executor = GatedExecutor::around(ProbeExecutor::new("x", probe).emitting_from(component("c1"), EventKind::PROCESSOR_DEADLINE_MISS, Severity::Warning), probe, &Timeline::default(), &hold);
+    let executor = GatedExecutor::around(ProbeExecutor::new("x", probe).emitting_from(component("c1"), EventKind::COMPONENT_DEADLINE_MISS, Severity::Warning), probe, &Timeline::default(), &hold);
     let recorder = RecordingSink::new("rec", probe).returning_spans(&[(-10, i64::MAX / 2)]);
     let mut assembly = sink(provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", probe)), recorder, probe);
     assembly.executors.insert(ident("exec"), Box::new(executor));
@@ -466,7 +466,7 @@ fn rs_26_a_session_spec_policy_overrides_the_default_reaction() {
     assert_eq!(manifest.artifacts[&ident("rec")][0].marks.len(), 1, "the default marks the open artifact");
 
     let probe = Probe::new();
-    let (run, hold) = missing_session(Some(serde_json::json!({ "failure": { "ezsdr.PROCESSOR_DEADLINE_MISS": "continue" } })), &probe);
+    let (run, hold) = missing_session(Some(serde_json::json!({ "failure": { "ezsdr.COMPONENT_DEADLINE_MISS": "continue" } })), &probe);
     open(&hold.0);
     assert!(probe.wait_until(kept_stepping, TEN), "{}", infra("the Executor was not stepped three times within 10 s"));
     let manifest = run.finish_checked();
@@ -474,7 +474,7 @@ fn rs_26_a_session_spec_policy_overrides_the_default_reaction() {
     assert!(manifest.artifacts[&ident("rec")][0].marks.is_empty(), "`continue` marks nothing: {:?}", manifest.artifacts);
 
     let probe = Probe::new();
-    let (run, hold) = missing_session(Some(serde_json::json!({ "failure": { "ezsdr.PROCESSOR_DEADLINE_MISS": "stop" } })), &probe);
+    let (run, hold) = missing_session(Some(serde_json::json!({ "failure": { "ezsdr.COMPONENT_DEADLINE_MISS": "stop" } })), &probe);
     open(&hold.0);
     // The Run's own policy stop is the condition: it reaches the Provider (RS-6 step 2) once the first miss is drained, before any client stop.
     assert!(probe.wait_for("radio:stop", TEN), "{}", infra("the policy's stop did not reach the Provider within 10 s"));
@@ -482,7 +482,7 @@ fn rs_26_a_session_spec_policy_overrides_the_default_reaction() {
     assert_eq!(manifest.termination.reason, Termination::Stopped { cause: StopCause::Policy { event: miss() } });
 }
 
-/// A [`ProbeExecutor`] whose first `step` waits for `hold`, then emits on the hot path, in this order, one `PROCESSOR_DEADLINE_MISS` of `c1` when `with_miss`, and `refusals` `COMPONENT_ACTION_REFUSED` of `c1`
+/// A [`ProbeExecutor`] whose first `step` waits for `hold`, then emits on the hot path, in this order, one `COMPONENT_DEADLINE_MISS` of `c1` when `with_miss`, and `refusals` `COMPONENT_ACTION_REFUSED` of `c1`
 /// each naming `check`, and records `x:storm_done`: with `EVENT_RING_DEPTH + 4` of them the last refusals find the ring full.
 struct StormExecutor {
     inner: ProbeExecutor,
@@ -529,7 +529,7 @@ impl Executor for StormExecutor {
             let (events, miss, refused) = self.events.as_ref().expect("prepared");
             let emit = |handle, payload: &[u8]| events.emit(handle, until, Severity::Warning, payload).map_err(|e| ModuleError::rejected(format!("test: {e}")));
             if self.with_miss {
-                emit(*miss, &ProcessorDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_000 }.to_hot())?;
+                emit(*miss, &ComponentDeadlineMissPayload { budget_ns: 1_000, elapsed_ns: 2_000 }.to_hot())?;
             }
             let payload = ezsdr_kernel::event::ComponentActionRefusedPayload { action: 0, violations: 1, check: self.check.to_owned() }.to_hot();
             for _ in 0..self.refusals {
@@ -559,7 +559,7 @@ fn rs_36_a_drain_reacts_to_the_bodies_it_took_before_the_drops_that_followed_the
     let (hold, resume) = (gate(), gate());
     let (_open_hold, _open_resume) = (OpenOnDrop(hold.clone()), OpenOnDrop(resume.clone()));
     let (mut session_spec, profile) = session_docs();
-    session_spec["policies"] = serde_json::json!({ "failure": { "ezsdr.PROCESSOR_DEADLINE_MISS": "stop", "ezsdr.COMPONENT_ACTION_REFUSED": "abort" } });
+    session_spec["policies"] = serde_json::json!({ "failure": { "ezsdr.COMPONENT_DEADLINE_MISS": "stop", "ezsdr.COMPONENT_ACTION_REFUSED": "abort" } });
     let executor = StormExecutor::new(&probe, &hold, true, ezsdr_kernel::coordinator::EVENT_RING_DEPTH + 4, "ezsdr.input");
     let mut assembly = sink(provider(paced().assembly, "radio", ThreadedProvider::new("radio", "radio", &probe)), RecordingSink::new("rec", &probe), &probe);
     assembly.executors.insert(ident("exec"), Box::new(executor));

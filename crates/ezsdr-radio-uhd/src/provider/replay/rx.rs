@@ -126,6 +126,8 @@ pub(crate) struct Seg {
     by: u64,
     origin: i64,
     config: Config,
+    /// The instant a timed `start_rx` asked for, when this segment begins later than that and has not told it (RM-25).
+    late: Option<i64>,
     /// Root ticks a sample.
     n: i64,
     /// The bound its `start_rx` asked for: the record's length, whatever cuts the segment.
@@ -453,7 +455,8 @@ impl ReplayRx {
                 streams.started(key, origin, next.segment.config);
             }
         }
-        Ok(State::Recording(Box::new(Seg { by, origin, config: next.segment.config, n, samples, w, ports, cut_at: None, handle, domain: None })))
+        let late = ezsdr_radio::timeline::late_start(next.settings.as_ref().and_then(|settings| settings.asked), origin, next.segment.config.ratio);
+        Ok(State::Recording(Box::new(Seg { by, origin, config: next.segment.config, late, n, samples, w, ports, cut_at: None, handle, domain: None })))
     }
 
     /// RM-25, UR-25: a start issued with less than the declared command lead before its origin is reported, as a host start is.
@@ -555,6 +558,14 @@ impl ReplayRx {
             *cut_due = Due { tick: cut_due.tick.min(now), host: cut_due.host.min(host_now) };
         }
         let past = cut_due.reached(now, host_now, margin);
+        // RM-25: a late start is told once its origin has passed, or before it settles by the host's clock (UR-29a); a segment that left the plan before never began.
+        if now >= seg.origin || past {
+            if let Some(asked) = seg.late.take() {
+                let origin = core.at(seg.origin);
+                let payload = serde_json::to_value(LateCommandPayload { requested: core.at(asked), applied: origin }).expect("a payload");
+                core.emit_at(&core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, payload, origin);
+            }
+        }
         // `w_r` past the cut.
         let late = cut_due.after(seg.w, w).reached(now, host_now, margin);
         let align = core.description.rx_replay.expect("a receive Replay radio").record_align_samples;

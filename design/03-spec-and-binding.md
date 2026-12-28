@@ -195,7 +195,7 @@ SpecError        UnsupportedVersion { found, supported } | UnknownField { path }
   *Test:* `sb_19a_absent_is_count_and_the_body_states_it`, `sb_19a_an_unknown_mode_is_refused`, `sb_19a_a_session_spec_sets_the_mode`, `sb_19a_a_session_spec_sets_keep_and_it_keeps`.
 - **SB-20** `extensions` is a map from a `Namespace` to opaque content. The Kernel copies it into the Manifest and never interprets it, so a member named for a placement (`island`, `environment`) is carried like any other.
   *Test:* `sb_20_extensions_reach_the_manifest_verbatim`; such a member by `sb_09_the_placement_words_are_refused_at_every_closed_position`.
-- **SB-20a** `inputs` lists artifacts the Run consumes that no schedule entry carries — the waveform a Reactor transmits, for example. Each is an `InputRef` (spec 04 RS-44), which KC-9 verifies exactly as it verifies a scheduled waveform and whose bytes join the Run's input store, where a Module reads them by hash (MA-5a) and may name them in an Action (RS-44a). The Kernel reads nothing else about an input: which component uses it, and how, is that component's parameters' business (MA-36). Absent means empty. A Session declares inputs through its `session_spec` (RS-12a).
+- **SB-20a** `inputs` lists artifacts the Run consumes that no schedule entry carries — the waveform a component transmits, for example. Each is an `InputRef` (spec 04 RS-44), which KC-9 verifies exactly as it verifies a scheduled waveform and whose bytes join the Run's input store, where a Module reads them by hash (MA-5a) and may name them in an Action (RS-44a). The Kernel reads nothing else about an input: which component uses it, and how, is that component's parameters' business (MA-36). Absent means empty. A Session declares inputs through its `session_spec` (RS-12a).
   *Test:* `ke_01_a_declared_input_is_stored_and_recorded`, `ke_01_a_declared_input_is_verified_as_a_scheduled_one_is`, `sb_09_inputs_is_a_top_level_field`, `sb_20a_a_session_declares_its_inputs`, `sb_20a_a_session_s_input_store_keeps_only_the_declared_bytes`.
 
 ### BindingProfile
@@ -544,3 +544,4 @@ Measured transfer costs and any placement search, which are never Kernel work (V
 | 2026-12-28 | SB-3 | a selector's numbers compare by SB-6, not by their JSON spelling | pre-freeze review A37 |
 | 2026-12-28 | SB-30 | a check is given the resources alone at `validate`: no entry for an output | owner 2026-12-27 |
 | 2026-12-28 | SB-30 | at `validate` every check is given the resources' entries alone: no shipped check reads an output's `params`, a Sink's own values are judged at `prepare`, and an opt-in method can be added later | owner 2026-12-27 |
+| 2026-12-28 | SB-20a | wording: the one word is Component | owner 2026-12-28 |

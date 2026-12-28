@@ -15,8 +15,8 @@ use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, Ev
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId};
 use ezsdr_kernel::module_api::{
-    ActionReceiver, ActionSubmitter, AttachedPort, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Endpoint, ExecutionClass,
-    Executor, GeneratedWaveform, IslandDecl, ModuleError, Pacing, ParamDecl, PrepareContext, StepOutcome, StopMode, UpdateClass,
+    ActionReceiver, ActionSubmitter, AttachedPort, ComponentDescriptor, ComponentImpl, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, Endpoint, ExecutionClass, Executor,
+    GeneratedWaveform, IslandDecl, ModuleError, Pacing, ParamDecl, PrepareContext, StepOutcome, StopMode, UpdateClass,
 };
 use ezsdr_kernel::policy::Policy;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Scalar, Value};
@@ -372,7 +372,6 @@ pub fn param(name: &str, class: Option<UpdateClass>) -> ParamDecl {
 pub fn component(name: &str, params: Vec<ParamDecl>) -> ComponentDescriptor {
     ComponentDescriptor {
         id: id(name),
-        kind: ComponentKind::Reactor,
         ports: vec![Port { name: id("rx"), direction: PortDirection::In, contract: DataContractId::parse("ezsdr.stream.cf32").unwrap() }],
         params,
         timing: ComponentTiming::default(),

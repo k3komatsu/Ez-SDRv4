@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ezsdr_exec_native::{Component, ComponentContext, Implementation, NativeExecutor, Out, Params};
 use ezsdr_kernel::binding::Violation;
 use ezsdr_kernel::event::ActionId;
-use ezsdr_kernel::event::{Action, EventCollector, EventHandle, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity, Target};
+use ezsdr_kernel::event::{Action, ComponentDeadlineMissPayload, EventCollector, EventHandle, EventKind, EventSink, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, IslandId, MemoryDomainId};
 use ezsdr_kernel::module_api::{
-    ActionReceiver, ActionSubmitter, ComponentDescriptor, ComponentImpl, ComponentKind, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, ExecutionClass, Executor, IslandDecl,
-    ModuleError, ModuleErrorKind, Pacing, PrepareContext, StepOutcome,
+    ActionReceiver, ActionSubmitter, ComponentDescriptor, ComponentImpl, ComponentPlacement, ComponentRequires, ComponentTiming, Dispatched, ExecutionClass, Executor, IslandDecl, ModuleError,
+    ModuleErrorKind, Pacing, PrepareContext, StepOutcome,
 };
 use ezsdr_kernel::policy::Policy;
 use ezsdr_kernel::run::RunError;
@@ -34,7 +34,7 @@ fn id(name: &str) -> Ident {
 }
 
 fn miss_kind() -> EventKind {
-    EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).unwrap()
+    EventKind::parse(EventKind::COMPONENT_DEADLINE_MISS).unwrap()
 }
 
 fn slow_hash() -> ContentHash {
@@ -273,12 +273,12 @@ impl Harness {
     }
 
     /// The delivered misses: `(source, time, severity, payload)`.
-    fn misses(&self) -> Vec<(EventSource, TimePoint, Severity, ProcessorDeadlineMissPayload)> {
+    fn misses(&self) -> Vec<(EventSource, TimePoint, Severity, ComponentDeadlineMissPayload)> {
         self.events
             .drain(TimePoint::new(ROOT, 0))
             .into_iter()
             .filter(|e| e.kind == miss_kind())
-            .map(|e| (e.source, e.time, e.severity, ProcessorDeadlineMissPayload::from_payload(&e.payload).unwrap()))
+            .map(|e| (e.source, e.time, e.severity, ComponentDeadlineMissPayload::from_payload(&e.payload).unwrap()))
             .collect()
     }
 
@@ -292,7 +292,6 @@ impl Harness {
 fn component(name: &str, budget_ns: Option<i64>) -> ComponentDescriptor {
     ComponentDescriptor {
         id: id(name),
-        kind: ComponentKind::Reactor,
         ports: Vec::new(),
         params: Vec::new(),
         timing: ComponentTiming { budget: budget_ns.map(|ns| RelativeBudget::new(Duration::new(HOST, ns)).unwrap()) },
@@ -414,7 +413,7 @@ fn nx_10_a_step_over_its_budget_emits_one_event_stamped_at_until_with_the_budget
         assert_eq!(source, &EventSource::Component { island: IslandId::local(100), component: id("c") });
         assert_eq!(*severity, Severity::Warning);
         assert_eq!(*time, at, "stamped at the step's `until`, in its domain, not in host.monotonic");
-        assert_eq!(*payload, ProcessorDeadlineMissPayload { budget_ns: B as u64, elapsed_ns: (B + 7) as u64 });
+        assert_eq!(*payload, ComponentDeadlineMissPayload { budget_ns: B as u64, elapsed_ns: (B + 7) as u64 });
         assert_eq!(h.host_ns(), SEED_NS + B + 7);
     }
 }
@@ -576,7 +575,7 @@ fn nx_10_a_slow_on_timer_is_a_miss_of_its_component() {
         executor.step(until(10)).unwrap();
         let misses = h.misses();
         assert_eq!(misses.len(), 1, "{class:?}");
-        assert_eq!(misses[0].3, ProcessorDeadlineMissPayload { budget_ns: B as u64, elapsed_ns: (B + 7) as u64 });
+        assert_eq!(misses[0].3, ComponentDeadlineMissPayload { budget_ns: B as u64, elapsed_ns: (B + 7) as u64 });
         assert_eq!(h.host_reads(), 2, "two clock reads for the turn, as before");
 
         // A fast handler and a slow `step`: the interval is the sum of the two.

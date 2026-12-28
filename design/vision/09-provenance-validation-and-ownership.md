@@ -59,7 +59,7 @@ Validation may determine:
 - timing feasibility,
 - calibration requirements,
 - memory requirements,
-- Processor placement,
+- component placement,
 - Host/GPU/device transfer cost,
 - Peripheral timing guarantees,
 - required extensions,
@@ -104,8 +104,8 @@ On:
 client disconnect
 AI-agent failure
 timeout
-Processor crash
-Reactor failure
+component crash
+component failure
 stream error
 plugin crash
 device disconnect
@@ -128,7 +128,7 @@ The default is Attached. A student who wants to set up a repeating transmission,
 
 ## Policy is a closed table
 
-A Run's failure policy is a declarative table from event kinds to one of four reactions, plus the cleanup sequence above. It is not a rules engine and has no expression language; conditions that need logic belong in a Reactor or in Python orchestration.
+A Run's failure policy is a declarative table from event kinds to one of four reactions, plus the cleanup sequence above. It is not a rules engine and has no expression language; conditions that need logic belong in a component or in Python orchestration.
 
 ---
 
@@ -170,7 +170,7 @@ A useful guideline is:
 | Time scale | Typical execution location |
 |---|---|
 | ns–µs | FPGA / RFNoC / hardware |
-| µs–ms | native/WASM real-time Processor/Reactor |
+| µs–ms | native/WASM real-time component |
 | ms–s | Python / host control |
 | s–min | AI agent / experiment orchestration |
 
@@ -192,7 +192,7 @@ Conceptually:
 Linux TAP
     │
     ▼
- MAC Reactor
+ MAC component
     │
     ▼
  PHY TX
@@ -206,7 +206,7 @@ Linux TAP
  PHY RX
     │
     ▼
- MAC Reactor
+ MAC component
     │
     ▼
  Linux TAP

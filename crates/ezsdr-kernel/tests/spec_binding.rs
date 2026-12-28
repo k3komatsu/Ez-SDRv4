@@ -417,7 +417,7 @@ fn every_position_spec() -> serde_json::Value {
         "inputs": [input],
         "graph": {
             "components": { "c": {
-                "id": "c", "kind": "processor", "ports": [{ "name": "in", "direction": "in", "contract": "complex.sc16" }],
+                "id": "c", "ports": [{ "name": "in", "direction": "in", "contract": "complex.sc16" }],
                 "params": [{ "key": "proc.p", "schema": {}, "update_class": "hardware_timed", "default": {} }],
                 "timing": { "budget": { "duration": { "domain": { "node": 0, "local": 1 }, "ticks": 1 } } }, "requires": { "executor_kind": "any" },
                 "impl": { "kind": "test.impl", "id": "x", "hash": ContentHash::of_bytes(b"c") }
@@ -1318,7 +1318,7 @@ fn sb_15_link_contract_and_sink_policy() {
 
 #[test]
 fn sb_15_a_bound_resource_port_is_a_link_endpoint() {
-    // Vision §7's own correct diagram is `PHY Processor -> SampleStream -> Radio
+    // Vision §7's own correct diagram is `PHY component -> SampleStream -> Radio
     // Port`. Before a Resource declared its Ports, a `PortRef` naming a resource
     // resolved to no contract and `plan()` refused the link twice — once as an
     // MA-22 cycle and once as "touches an unplaced component" — so a Spec could not
@@ -3987,7 +3987,7 @@ fn sb_39_the_plan_records_the_contract_the_link_actually_carries() {
     // Manifest (RS-38) and is what a Link Module's `create(&DataLinkDecl)` receives
     // (MA-27). Resolving the consumer through `graph.components` alone and defaulting
     // to `ezsdr.control` gave that default to every link whose consumer is a resource
-    // port — Vision §7's own `PHY Processor -> Radio Port` — after `validate` had
+    // port — Vision §7's own `PHY component -> Radio Port` — after `validate` had
     // already checked SC-3 against the real one.
     let sc16 = ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.sc16").expect("id");
     let mut spec = minimal_spec();

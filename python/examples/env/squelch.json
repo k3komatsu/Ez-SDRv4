@@ -9,7 +9,6 @@
   },
   "component": {
     "id": "sq",
-    "kind": "reactor",
     "ports": [
       {
         "name": "rx",

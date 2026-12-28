@@ -87,7 +87,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One graph component, by the Island that places it: the source of a per-component\nevent such as `PROCESSOR_DEADLINE_MISS`, so RS-34a bounds each component's row on its own\n(RS-31, RS-32).",
+          "description": "One graph component, by the Island that places it: the source of a per-component\nevent such as `COMPONENT_DEADLINE_MISS`, so RS-34a bounds each component's row on its own\n(RS-31, RS-32).",
           "properties": {
             "component": {
               "$ref": "#/$defs/Ident",

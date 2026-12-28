@@ -4100,9 +4100,9 @@ fn mr_29_a_receive_link_never_begins_before_t0() {
 }
 
 #[test]
-fn mr_29_start_rx_is_never_late() {
-    // MR-29: a `start_rx` whose `at` has passed is not late — no `LATE_COMMAND` — and the
-    // stream restarts at the receipt, not at the past `at` nor a lead after it.
+fn mr_29_a_past_start_rx_begins_at_its_receipt_and_is_told() {
+    // MR-29: a `start_rx` whose `at` has passed is not refused as late: the
+    // stream restarts at the receipt, not at the past `at` nor a lead after it, and `LATE_COMMAND` tells it (RM-25).
     let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
     h.arm_start(0).unwrap();
     h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
@@ -4114,7 +4114,7 @@ fn mr_29_start_rx_is_never_late() {
     assert_eq!(clocks, [(0, Some(1_000_000)), (3_000_000, None)], "the restart is at the receipt, not at the past `at`");
     let late =
         h.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND).count();
-    assert_eq!(late, 0, "a `start_rx` is never late");
+    assert_eq!(late, 1, "the start began later than asked");
 }
 
 #[test]
@@ -6717,4 +6717,88 @@ fn mr_02_versions_are_requirements() {
     assert_eq!(refused(&b), "MR-2: the binding names no profile; this Module runs x3xx 0.1.0 and ideal 2.0.0");
     b.module.id = ModuleId::parse("other.mock").unwrap();
     assert_eq!(refused(&b), "MR-2: needs other.mock; this Module is ezsdr.radio.mock 2.0.0");
+}
+
+#[test]
+fn rm_25_an_off_lattice_start_at_a_fractional_ratio_is_not_late() {
+    // 19.5 MS/s is 2000/39 root ticks a sample: `at` between two lattice instants begins at the next one, which is on time.
+    let mut h = Harness::new("ideal", &[("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(19_500_000.0).unwrap()))], &[], &[], Some((BackPressure::DropOldest, 64)));
+    h.arm_start(0).unwrap();
+    h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    h.step(1_000_000).unwrap();
+    h.actions.push(start_rx("mock/rx/s0", Some(12_000_001)));
+    h.step(2_000_000).unwrap();
+    h.step(14_000_000).unwrap();
+    let origins: Vec<_> = h.clocks.sample_clock_records().into_iter().map(|record| record.origin.ticks_in(ROOT).unwrap()).collect();
+    assert_eq!(origins.last(), Some(&12_002_000));
+    let told =
+        h.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND).count();
+    assert_eq!(told, 0);
+}
+
+#[test]
+fn rm_25_an_untimed_start_is_never_late() {
+    // RS-19: the Kernel gives an untimed start an instant of its own; the segment that begins later is not late.
+    let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+    h.arm_start(0).unwrap();
+    h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    h.step(1_000_000).unwrap();
+    h.actions.push_untimed(start_rx("mock/rx/s0", Some(1_000_000)));
+    h.step(2_000_000).unwrap();
+    h.step(4_000_000).unwrap();
+    assert!(h.clocks.sample_clock_records().last().unwrap().origin.ticks_in(ROOT).unwrap() > 1_000_000, "it begins later than the instant the Kernel chose");
+    let told =
+        h.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND).count();
+    assert_eq!(told, 0);
+}
+
+#[test]
+fn rm_25_a_segment_lost_at_its_origin_is_not_told() {
+    // Two finite starts asked at 3 ms: the second begins behind the first, at 4 ms, where the device is lost. It never begins.
+    for (loss_ns, told) in [(4_000_000, 0), (4_000_001, 1)] {
+        let env = [("sim.faults", serde_json::json!([device_lost_at(loss_ns)]))];
+        let mut h = Harness::new("ideal", &[], &[], &env, Some((BackPressure::DropOldest, 64)));
+        h.arm_start(0).unwrap();
+        h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+        h.step(1_000_000).unwrap();
+        for _ in 0..2 {
+            let mut start = start_rx("mock/rx/s0", Some(3_000_000));
+            let Action::Command { params, .. } = &mut start else { unreachable!() };
+            params.insert(Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), Value::from(1_000));
+            h.actions.push(start);
+        }
+        h.step(2_000_000).unwrap();
+        assert!(h.step(6_000_000).is_err(), "the device is lost");
+        let late = h
+            .events
+            .drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0))
+            .iter()
+            .filter(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND)
+            .count();
+        assert_eq!(late, told, "lost at {loss_ns}");
+    }
+}
+
+#[test]
+fn rm_25_an_asked_instant_leaves_with_its_segment() {
+    let mut h = Harness::new("ideal", &[], &[], &[], Some((BackPressure::DropOldest, 64)));
+    h.arm_start(0).unwrap();
+    h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    h.step(1_000_000).unwrap();
+    h.actions.push(start_rx("mock/rx/s0", Some(1_000_000)));
+    h.step(3_000_000).unwrap();
+    assert_eq!(h.mock.retained().asked, 1);
+    h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    h.step(5_000_000).unwrap();
+    h.step(9_000_000).unwrap();
+    assert_eq!(h.mock.retained().asked, 0);
+}
+
+#[test]
+fn rm_25_an_unlinked_stream_keeps_no_asked_instant() {
+    let mut h = Harness::new("ideal", &[], &[], &[], None);
+    h.arm_start(0).unwrap();
+    h.actions.push(start_rx("mock/rx/s0", Some(1_000_000)));
+    h.step(2_000_000).unwrap();
+    assert_eq!(h.mock.retained().asked, 0);
 }

@@ -15,7 +15,7 @@ mod params;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ezsdr_kernel::event::{Action, ActionId, ComponentActionRefusedPayload, Event, EventHandle, EventKind, EventSink, EventSource, ProcessorDeadlineMissPayload, Severity, Target};
+use ezsdr_kernel::event::{Action, ActionId, ComponentActionRefusedPayload, ComponentDeadlineMissPayload, Event, EventHandle, EventKind, EventSink, EventSource, Severity, Target};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, MemoryDomainId, ModuleId};
 use ezsdr_kernel::module_api::{
@@ -224,14 +224,14 @@ fn internal(message: String) -> ModuleError {
 }
 
 impl Budget {
-    /// NX-10: emits one `PROCESSOR_DEADLINE_MISS` on the hot path when the step that began at
+    /// NX-10: emits one `COMPONENT_DEADLINE_MISS` on the hot path when the step that began at
     /// `started` and ended at `ended` (both `host.monotonic` ns) overran, stamped `until`.
     fn report(&self, view: &dyn EventSink, ended: i64, started: i64, until: TimePoint) -> Result<(), ModuleError> {
         // A negative difference cannot come from a conforming clock (TM-16a): not a miss.
         let Some(elapsed_ns) = ended.checked_sub(started).and_then(|d| u64::try_from(d).ok()).filter(|&e| is_miss(e, self.ns)) else {
             return Ok(());
         };
-        let payload = ProcessorDeadlineMissPayload { budget_ns: self.ns, elapsed_ns }.to_hot();
+        let payload = ComponentDeadlineMissPayload { budget_ns: self.ns, elapsed_ns }.to_hot();
         view.emit(self.handle, until, Severity::Warning, &payload).map_err(|e| internal(format!("NX-10: the deadline miss was refused: {e}")))
     }
 }
@@ -424,7 +424,7 @@ impl NativeExecutor {
         };
         // `RelativeBudget::new` guarantees a positive duration in `host.monotonic` (TM-15).
         let ns = u64::try_from(declared.duration().ticks_in(ClockDomainId::HOST_MONOTONIC).expect("TM-15: a budget is in host.monotonic")).expect("TM-15: a budget is positive");
-        let (_, handle) = Self::row(ctx, &descriptor.id, EventKind::PROCESSOR_DEADLINE_MISS, "NX-10")?;
+        let (_, handle) = Self::row(ctx, &descriptor.id, EventKind::COMPONENT_DEADLINE_MISS, "NX-10")?;
         Ok(Some(Budget { ns, time: ctx.time.clone(), handle }))
     }
 

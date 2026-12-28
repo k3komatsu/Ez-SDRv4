@@ -233,7 +233,7 @@
     },
     "ports": {
       "default": [],
-      "description": "The Ports this node carries, for a node that is a stream endpoint. A Spec\nlinks a component to a bound resource through one of these, which is how\nVision §7's `PHY Processor -> SampleStream -> Radio Port` is expressible;\nwithout them `PortRef.component` could name a resource but no contract\ncould be checked against it (MA-10, SB-15, SC-1, SC-3).",
+      "description": "The Ports this node carries, for a node that is a stream endpoint. A Spec\nlinks a component to a bound resource through one of these, which is how\nVision §7's `PHY component -> SampleStream -> Radio Port` is expressible;\nwithout them `PortRef.component` could name a resource but no contract\ncould be checked against it (MA-10, SB-15, SC-1, SC-3).",
       "items": {
         "$ref": "#/$defs/Port"
       },

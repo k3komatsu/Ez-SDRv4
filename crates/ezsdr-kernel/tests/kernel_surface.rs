@@ -534,7 +534,8 @@ fn ov_23b_kernel_growth_is_the_new_count() {
     // 116 of 270: the two `*HotPayload` Manifest forms left and `policy::HotDecoder` (RS-32d), NEW:, was added (pre-freeze A25).
     // 115 of 269: `module_api::RfPath`, NEW:, left with the RF axis of the ExecutionClass (D14).
     // 116 of 270: `manifest::BuildInfo` (RS-38), NEW:, names which code a Run ran (KL-28).
-    assert_eq!((new.len(), total), (116, 270), "OV-23b, GZ-2: the Kernel's public surface changed");
+    // 115 of 269: `module_api::ComponentKind`, NEW:, left: nothing read it (MA-36).
+    assert_eq!((new.len(), total), (115, 269), "OV-23b, GZ-2: the Kernel's public surface changed");
 }
 
 #[test]

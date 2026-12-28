@@ -63,7 +63,7 @@
     },
     "ComponentDescriptor": {
       "additionalProperties": false,
-      "description": "What a Processor or Reactor declares about itself (MA-36).",
+      "description": "What a component declares about itself (MA-36). It may transform samples, emit\nActions (through `admit()`, MA-14a), or do both.",
       "properties": {
         "id": {
           "$ref": "#/$defs/Ident",
@@ -72,10 +72,6 @@
         "impl": {
           "$ref": "#/$defs/ComponentImpl",
           "description": "How its code is identified (MA-21)."
-        },
-        "kind": {
-          "$ref": "#/$defs/ComponentKind",
-          "description": "Whether it transforms samples or reacts to them (MA-36)."
         },
         "params": {
           "default": [],
@@ -106,7 +102,6 @@
       },
       "required": [
         "id",
-        "kind",
         "ports",
         "requires",
         "impl"
@@ -142,21 +137,6 @@
         "id"
       ],
       "type": "object"
-    },
-    "ComponentKind": {
-      "description": "What kind of component this is (MA-36).",
-      "oneOf": [
-        {
-          "const": "processor",
-          "description": "Transforms samples.",
-          "type": "string"
-        },
-        {
-          "const": "reactor",
-          "description": "A stateful decision component: it turns what it receives — events and messages\nin Vision §19's words — into Actions, which it emits through `admit()` (MA-14a).",
-          "type": "string"
-        }
-      ]
     },
     "ComponentRequires": {
       "additionalProperties": false,
@@ -442,7 +422,7 @@
       "type": "object"
     },
     "Reaction": {
-      "description": "One of exactly four reactions. It is a table: there is no expression language\nand no rules engine, and logic that needs conditions belongs in a Reactor or in\nclient orchestration.\n\nRule: RS-26.",
+      "description": "One of exactly four reactions. It is a table: there is no expression language\nand no rules engine, and logic that needs conditions belongs in a component or in\nclient orchestration.\n\nRule: RS-26.",
       "oneOf": [
         {
           "const": "continue",

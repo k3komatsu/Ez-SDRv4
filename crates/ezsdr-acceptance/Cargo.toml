@@ -33,5 +33,5 @@ ezsdr-kernel = { path = "../ezsdr-kernel", features = ["testing"] }
 ezsdr-server = { path = "../ezsdr-server", features = ["test-support"] }
 
 [features]
-# GZ-8: compiles `tests/hardware_reactor.rs` (B10), which needs the Provider with its libuhd driver; off by default, so no build needs UHD installed.
+# GZ-8: compiles `tests/hardware_responder.rs` (B10), which needs the Provider with its libuhd driver; off by default, so no build needs UHD installed.
 uhd = ["ezsdr-radio-uhd/uhd"]

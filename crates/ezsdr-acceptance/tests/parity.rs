@@ -6263,3 +6263,118 @@ fn parity_receive_replay_vocabulary() {
         assert!(envelope["replay"]["rx"].is_null(), "{name}: no receive terms without rx_replay");
     }
 }
+
+/// One receive command of a late-start sequence, pushed at relative `rel` ms (each Provider takes it a millisecond later).
+enum LateStep {
+    Stop,
+    /// `start_rx` for `samples`, at relative `at` ms or untimed.
+    Start(Option<i64>, Option<i64>),
+    /// A cold receive frequency.
+    Set,
+    /// An untimed `start_rx` as the Kernel dispatches it (RS-19): its instant the X3xx command lead after the push, `untimed` set.
+    Bare,
+}
+
+/// A case's name, its commands by the instant they are pushed, and the `(asked, origin)` of every start told.
+type LateCase = (&'static str, Vec<(i64, LateStep)>, Vec<(i64, i64)>);
+
+/// The `LATE_COMMAND`s of one run as `(requested, applied, event time)`, each from T0.
+fn late_commands(run: &RxRun) -> Vec<(i64, i64, i64)> {
+    run.events
+        .iter()
+        .filter(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND)
+        .map(|event| {
+            let ticks = |field: &str| event.payload[field]["ticks"].as_i64().unwrap() - run.t0;
+            (ticks("requested"), ticks("applied"), event.time.ticks_in(event.time.domain()).unwrap() - run.t0)
+        })
+        .collect()
+}
+
+#[test]
+fn rm_25_parity_a_late_start_is_told_once_when_its_segment_begins() {
+    use LateStep::{Bare, Set, Start, Stop};
+    // The Stop is pushed at 10 ms and taken at 11 ms, so the earliest origin after it is 26 ms (`rx_stopped_pair`).
+    // Each expectation: the `(asked, origin)` of every start told, in ms from T0.
+    let cases: Vec<LateCase> = vec![
+        ("enough lead", vec![(10, Stop), (12, Start(Some(40), None))], vec![]),
+        ("exactly the earliest", vec![(10, Stop), (12, Start(Some(26), None))], vec![]),
+        ("too near", vec![(10, Stop), (12, Start(Some(14), None))], vec![(14, 26)]),
+        ("in the past", vec![(10, Stop), (12, Start(Some(5), None))], vec![(5, 26)]),
+        ("untimed after a stop", vec![(10, Stop), (12, Start(None, None))], vec![]),
+        ("untimed behind a finite one", vec![(10, Stop), (12, Start(Some(40), Some(4_000))), (20, Start(None, None))], vec![]),
+        ("two finite at one instant", vec![(10, Stop), (12, Start(Some(40), Some(4_000))), (20, Start(Some(40), Some(4_000)))], vec![(40, 59)]),
+        ("inside an untimed finite one", vec![(10, Stop), (12, Start(None, Some(30_000))), (20, Start(Some(40), None))], vec![(40, 71)]),
+        ("cancelled before its origin", vec![(10, Stop), (12, Start(Some(14), None)), (18, Stop)], vec![]),
+        ("refused while streaming", vec![(10, Start(Some(5), None))], vec![]),
+        ("the Kernel's untimed start", vec![(10, Stop), (12, Bare)], vec![]),
+        // The Stop takes effect at its receipt, so it ends the bare start before it at that start's origin, 26 ms: the stream is off, the start after them is taken and follows it.
+        ("a bare start stopped at once", vec![(10, Stop), (12, Bare), (13, Stop), (20, Start(Some(14), None))], vec![(14, 41)]),
+        ("a value set between", vec![(10, Stop), (11, Set), (12, Start(Some(14), None))], vec![(14, 26)]),
+    ];
+    for (name, steps, expected) in cases {
+        let mut pair = rx_fault_pair_at(&[], vec![], BTreeMap::new(), 1e6);
+        for (rel, step) in steps {
+            pair.to(rel);
+            let action = |root: ClockDomainId, t0: i64| match step {
+                Stop => Action::Stop { target: Some(Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() }) },
+                Start(at, samples) => start_rx_at(0, samples, at.map(|at| TimePoint::new(root, t0 + ms(at)))),
+                Bare => start_rx_at(0, None, Some(TimePoint::new(root, t0 + ms(rel + 5)))),
+                Set => Action::UpdateParameter {
+                    target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: String::new() },
+                    key: key("radio.rx.c0.frequency_hz"),
+                    value: Value::num(1.25e9).unwrap(),
+                    class: ezsdr_kernel::module_api::UpdateClass::Cold,
+                    at: None,
+                },
+            };
+            if matches!(step, Bare) {
+                pair.mock.push_untimed(action(pair.mock.root, pair.t0));
+                pair.uhd.push_untimed(action(pair.uhd.root, pair.uhd_t0));
+            } else {
+                pair.mock.push(action(pair.mock.root, pair.t0));
+                pair.uhd.push(action(pair.uhd.root, pair.uhd_t0));
+            }
+            pair.mock.step(pair.t0 + ms(rel + 1));
+            pair.take_uhd_actions();
+        }
+        let (mock, uhd) = rx_run_out(pair, 120);
+        let expected: Vec<_> = expected.into_iter().map(|(asked, origin)| (ms(asked), ms(origin), ms(origin))).collect();
+        assert_eq!(late_commands(&mock), expected, "{name}: Mock");
+        assert_eq!(late_commands(&uhd), expected, "{name}: UHD");
+        for run in [&mock, &uhd] {
+            assert!(
+                run.events
+                    .iter()
+                    .filter(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND)
+                    .all(|event| matches!(&event.source, ezsdr_kernel::event::EventSource::Node { node } if node.path() == "radio/rx/s0")),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ur_17_a_device_miss_of_an_on_time_start_is_told_once() {
+    // The device reports the T0 start late: UR-17's event alone, the origin asked and the restart applied.
+    let pair = rx_fault_pair_at(&[], vec![FakeFault::LateStart], BTreeMap::new(), 1e6);
+    let (_, uhd) = rx_run_out(pair, 120);
+    let told = late_commands(&uhd);
+    assert!(matches!(told[..], [(0, applied, _)] if applied > 0), "{told:?}");
+}
+
+#[test]
+fn rm_25_parity_a_receive_replay_start_behind_a_readout_is_told() {
+    let mut pair = RxPair::new(RxCase { channels: 2, streams: 2, ..RxCase::default() });
+    pair.start(10, 0, 200_000, Some(30));
+    pair.start(12, 1, 4_000, Some(30));
+    // The first record of stream 0 ends at 230 ms: the cut and the start lead allow 240 ms, the readout does not.
+    pair.start(20, 0, 4_000, Some(241));
+    // Stream 1's first record ended at 34 ms. A start too near is cancelled before its origin: not told.
+    pair.start(50, 1, 4_000, Some(52));
+    pair.stop_stream(55, 1);
+    let side = alike(pair.end(400, false));
+    let told: Vec<_> = side.events.iter().filter(|((_, kind), _)| kind == ezsdr_radio::kinds::LATE_COMMAND).collect();
+    assert_eq!(told.len(), 1, "{:?}", side.events);
+    assert_eq!((told[0].0.0.as_str(), told[0].1.len()), ("radio/rx/s0", 1), "{told:?}");
+    assert!(told[0].1[0].contains(&format!("\"requested\":{}", ms(241))), "{told:?}");
+}

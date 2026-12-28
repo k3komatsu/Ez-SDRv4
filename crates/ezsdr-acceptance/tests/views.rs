@@ -162,7 +162,7 @@ fn n74_s2_both_captures_of_an_overrun_keep_the_same_gap() {
 }
 
 /// The Mini Reactive Radio's Spec and profile with the responder fed from `from_port` of `b`, its `rx` port declared `consumer` (a contract id). The profile's placement names the same port.
-fn reactor_documents(dir: &Path, from_port: &str, consumer: &str) -> (Json, Json, BTreeMap<ezsdr_kernel::hash::ContentHash, Vec<u8>>) {
+fn responder_documents(dir: &Path, from_port: &str, consumer: &str) -> (Json, Json, BTreeMap<ezsdr_kernel::hash::ContentHash, Vec<u8>>) {
     let (ping_bytes, ping) = experiments::waveform_of(&vec![(0.5, 0.0); 1_000]);
     let (pong_bytes, mut pong) = experiments::waveform_of(&vec![(0.0, 0.5); 500]);
     pong.id = Ident::parse("pong").unwrap();
@@ -178,7 +178,7 @@ fn reactor_documents(dir: &Path, from_port: &str, consumer: &str) -> (Json, Json
 /// How the Run of those documents began: the Validate-stage reason if it was refused there, `None` if it got past Validate.
 fn validate_refusal(from_port: &str, consumer: &str, test: &str) -> Option<String> {
     let temp = rig::TempDir::new(test);
-    let (spec, profile, inputs) = reactor_documents(&temp.0, from_port, consumer);
+    let (spec, profile, inputs) = responder_documents(&temp.0, from_port, consumer);
     let run = spec_run(&temp, &spec, &profile, inputs);
     let refusal = match run.state() {
         RunState::CleanedUp { termination: Termination::Failed { stage: Stage::Validate, reason } } => Some(reason.clone()),

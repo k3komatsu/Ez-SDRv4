@@ -15,7 +15,7 @@ Open at the time (settled by the rerun below; not settled by these logs: the cap
 
 ## Diagnostic rerun the same day (13:09–13:10, captures kept)
 
-The same test at 50 ms ×3 and 20 ms ×1, with an uncommitted four-line dump of the capture added to `hardware_reactor.rs` (removed afterwards; logs `p10b10-dump.*.log` and the captures `b10dump/*.cf32` in the raw archive `2026-12-07-day2`, [raw.txt](../2026-12-07-8c-probe/raw.txt)). Read with numpy (complex means and powers against the PING's mean over [onset+50, onset+950], onset 10 044):
+The same test at 50 ms ×3 and 20 ms ×1, with an uncommitted four-line dump of the capture added to `hardware_responder.rs` (removed afterwards; logs `p10b10-dump.*.log` and the captures `b10dump/*.cf32` in the raw archive `2026-12-07-day2`, [raw.txt](../2026-12-07-8c-probe/raw.txt)). Read with numpy (complex means and powers against the PING's mean over [onset+50, onset+950], onset 10 044):
 
 | | all four captures |
 |---|---|

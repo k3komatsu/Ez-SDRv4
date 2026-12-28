@@ -96,7 +96,7 @@ time since calibration
 
 The Kernel does not apply calibrations. It checks validity conditions when a Run binds a `CalibrationRef`, and it records which CalibrationArtifact was used. Application happens in exactly two places:
 
-- in a **Processor** that takes a `CalibrationRef` parameter (per-channel complex gain, delay correction, IQ-imbalance correction), or
+- in a **component** that takes a `CalibrationRef` parameter (per-channel complex gain, delay correction, IQ-imbalance correction), or
 - in a **Provider** (timed tuning for constant phase offsets, device-side delay registers).
 
 An experiment that applies calibration somewhere else (a post-processing script) gets no "calibration used" entry in its Manifest, and the Manifest is honest about that.
@@ -171,7 +171,7 @@ ValidityMap     per-channel validity over the whole artifact
 Gap             { start_time, lost: optional count, cause }   cause from a closed set, derived from the flags
 ```
 
-Propagation of invalidity through Processors ("taint") is a documented convention for Processor authors, not a Kernel type. Executors propagate block flags by default whenever a component maps input blocks to output blocks one-to-one between sample-stream contracts (an output block of another contract carries no gap or burst flag, and a PDU none at all); where the mapping is not one-to-one (an FFT taints its whole output block, a FIR only a tail), the Processor author decides and documents it. There is no `Taint` type in the Kernel.
+Propagation of invalidity through components ("taint") is a documented convention for component authors, not a Kernel type. Executors propagate block flags by default whenever a component maps input blocks to output blocks one-to-one between sample-stream contracts (an output block of another contract carries no gap or burst flag, and a PDU none at all); where the mapping is not one-to-one (an FFT taints its whole output block, a FIR only a tail), the component author decides and documents it. There is no `Taint` type in the Kernel.
 
 A capture should be able to describe:
 
@@ -204,7 +204,7 @@ LATE_COMMAND
 ALIGNMENT_ERROR
 CLOCK_LOST
 DEVICE_LOST
-PROCESSOR_DEADLINE_MISS
+COMPONENT_DEADLINE_MISS
 PERIPHERAL_TIMEOUT
 TUN_QUEUE_DROP
 PLUGIN_FAILURE
@@ -235,7 +235,7 @@ Event storms and event-queue loss must themselves be observable.
 
 An Event carries a node-qualified source, a TimePoint in a named domain, a severity, a kind and a schema-versioned payload. The hot path emits a fixed-size record with at most 32 bytes inline and allocates nothing. The bytes are the owning Vocabulary's layout, which it also decodes; the Kernel counts and queues them without interpreting them (`radio.RX_OVERFLOW` is the first, RM-24). Every `(source, kind)` pair reachable in the plan has a **never-dropping counter**, incremented before the body is queued. Bodies travel through a bounded ring and are dropped, not sampled, when it is full; each drain emits, outside the ring, one `EVENTS_DROPPED { kind, count }` per kind that dropped, so every counter equals the delivered bodies plus the reported drops and the omissions the Manifest reports, and a ten-minute Run with thirty thousand overflows through a queue of four thousand records thirty thousand, not four thousand. A kind whose reaction is `stop` or `abort` also raises an escalation flag that survives a dropped body.
 
-A Run delivers at most N ordinary bodies of each counter row (1 000 unless its profile asks for up to 100 000): the later ones are counted, still reacted to, and told once per row by `EVENTS_OMITTED`; the first answer per Action and kind to an Action the Session or the schedule dispatched, and the drained body that ends the Run, are delivered besides. The Kernel registers only the kinds it emits or owns the policy for — `EVENTS_DROPPED`, `EVENTS_OMITTED`, `LINK_BACKPRESSURE`, `PROCESSOR_DEADLINE_MISS`, `COMPONENT_ACTION_REFUSED`, `DEVICE_LOST`, `STEP_LIVELOCK` — and every other kind is registered by its Vocabulary or Module.
+A Run delivers at most N ordinary bodies of each counter row (1 000 unless its profile asks for up to 100 000): the later ones are counted, still reacted to, and told once per row by `EVENTS_OMITTED`; the first answer per Action and kind to an Action the Session or the schedule dispatched, and the drained body that ends the Run, are delivered besides. The Kernel registers only the kinds it emits or owns the policy for — `EVENTS_DROPPED`, `EVENTS_OMITTED`, `LINK_BACKPRESSURE`, `COMPONENT_DEADLINE_MISS`, `COMPONENT_ACTION_REFUSED`, `DEVICE_LOST`, `STEP_LIVELOCK` — and every other kind is registered by its Vocabulary or Module.
 
 Normative: [design/04-run-and-session.md](../04-run-and-session.md), rules RS-27…RS-36.
 
@@ -259,14 +259,14 @@ Publication experiments often need intermediate results:
 - beamforming weights,
 - delay-Doppler maps,
 - queue latency,
-- Processor timing.
+- Component timing.
 
 The graph should support non-invasive observation.
 
 Conceptually:
 
 ```text
-Main data path ───────────────→ next Processor
+Main data path ───────────────→ next component
        │
        └→ bounded lossy Probe
                  ↓
@@ -277,7 +277,7 @@ A Probe must not impose backpressure on the real-time path.
 
 ## Probe is not a Kernel concept
 
-A Probe is a **lossy DataLink** (`drop_oldest` or `drop_newest`, §23) feeding a **Recorder Sink**. Nothing else is needed: fan-out shares block references, so tapping costs no copy, and intermediate values such as CFO estimates, channel estimates or SIC residuals are ordinary additional output ports of the Processor with `event.*` or `tensor.*` contracts (§21). The Kernel defines link policies and DataContracts; it does not define "Probe".
+A Probe is a **lossy DataLink** (`drop_oldest` or `drop_newest`, §23) feeding a **Recorder Sink**. Nothing else is needed: fan-out shares block references, so tapping costs no copy, and intermediate values such as CFO estimates, channel estimates or SIC residuals are ordinary additional output ports of the component with `event.*` or `tensor.*` contracts (§21). The Kernel defines link policies and DataContracts; it does not define "Probe".
 
 Recorder controls are optional. The feed's drop-class policy owns `drop if busy`; a Recorder may expose the other controls as Sink parameters:
 

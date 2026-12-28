@@ -10,7 +10,7 @@ use crate::run::RunError;
 use crate::spec::Namespace;
 
 /// One of exactly four reactions. It is a table: there is no expression language
-/// and no rules engine, and logic that needs conditions belongs in a Reactor or in
+/// and no rules engine, and logic that needs conditions belongs in a component or in
 /// client orchestration.
 ///
 /// Rule: RS-26.
@@ -74,7 +74,7 @@ impl EventKindRegistry {
 
     /// A registry holding the Kernel's seven and nothing else. `EVENTS_OMITTED` and
     /// `COMPONENT_ACTION_REFUSED` continue; `EVENTS_DROPPED` and `LINK_BACKPRESSURE` continue and
-    /// mark the artifact, `PROCESSOR_DEADLINE_MISS` marks the artifact, and `DEVICE_LOST` and `STEP_LIVELOCK`
+    /// mark the artifact, `COMPONENT_DEADLINE_MISS` marks the artifact, and `DEVICE_LOST` and `STEP_LIVELOCK`
     /// abort, both at `fatal` severity (RS-28).
     pub fn with_kernel_kinds() -> EventKindRegistry {
         let mut reg = EventKindRegistry::new();
@@ -83,7 +83,7 @@ impl EventKindRegistry {
             (EventKind::EVENTS_DROPPED, Reaction::MarkArtifact, Severity::Warning),
             (EventKind::EVENTS_OMITTED, Reaction::Continue, Severity::Warning),
             (EventKind::LINK_BACKPRESSURE, Reaction::MarkArtifact, Severity::Warning),
-            (EventKind::PROCESSOR_DEADLINE_MISS, Reaction::MarkArtifact, Severity::Warning),
+            (EventKind::COMPONENT_DEADLINE_MISS, Reaction::MarkArtifact, Severity::Warning),
             (EventKind::DEVICE_LOST, Reaction::Abort, Severity::Fatal),
             (EventKind::STEP_LIVELOCK, Reaction::Abort, Severity::Fatal),
             (EventKind::COMPONENT_ACTION_REFUSED, Reaction::Continue, Severity::Warning),
@@ -91,7 +91,7 @@ impl EventKindRegistry {
             reg.register(None, EventKindDecl { kind: kind(k), default, severity }).expect("the Kernel's own kinds do not collide");
         }
         for (k, decoder) in
-            [(EventKind::PROCESSOR_DEADLINE_MISS, crate::event::decode_deadline_miss as HotDecoder), (EventKind::COMPONENT_ACTION_REFUSED, crate::event::decode_component_action_refused)]
+            [(EventKind::COMPONENT_DEADLINE_MISS, crate::event::decode_deadline_miss as HotDecoder), (EventKind::COMPONENT_ACTION_REFUSED, crate::event::decode_component_action_refused)]
         {
             reg.register_hot_decoder(None, &kind(k), decoder).expect("the Kernel's own kinds are registered");
         }

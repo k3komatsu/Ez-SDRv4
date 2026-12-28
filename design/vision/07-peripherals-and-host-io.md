@@ -117,10 +117,10 @@ Linux TCP/IP
      TAP
       │ Packet<EthernetFrame>
       ▼
- MAC Reactor
+ MAC component
       │ Packet<MPDU>
       ▼
- PHY Processor
+ PHY component
       │ SampleStream<IQ>
       ▼
  Radio

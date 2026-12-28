@@ -63,9 +63,9 @@ Ez-SDR v4 is not intended to become:
 - a runtime that mutates graph structure while running,
 - a rules engine for failure policy,
 - a template or expression language inside ExperimentSpec,
-- a way to place arbitrary user Processors on RFNoC/FPGA,
+- a way to place arbitrary user components on RFNoC/FPGA,
 - a Probe concept in the Kernel (a Probe is a lossy DataLink plus a Recorder Sink, §30),
-- a `Taint` type in the Kernel (flag propagation is an Executor default and a Processor convention, §28),
+- a `Taint` type in the Kernel (flag propagation is an Executor default and a component convention, §28),
 - a metrics framework in the Kernel (counters and delivered events, exported by Sinks, §29),
 - a sensor-data platform (external sensor data is referenced, never ingested, §47),
 - a "Distributed" Module category or a ComputeNode scheduler (§49, §60),
@@ -190,7 +190,7 @@ with no physical SDR.
 continuous RX
 → packet detect
 → decode
-→ Reactor
+→ component
 → dynamic TxBurst
 → timed TX
 ```
@@ -199,7 +199,7 @@ continuous RX
 
 ```text
 Linux TAP
-→ MAC Reactor
+→ MAC component
 → PHY
 → Radio
 ```
@@ -210,7 +210,7 @@ Linux TAP
 CoherentGroup
 → aligned samples
 → calibration
-→ MIMO Processor
+→ MIMO component
 ```
 
 ## IBFD
@@ -227,7 +227,7 @@ simultaneous TX/RX
 ```text
 radio array
 +
-sensing Processor
+sensing component
 +
 smart antenna
 +
@@ -241,7 +241,7 @@ shared Run timing/provenance
 ```text
 RX measurement
  ↓
-Beam Reactor
+Beam controller
  ↓
 Command
  ↓
@@ -306,7 +306,7 @@ Events / failure / continuity / artifacts
 
 Phase 5
 Mini Reactive Radio
-PING → Reactor → timed PONG
+PING → component → timed PONG
 
 Phase 6
 Python Easy API
@@ -324,7 +324,7 @@ Phase 8c
 RFNoC-backed radio capabilities: Replay repeat, DDC/DUC rates, device FFT where the device's FPGA image has the block
 
 Phase 10
-Processor/Reactor execution engines, with a minimal non-sample (PDU) data path
+component execution engines, with a minimal non-sample (PDU) data path
 
 v4.0: the Kernel freezes
 

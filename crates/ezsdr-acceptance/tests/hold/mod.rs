@@ -1,11 +1,11 @@
 //! What the FakeDevice's device-paced end-to-end tests share (`uhd_component_actions.rs`, `uhd_pdu.rs`): ending a Run at a transmit sample, a Run on the FakeDevice with the Executor of the test's choice, the
-//! manual-clock hold (`run_holding`), and the readings of a Run's capture and Manifest (the receive SampleClock, each PING's onset, a burst's intent). Declared beside `observe` and `reactor`, which it uses.
+//! manual-clock hold (`run_holding`), and the readings of a Run's capture and Manifest (the receive SampleClock, each PING's onset, a burst's intent). Declared beside `observe` and `ping_pong`, which it uses.
 #![allow(dead_code)]
 
 use std::sync::Arc;
 
 use crate::observe::{Entry, TRACE};
-use crate::reactor::{Carrier, FAKE_LEVELS, assemble, bursts, completed, fake, finish, root_ticks, start};
+use crate::ping_pong::{Carrier, FAKE_LEVELS, assemble, bursts, completed, fake, finish, root_ticks, start};
 use crate::support::artifact;
 use ezsdr_acceptance::rig;
 use ezsdr_kernel::id::ClockDomainId;
@@ -117,7 +117,7 @@ pub fn onsets(manifest: &Manifest) -> Vec<i64> {
 /// is infrastructure (`EZSDR-INFRA:`), never an ordinary assertion that a mutation run would count as a kill.
 pub fn lost_capture(why: String) -> ! {
     let why = format!("the capture feed dropped blocks: {why}");
-    crate::reactor::watchdog::infra::infra(&why);
+    crate::ping_pong::watchdog::infra::infra(&why);
     panic!("EZSDR-INFRA: {why}");
 }
 

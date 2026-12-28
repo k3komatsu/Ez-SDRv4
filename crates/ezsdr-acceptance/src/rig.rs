@@ -195,7 +195,7 @@ pub fn ping_pong_profile(profile: &str, pinger: &str, responder_radio: &str, jit
 }
 
 /// Builds the real Modules named by a BindingProfile, with the server's catalogue (EA-7)
-/// and the Phase 5 responder, the Beacon, the PDU chain's detector and Reactor and stage D2's reference producers handed to the native Executor.
+/// and the Phase 5 responder, the Beacon, the PDU chain's detector and answering component and stage D2's reference producers handed to the native Executor.
 pub fn assemble(profile_doc: &JsonValue, inputs: BTreeMap<ContentHash, Vec<u8>>) -> Assembly {
     assemble_with_stages(profile_doc, inputs, crate::lab::stages())
 }

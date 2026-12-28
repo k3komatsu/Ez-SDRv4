@@ -558,7 +558,7 @@ class ArtifactContract(unittest.TestCase):
     CF32 = np.array([1 + 2j, -3 + 0.5j], dtype=np.complex64)
 
     def test_ea_17_pieces_reads_a_capture_anyone_asked_for_by_its_contract(self) -> None:
-        # Action 99 is none of the Session's (a schedule's, a Reactor's, a raw request of an output fed otherwise): the recorder's feed says sc16, and the cf32 artifact is read as cf32.
+        # Action 99 is none of the Session's (a schedule's, a component's, a raw request of an output fed otherwise): the recorder's feed says sc16, and the cf32 artifact is read as cf32.
         for bps, fill, want in ((8, self.CF32.tobytes(), self.CF32), (4, OutputWidth.PCM, (np.array([1, -2, -32768, 32767], dtype=np.float32) * SC16_STEP).view(np.complex64))):
             with self.subTest(bps=bps):
                 art = artifact(2, bps=bps)

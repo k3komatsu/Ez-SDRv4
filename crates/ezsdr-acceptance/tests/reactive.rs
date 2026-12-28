@@ -1,5 +1,5 @@
 //! Phase 5's carriers (plan/phase5/00-overview.md §8): the Mini Reactive Radio, a PING
-//! answered by a Reactor with a timed PONG, run through the coordinator with the real
+//! answered by a component with a timed PONG, run through the coordinator with the real
 //! Modules — two MockRadios on a SimulationChannel with a coupling each way, the responder
 //! on an Island of the native Executor, and the recorder on the pinging radio.
 //!
@@ -190,7 +190,7 @@ fn clean_stop(manifest: &Manifest) {
 }
 
 #[test]
-fn v58_09_a_reactor_answers_a_ping_with_a_timed_pong() {
+fn v58_09_a_responder_answers_a_ping_with_a_timed_pong() {
     let (manifest, capture) = ping_pong(&rig::TempDir::new("v58-09-pong"), Ping::default());
     clean_stop(&manifest);
     assert!(!serde_json::to_string(&manifest.spec.body).unwrap().contains("sim."), "the Spec carries no channel");
@@ -247,7 +247,7 @@ fn v58_09_every_ping_gets_one_pong() {
 #[test]
 fn v58_09_a_pong_short_of_the_lead_is_late_as_on_hardware() {
     // §22: the radio decides a runtime burst's lead against the same envelope as hardware,
-    // counted from when it delivered the samples the Reactor reacts to (MR-14, MR-17).
+    // counted from when it delivered the samples the responder reacts to (MR-14, MR-17).
     let late = |policy: &'static str, turnaround_ns: i64, test: &str| ping_pong(&rig::TempDir::new(test), Ping { late_policy: policy, turnaround_ns, ..Ping::default() });
 
     // A 1 ms turnaround targets 11 046, before the device's 14 000: dropped and flagged.
@@ -305,8 +305,8 @@ fn a_component_s_burst_is_refused_by_what_its_declared_input_states() {
 }
 
 #[test]
-fn v58_03_reactor_decisions_reproduce_with_their_seed() {
-    let temp = rig::TempDir::new("v58-03-reactor");
+fn v58_03_component_decisions_reproduce_with_their_seed() {
+    let temp = rig::TempDir::new("v58-03-responder");
     let noisy = |seed: u64, pinger: &'static str, responder: &'static str| {
         ping_pong(&temp, Ping { pinger, responder, noise_dbfs: Some(-30.0), seed, jitter: true, turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() })
     };
@@ -331,9 +331,9 @@ fn v58_03_reactor_decisions_reproduce_with_their_seed() {
 }
 
 #[test]
-fn v58_12_a_reactor_answers_whatever_the_block_lengths() {
-    let (plain, plain_capture) = ping_pong(&rig::TempDir::new("v58-12-reactor-plain"), Ping { turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() });
-    let (jittered, jittered_capture) = ping_pong(&rig::TempDir::new("v58-12-reactor-jitter"), Ping { jitter: true, turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() });
+fn v58_12_a_responder_answers_whatever_the_block_lengths() {
+    let (plain, plain_capture) = ping_pong(&rig::TempDir::new("v58-12-responder-plain"), Ping { turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() });
+    let (jittered, jittered_capture) = ping_pong(&rig::TempDir::new("v58-12-responder-jitter"), Ping { jitter: true, turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() });
     // §58 #12 for a component: the decision and what the pinger hears do not depend on
     // the blocks the responder was handed.
     assert_eq!(heard(&plain_capture), Some(17_092));
@@ -346,7 +346,7 @@ fn v58_12_a_reactor_answers_whatever_the_block_lengths() {
     // The first PING straddles the 12 000 block boundary; the second starts after only 50
     // quiet samples in the next block. Rearm state must survive that boundary, so only the
     // first PING gets a PONG (Review F, P1-3).
-    let (straddling, _) = ping_pong(&rig::TempDir::new("v58-12-reactor-straddle"), Ping { pings: &[11_000, 12_050], turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() });
+    let (straddling, _) = ping_pong(&rig::TempDir::new("v58-12-responder-straddle"), Ping { pings: &[11_000, 12_050], turnaround_ns: JITTER_TURNAROUND_NS, ..Ping::default() });
     assert_eq!(bursts(&straddling, "dev_a").len(), 2, "both PINGs were sent");
     assert_eq!(bursts(&straddling, "dev_b").iter().map(decision).collect::<Vec<_>>(), vec![(TX_AT_T0 + 18_046, None, None, 500, 1)]);
 }
@@ -455,8 +455,8 @@ fn ke_03_run(failure: Option<serde_json::Value>) {
 }
 
 #[test]
-fn v58_09_a_reactor_runs_in_a_child_run_of_a_session() {
-    // Phase 5 deferred "a Reactor in a Session" to Phase 6's child Runs (KF-3): a Session
+fn v58_09_a_responder_runs_in_a_child_run_of_a_session() {
+    // Phase 5 deferred "a reacting component in a Session" to Phase 6's child Runs (KF-3): a Session
     // binds both radios, and the ping-pong Spec runs as its child, with the responder on
     // the native Executor, through the server (spec 16 EA-14).
     use ezsdr_server::protocol::{Reply, Request, Response};
@@ -489,7 +489,7 @@ fn v58_09_a_reactor_runs_in_a_child_run_of_a_session() {
     assert!(matches!(entry.outcome, ezsdr_kernel::session::Outcome::Admitted { .. }));
     assert_eq!(child.run.parent, Some(session));
     clean_stop(&child);
-    // The same decision as `v58_09_a_reactor_answers_a_ping_with_a_timed_pong`'s.
+    // The same decision as `v58_09_a_responder_answers_a_ping_with_a_timed_pong`'s.
     let answered = bursts(&child, "dev_b");
     assert_eq!(answered.iter().map(decision).collect::<Vec<_>>(), vec![(TX_AT_T0 + 15_046, None, None, 500, 1)]);
     let capture = rig::read_capture(artifact(&child, "rec", 0), 1).remove(0);

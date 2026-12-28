@@ -996,7 +996,7 @@ fn send_ping(run: &mut ezsdr_kernel::coordinator::RunHandle, ping: &[u8]) {
 
 #[test]
 fn rs_12_a_session_component_steps_and_answers() {
-    // The Session's responder is the Spec Run's: the PING goes in as a `radio.send` at the same instant, and the 500-sample PONG is booked at the decision `v58_09_a_reactor_answers_a_ping_with_a_timed_pong` pins
+    // The Session's responder is the Spec Run's: the PING goes in as a `radio.send` at the same instant, and the 500-sample PONG is booked at the decision `v58_09_a_responder_answers_a_ping_with_a_timed_pong` pins
     // (receive sample 10 046 + the 5 ms turnaround). The responder's refusal row stays at 0, and the declared PONG is among the Run's inputs.
     let _one = refusing();
     let temp = rig::TempDir::new("rs-12-session-pong");

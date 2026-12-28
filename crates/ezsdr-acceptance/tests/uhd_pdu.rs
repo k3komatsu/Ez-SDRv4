@@ -1,5 +1,5 @@
-//! Phase 10 stage D1 on the FakeDevice (T5a, T5b): the detector → PDU → Reactor chain of `pdu_chain` in the device-paced class, the radio the Authority and its loopback returning the PING. The Simulation
-//! chain is `pdu_path.rs`; here the instants are the device's and the Run is not deterministic, so each verdict is read from what a component decided (the Actions the Reactor submitted, read at the
+//! Phase 10 stage D1 on the FakeDevice (T5a, T5b): the detector → PDU → answering chain of `pdu_chain` in the device-paced class, the radio the Authority and its loopback returning the PING. The Simulation
+//! chain is `pdu_path.rs`; here the instants are the device's and the Run is not deterministic, so each verdict is read from what a component decided (the Actions the answering component submitted, read at the
 //! Executor's boundary) against the receive stream's own record of where each PING began, never from how long the host took.
 //!
 //! Receive blocks are cut at multiples of 2 000 samples and a PING scheduled at transmit sample `p` is received from sample `p + 37` (`uhd_component_actions.rs`'s header; calibration test
@@ -7,7 +7,7 @@
 
 mod hold;
 mod observe;
-mod reactor;
+mod ping_pong;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ use ezsdr_kernel::stream::{BackPressure, BlockRef, DataLink, DropCarry, PublishO
 use ezsdr_kernel::time::{AbsoluteDeadline, TimePoint};
 use hold::*;
 use observe::*;
-use reactor::*;
+use ping_pong::*;
 use support::artifact;
 
 /// A PING of `(1.0, 0.6)` (power 1.36) is class 0 and one of `(1.0, 1.0)` (power 2.0, full scale on both components) is class 1: either side of the detector's class threshold, both over its threshold
@@ -38,7 +38,7 @@ const END_A: i64 = SECOND_PING + FAKE_DELAY_SAMPLES + 120_000 + 100_000 + 1_000;
 /// The receive block that holds the first PING's onset starts at `BLOCK`, and the device publishes it when its count reaches the block's exclusive end, `BLOCK + 2 000` samples: the `uhd-rx` thread sleeps to that
 /// count and the manual clock stops there until the thread has run (host.rs M4). The hold is two root ticks after that count. The thread's wake lies in `[end, end + 1)` ticks (its sleep starts somewhere inside a
 /// tick), the helper's in `[end + 2, end + 4)` (it sleeps from the Authority's `now`, which reads the device's count or one less), so the clock stops after the block is published; a hold of none races the wake,
-/// one tick does not, and two keep a tick of margin. What T5b proves is that the PDU, the Reactor's decision and the Kernel's acknowledgment of its Action need no device time past the hold: they happened before the
+/// one tick does not, and two keep a tick of margin. What T5b proves is that the PDU, the answering component's decision and the Kernel's acknowledgment of its Action need no device time past the hold: they happened before the
 /// clock stopped or while it stood. A hop that waits up to two ticks past the block's end passes unseen, one that waits three passes in some runs, and one that waits four or more never completes (the clock does not
 /// move: an `EZSDR-INFRA:` expiry, never a kill). The next block is published at `BLOCK + 4 000` samples.
 const BLOCK: i64 = PING_AT / 2_000 * 2_000;
@@ -124,18 +124,18 @@ impl Component for TracedDetector {
     }
 }
 
-/// `pdu_chain`'s detector and Reactor under their own implementation ids and hashes (the Spec names those), traced.
+/// `pdu_chain`'s detector and answering component under their own implementation ids and hashes (the Spec names those), traced.
 fn traced_chain() -> Vec<Implementation> {
     vec![
         Implementation { id: pdu_chain::DETECT_ID.to_owned(), hash: pdu_chain::detector_hash(), make: || Box::new(TracedDetector { inner: (pdu_chain::detector().make)(), stamp: Arc::default() }) },
-        Implementation { id: pdu_chain::ANSWER_ID.to_owned(), hash: pdu_chain::reactor_hash(), make: || Box::new(Traced { inner: (pdu_chain::reactor().make)(), who: String::new() }) },
+        Implementation { id: pdu_chain::ANSWER_ID.to_owned(), hash: pdu_chain::answer_hash(), make: || Box::new(Traced { inner: (pdu_chain::answer().make)(), who: String::new() }) },
     ]
 }
 
 // ---- the carrier ----
 
 /// The FakeDevice's Mini Reactive Radio with the responder rewritten into the chain: the radio sends a PING of class `class` at each of `pings` (transmit samples, in order), the Run ends at transmit sample
-/// `end`, and the detector and the Reactor answer with the class's PONG.
+/// `end`, and the detector and the answering component respond with the class's PONG.
 fn chained(temp: &rig::TempDir, pings: &[(i64, usize)], end: i64) -> Carrier {
     let mut c = carrier(temp, "send_asap_and_flag", FAKE_TURNAROUND_NS);
     // The carrier's own PONG (a tone of the same id as the class-0 PONG below, another content) is not used by the chain: drop it so that each input is one name and one content (KC-9).
@@ -172,7 +172,7 @@ fn pong_hash(class: usize) -> ezsdr_kernel::hash::ContentHash {
     experiments::waveform_of(&vec![(0.0_f32, PONG_AMPLITUDES[class]); PONG_LENGTHS[class]]).1.hash
 }
 
-/// The deadline the Reactor is specified to ask for (`pdu_chain::Reactor`: the PDU's instant plus the turnaround, in the PDU's own domain): the receive SampleClock's, whatever tick number another domain would give.
+/// The deadline the answering component is specified to ask for (`pdu_chain::Answer`: the PDU's instant plus the turnaround, in the PDU's own domain): the receive SampleClock's, whatever tick number another domain would give.
 fn deadline(manifest: &ezsdr_kernel::manifest::Manifest, onset: i64) -> TimePoint {
     TimePoint::new(rx_domain(manifest), pong_expectation(onset, FAKE_TURNAROUND_NS, RATE_HZ as i64))
 }
@@ -193,7 +193,7 @@ fn assert_answers(manifest: &ezsdr_kernel::manifest::Manifest, log: &Log, answer
     assert!(support::delivered_of(manifest, EventKind::COMPONENT_ACTION_REFUSED).is_empty(), "a submitted Action was refused");
 }
 
-/// The Reactor's answer to a PING received from sample `onset` and of class `class`, as the recording Executor writes it: the class's PONG at the onset plus the turnaround.
+/// The answering component's reply to a PING received from sample `onset` and of class `class`, as the recording Executor writes it: the class's PONG at the onset plus the turnaround.
 fn answer(class: usize, onset: i64) -> String {
     format!("tx radio/tx/s0 {}smp @{}", PONG_LENGTHS[class], pong_expectation(onset, FAKE_TURNAROUND_NS, RATE_HZ as i64))
 }
@@ -206,7 +206,7 @@ fn published(manifest: &ezsdr_kernel::manifest::Manifest, class: usize, seq: u8,
 // ---- T5a ----
 
 #[test]
-fn uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for() {
+fn uhd_d1_a_pdu_responder_submits_the_answer_each_ping_asks_for() {
     let _trace = trace_lock();
     let temp = rig::TempDir::new("uhd-d1-answers");
     // Two PINGs, class 0 then class 1, far enough apart that the PONGs do not overlap each other or the PINGs.
@@ -221,12 +221,12 @@ fn uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for() {
     let all = trace();
     let pdus: Vec<&str> = all.iter().filter(|e| e.who == "detect" && e.kind == "pdu").map(|e| e.what.as_str()).collect();
     assert_eq!(pdus, vec![published(&manifest, 0, 0, onset[0]), published(&manifest, 1, 1, onset[1])], "{all:#?}");
-    // What the Reactor decided, at the Executor's boundary and whatever the radio then did with it: exactly two answers, the class-0 PONG at the first onset plus the turnaround and the class-1 PONG at the
+    // What the answering component decided, at the Executor's boundary and whatever the radio then did with it: exactly two answers, the class-0 PONG at the first onset plus the turnaround and the class-1 PONG at the
     // second onset plus the turnaround. An answer dated from the schedule, from a block's start or from the wrong class differs here.
     assert_eq!(submitted(&log), vec![answer(0, onset[0]), answer(1, onset[1])]);
     assert_answers(&manifest, &log, &[(0, onset[0]), (1, onset[1])]);
     // The radio booked the two PINGs and one burst per answer, of the answer's length. Where it booked the answers is not asserted: the manual clock does not wait for the Kernel's data thread (a non-participant,
-    // host.rs M6), so under load a correct answer can reach the Provider late and be moved (`send_asap_and_flag`); the Reactor's verdict is the Action above.
+    // host.rs M6), so under load a correct answer can reach the Provider late and be moved (`send_asap_and_flag`); the answering component's verdict is the Action above.
     assert_eq!(bursts(&manifest).len(), 4, "{:?}", bursts(&manifest));
     for class in [0, 1] {
         assert_eq!(of_length(&manifest, PONG_LENGTHS[class]).len(), 1, "{:?}", bursts(&manifest));
@@ -235,12 +235,12 @@ fn uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for() {
 
 // ---- T5b ----
 
-/// The release: the Kernel's `submit` returned `Ok` for the Reactor's `tx` Action (`Submitting`'s `ack` entry). It acknowledges the admission and the queue push, not a Provider's booking.
+/// The release: the Kernel's `submit` returned `Ok` for the answering component's `tx` Action (`Submitting`'s `ack` entry). It acknowledges the admission and the queue push, not a Provider's booking.
 fn acknowledged(entry: &Entry) -> bool {
     entry.who == "executor-out" && entry.kind == "ack" && entry.what.starts_with("tx ")
 }
 
-/// One Run of one PING of class `class`, with the device's clock held at `HOLD` until the Reactor's answer is acknowledged: whatever the detector and the Reactor do about the PING's block, they do without device time
+/// One Run of one PING of class `class`, with the device's clock held at `HOLD` until the answering component's reply is acknowledged: whatever the detector and the answering component do about the PING's block, they do without device time
 /// past the hold (`HOLD`'s comment says what that does and does not prove).
 fn decides_with_the_clock_held(class: usize) {
     let _trace = trace_lock();
@@ -255,13 +255,13 @@ fn decides_with_the_clock_held(class: usize) {
         // An expiry cannot tell a hop that needs device time from a stalled executor or a stalled submission, so it is no verdict on the hop: it is infrastructure, with the evidence there is. The trace is read after
         // the helper gave up and the Run went on, so its counts say what happened by the end, not what was there at the expiry.
         let why = format!(
-            "the Reactor's answer was not acknowledged within 10 s of real time while the device's clock was held at root tick {held_at}; evidence in the trace once the Run had ended: {} receive blocks taken by the detector, {} PDUs published, {} pushes, {} acknowledgments",
+            "the answering component's reply was not acknowledged within 10 s of real time while the device's clock was held at root tick {held_at}; evidence in the trace once the Run had ended: {} receive blocks taken by the detector, {} PDUs published, {} pushes, {} acknowledgments",
             blocks.len(),
             pdus.len(),
             pushes.len(),
             acks.len()
         );
-        reactor::watchdog::infra::infra(&why);
+        ping_pong::watchdog::infra::infra(&why);
         panic!("EZSDR-INFRA: {why}");
     }
 
@@ -279,10 +279,10 @@ fn decides_with_the_clock_held(class: usize) {
     let hold = i128::from(held_at) + HOLD_SLACK_TICKS;
     let stamp = |k: usize| i128::from(ticks(all[k].until.expect("a stamped entry")));
     assert!(stamp(pdus[0]) <= hold, "the PDU was published by a step stamped {} after the hold {hold}", stamp(pdus[0]));
-    assert!(stamp(pushes[0]) <= hold, "the Reactor pushed in a step stamped {} after the hold {hold}", stamp(pushes[0]));
+    assert!(stamp(pushes[0]) <= hold, "the answering component pushed in a step stamped {} after the hold {hold}", stamp(pushes[0]));
     assert!(block < pdus[0] && pdus[0] < pushes[0] && pushes[0] < acks[0], "block {block}, PDU {}, push {}, acknowledgment {}", pdus[0], pushes[0], acks[0]);
 
-    // What was acknowledged is the class's PONG at the onset plus the turnaround, and it is the Action the Reactor pushed and the only one it submitted.
+    // What was acknowledged is the class's PONG at the onset plus the turnaround, and it is the Action the answering component pushed and the only one it submitted.
     let expected = answer(class, onset[0]);
     assert_eq!((all[pushes[0]].what.as_str(), all[acks[0]].what.as_str()), (expected.as_str(), expected.as_str()));
     assert_eq!(submitted(&log), vec![expected]);

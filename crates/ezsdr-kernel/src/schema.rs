@@ -104,7 +104,7 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     "action"                => crate::event::Action,
     "action_template"       => crate::event::ActionTemplate,
     "event"                 => crate::event::Event,
-    "processor_deadline_miss_payload" => crate::event::ProcessorDeadlineMissPayload,
+    "component_deadline_miss_payload" => crate::event::ComponentDeadlineMissPayload,
     "component_action_refused_payload" => crate::event::ComponentActionRefusedPayload,
     "log_entry"             => crate::session::LogEntry,
     "policy"                => crate::policy::Policy,

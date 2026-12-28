@@ -1,7 +1,7 @@
 # OV-23a: a fixed literal token list, not "any Vision §6 term".
 #
-# Vision §6 also bans "Processor execution ABIs", but `Processor` is a Kernel role
-# in audit §13's module-api line, so a literal scan for §6's phrases would fail the
+# Vision §6 also bans "Component execution ABIs", but a component is a Kernel
+# concept (`ComponentDescriptor`), so a literal scan for §6's phrases would fail the
 # crate on its first run and the check would be disabled within a week.
 #
 # Matching is case-insensitive and on identifier boundaries, where `_` is a

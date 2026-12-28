@@ -232,6 +232,10 @@ def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int
                 made = (TransmitWarning, f"{source} sent nothing, or not all, from {when.seconds(target)} to {when.seconds(resumes)}: the device got the samples late or lost some", (outcome, True))
             else:
                 made = (TransmitWarning, f"a burst on {source} for {when.seconds(target)} was not sent as asked ({payload.get('cause')}, {outcome}): ask further ahead and send it again", (payload.get("cause"), outcome))
+        elif kind == "radio.LATE_COMMAND" and re.fullmatch(r".+/rx/s\d+", source):
+            radio, number = source.rsplit("/rx/s", 1)
+            requested, applied = payload["requested"], payload["applied"]
+            made = (EzsdrWarning, f"rx stream {number} of {radio} was asked to start at {when.seconds(requested)} and started at {when.seconds(applied)}: ask further ahead", str(requested))
         elif kind in ("radio.COMMAND_REJECTED", REQUEST_REJECTED):
             action = payload.get("action")
             if action is not None and action in raised:
@@ -830,8 +834,6 @@ class _Stream(_Strict):
                 sent.append(key)
             for warning in _coercion_warnings(self._radio, coerced, self._session._policies):
                 _warn(warning)  # promoted, it sets the values back and nothing starts
-            if action["at"] is None and self._direction == "rx":
-                action["at"] = self._session.now  # read after the values are sent: an earlier instant would be past by then
             return self._session._checked(*self._session._submit(action, waveform))
         except RunEnded:
             raise
@@ -926,8 +928,7 @@ class Rx(_Stream):
         antenna: Optional[Mapping[Any, Any]] = None,
     ) -> dict:
         """Starts this receive stream with ``at``, a ``TimePoint`` as ``capture`` takes — without one, the
-        Session's current instant, so that the start takes effect when the radio receives it — and returns
-        the ``start_rx`` entry. ``samples``, when given, is an int from 1 to 2**63 - 1 (a numpy integer is
+        start takes effect as soon as the radio can — and returns the ``start_rx`` entry. ``samples``, when given, is an int from 1 to 2**63 - 1 (a numpy integer is
         one, a bool is not) sent as ``radio.rx.samples``: the finite segment begins at ``at`` or, behind
         another one, as soon after it as the radio can, and ends by itself after that many samples. A further
         ``start`` is accepted while finite segments run or wait, without a ``stop()``, and is queued. On a receive Replay radio nothing is recorded until such a ``start``,
@@ -958,7 +959,7 @@ class Rx(_Stream):
         }
         entry = self._submit_after(values, action)
         if samples is not None:
-            self._session._book_receive_segment(self, samples, entry["action"]["at"])
+            self._session._book_receive_segment(self, samples, entry["action"].get("at") or entry["outcome"]["at"])
         return entry
 
 
@@ -1635,7 +1636,11 @@ class Session(_Strict, _Readers):
         wait = {"within": self._duration(timeout)}
         while True:
             request = {"op": "wait_for", "kinds": [CAPTURE_WRITTEN, REQUEST_REJECTED], "from": start}
-            result, _ = self._call({**request, **wait})
+            try:
+                result, _ = self._call({**request, **wait})
+            except RunEnded:
+                self._raised.update(dispatched)  # raised here: close() says nothing more of this request
+                raise
             if result["index"] is None:
                 return self._cancel(handle, start, timeout)
             # Waiting again keeps the first wait's deadline (Review H, P2-5).

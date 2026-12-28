@@ -11327,7 +11327,7 @@
       "new2": "        earliest = earliest.max(i128::from(item.e) + lead);",
       "crate": "ezsdr-mock-radio",
       "test_bin": "mock_radio",
-      "filter": "mr_29_start_rx_is_never_late"
+      "filter": "mr_29_a_past_start_rx_begins_at_its_receipt_and_is_told"
     },
     {
       "id": "P1290",
@@ -40557,7 +40557,7 @@
   "old": "self == ExecutionClass::Hardware\n",
   "new": "self == ExecutionClass::Simulation\n",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "ma_41_execution_class_device_paced_table"
  },
  {
@@ -40567,7 +40567,7 @@
   "old": "out[..8].copy_from_slice(&self.budget_ns.to_le_bytes());\n        out[8..].copy_from_slice(&self.elapsed_ns.to_le_bytes());",
   "new": "out[..8].copy_from_slice(&self.elapsed_ns.to_le_bytes());\n        out[8..].copy_from_slice(&self.budget_ns.to_le_bytes());",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32_the_deadline_miss_payload_is_sixteen_bytes_budget_first"
  },
  {
@@ -40577,7 +40577,7 @@
   "old": "if root == island && self.members.contains(component))",
   "new": "if self.members.contains(component))",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32_an_island_view_admits_only_its_own_placed_components"
  },
  {
@@ -40587,7 +40587,7 @@
   "old": "if root == island && self.members.contains(component))",
   "new": "if root == island)",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32_an_island_view_admits_only_its_own_placed_components"
  },
  {
@@ -40597,7 +40597,7 @@
   "old": "if self.root.covers(source) || own_component {",
   "new": "if self.root.covers(source) {",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32_an_island_view_admits_only_its_own_placed_components"
  },
  {
@@ -40785,7 +40785,7 @@
   "name": "NX-10: the miss is emitted on the control path",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
   "old": "view.emit(self.handle, until, Severity::Warning, &payload)",
-  "new": "view.emit_control(ezsdr_kernel::event::Event { source: EventSource::Island { island: ezsdr_kernel::id::IslandId::local(100) }, time: until, severity: Severity::Warning, kind: EventKind::parse(EventKind::PROCESSOR_DEADLINE_MISS).expect(\"Kernel event kind\"), payload: serde_json::Value::Null })",
+  "new": "view.emit_control(ezsdr_kernel::event::Event { source: EventSource::Island { island: ezsdr_kernel::id::IslandId::local(100) }, time: until, severity: Severity::Warning, kind: EventKind::parse(EventKind::COMPONENT_DEADLINE_MISS).expect(\"Kernel event kind\"), payload: serde_json::Value::Null })",
   "crate": "ezsdr-exec-native",
   "test_bin": "budget",
   "filter": "nx_10_the_miss_is_emitted_on_the_hot_path"
@@ -40816,8 +40816,8 @@
    "id": "PB27",
    "name": "NX-10: the Executor limits its own misses to three",
    "file": "crates/ezsdr-exec-native/src/lib.rs",
-   "old": "let payload = ProcessorDeadlineMissPayload { budget_ns: self.ns, elapsed_ns }.to_hot();",
-   "new": "static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); if SEEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3 { return Ok(()); } let payload = ProcessorDeadlineMissPayload { budget_ns: self.ns, elapsed_ns }.to_hot();",
+   "old": "let payload = ComponentDeadlineMissPayload { budget_ns: self.ns, elapsed_ns }.to_hot();",
+   "new": "static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); if SEEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3 { return Ok(()); } let payload = ComponentDeadlineMissPayload { budget_ns: self.ns, elapsed_ns }.to_hot();",
    "crate": "ezsdr-exec-native",
    "test_bin": "budget",
    "filter": "nx_10_the_executor_emits_every_miss_it_sees"
@@ -40889,7 +40889,7 @@
   "old": "let mut guard = lock(&shared.executors[i].object);",
   "new": "let _held = shared.lock_freeze();\n            let mut guard = lock(&shared.executors[i].object);",
   "crate": "ezsdr-acceptance",
-  "test_bin": "uhd_reactor",
+  "test_bin": "uhd_responder",
   "filter": "kc_24a_a_native_component_reads_host_time_under_no_coordinator_lock"
  },
  {
@@ -40909,7 +40909,7 @@
   "old": "Duration::new(first.domain(), k as i64)",
   "new": "Duration::new(first.domain(), 0)",
   "crate": "ezsdr-acceptance",
-  "test_bin": "uhd_reactor",
+  "test_bin": "uhd_responder",
   "filter": "nx_04_the_responder_answers_a_ping_and_the_pong_is_booked_at_its_target_from_the_received_onset"
  },
  {
@@ -40955,21 +40955,21 @@
  {
   "id": "PB24d",
   "name": "B10 verdict (FakeDevice rehearsal): the ramp mask keeps only the booked echoes, so it erases a PONG edge that is early against its booking",
-  "file": "crates/ezsdr-acceptance/tests/reactor/mod.rs",
+  "file": "crates/ezsdr-acceptance/tests/ping_pong/mod.rs",
   "old": "*sample == fake_ramp_at(k as i64 + phase)",
   "new": "!echoes.iter().any(|(echo, len)| (*echo..echo + len).contains(&(k as i64)))",
   "crate": "ezsdr-acceptance",
-  "test_bin": "uhd_reactor",
+  "test_bin": "uhd_responder",
   "filter": "uhd_b10_the_fake_ramp_mask_keeps_a_pong_edge_that_is_off_its_booked_echo"
  },
  {
   "id": "PB24e",
   "name": "B10 verdict: the PONG's energy need not be sustained (one strong sample is a PONG)",
-  "file": "crates/ezsdr-acceptance/tests/reactor/mod.rs",
+  "file": "crates/ezsdr-acceptance/tests/ping_pong/mod.rs",
   "old": "(over as f64) < SUSTAINED_FRACTION * (to - from) as f64",
   "new": "false",
   "crate": "ezsdr-acceptance",
-  "test_bin": "uhd_reactor",
+  "test_bin": "uhd_responder",
   "filter": "uhd_b10_the_verdict_is_inconclusive_when_the_ping_or_the_pong_cannot_be_told_from_the_noise"
  },
  {
@@ -42443,7 +42443,7 @@
  "new": "Duration::new(first.domain(), 0)",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order"
+ "filter": "sc_34_the_responder_receives_exactly_the_detectors_pdus_in_order"
 },
 {
  "id": "PD1-11",
@@ -42453,21 +42453,21 @@
  "new": "u8::from(power < self.class_threshold)",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu"
+ "filter": "v58_09_a_pdu_responder_answers_a_ping_with_a_pong_whose_content_follows_the_pdu"
 },
 {
  "id": "PD1-12",
- "name": "§58 #9: the Reactor answers every PDU with the class-0 PONG",
+ "name": "§58 #9: the answering component answers every PDU with the class-0 PONG",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "bytes[0] as usize",
  "new": "0",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu"
+ "filter": "v58_09_a_pdu_responder_answers_a_ping_with_a_pong_whose_content_follows_the_pdu"
 },
 {
  "id": "PD1-13",
- "name": "§58 #9: the Reactor adds no turnaround to the PDU instant",
+ "name": "§58 #9: the answering component adds no turnaround to the PDU instant",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "block.header().first_sample_time, self.turnaround_ns",
  "new": "block.header().first_sample_time, 0",
@@ -42483,7 +42483,7 @@
  "new": "direction: Direction::Tx",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order"
+ "filter": "sc_34_the_responder_receives_exactly_the_detectors_pdus_in_order"
 },
 {
  "id": "PD1-15",
@@ -42493,7 +42493,7 @@
  "new": "self.seq = self.seq.wrapping_add(0);",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "sc_34_the_reactor_receives_exactly_the_detectors_pdus_in_order"
+ "filter": "sc_34_the_responder_receives_exactly_the_detectors_pdus_in_order"
 },
 {
  "id": "PD1-16",
@@ -42507,23 +42507,23 @@
 },
 {
  "id": "PD1-17",
- "name": "SC-34: the Reactor answers the PDUs of one step in reverse order",
+ "name": "SC-34: the answering component answers the PDUs of one step in reverse order",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "while let Some((block, _)) = frames.receive() {",
  "new": "let mut pending = Vec::new(); while let Some(item) = frames.receive() { pending.insert(0, item); } for (block, _) in pending {",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "sc_34_the_reactor_takes_pdus_at_equal_backward_and_overlapping_instants"
+ "filter": "sc_34_the_responder_takes_pdus_at_equal_backward_and_overlapping_instants"
 },
 {
  "id": "PD1-18",
- "name": "SC-34: the Reactor answers only the last PDU of a step",
+ "name": "SC-34: the answering component answers only the last PDU of a step",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "while let Some((block, _)) = frames.receive() {",
  "new": "let mut last = None; while let Some(item) = frames.receive() { last = Some(item); } for (block, _) in last {",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "sc_34_the_reactor_takes_pdus_at_equal_backward_and_overlapping_instants"
+ "filter": "sc_34_the_responder_takes_pdus_at_equal_backward_and_overlapping_instants"
 },
 {
  "id": "PD1-19",
@@ -42563,27 +42563,27 @@
  "new": "{ let at2 = (k + 10) * 8; let p2 = f64::from(f32::from_le_bytes(bytes[at2..at2 + 4].try_into().expect(\"four bytes\"))).powi(2) + f64::from(f32::from_le_bytes(bytes[at2 + 4..at2 + 8].try_into().expect(\"four bytes\"))).powi(2); self.emit(heard, u8::from(p2 >= self.class_threshold))?; }",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_pdu_reactor_answers_a_ping_with_a_pong_whose_content_follows_the_pdu"
+ "filter": "v58_09_a_pdu_responder_answers_a_ping_with_a_pong_whose_content_follows_the_pdu"
 },
 {
  "id": "PD1-23",
- "name": "\u00a758 #9 on the FakeDevice: the Reactor adds no turnaround to the PDU instant",
+ "name": "\u00a758 #9 on the FakeDevice: the answering component adds no turnaround to the PDU instant",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "block.header().first_sample_time, self.turnaround_ns",
  "new": "block.header().first_sample_time, 0",
  "crate": "ezsdr-acceptance",
  "test_bin": "uhd_pdu",
- "filter": "uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for"
+ "filter": "uhd_d1_a_pdu_responder_submits_the_answer_each_ping_asks_for"
 },
 {
  "id": "PD1-24",
- "name": "\u00a758 #9 on the FakeDevice: the Reactor answers every PDU with the class-0 PONG",
+ "name": "\u00a758 #9 on the FakeDevice: the answering component answers every PDU with the class-0 PONG",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "bytes[0] as usize",
  "new": "0",
  "crate": "ezsdr-acceptance",
  "test_bin": "uhd_pdu",
- "filter": "uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for"
+ "filter": "uhd_d1_a_pdu_responder_submits_the_answer_each_ping_asks_for"
 },
 {
  "id": "PD1-25",
@@ -42593,7 +42593,7 @@
  "new": "Duration::new(first.domain(), 0)",
  "crate": "ezsdr-acceptance",
  "test_bin": "uhd_pdu",
- "filter": "uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for"
+ "filter": "uhd_d1_a_pdu_responder_submits_the_answer_each_ping_asks_for"
 },
 {
  "id": "PD1-26",
@@ -42603,11 +42603,11 @@
  "new": "u8::from(power < self.class_threshold)",
  "crate": "ezsdr-acceptance",
  "test_bin": "uhd_pdu",
- "filter": "uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for"
+ "filter": "uhd_d1_a_pdu_responder_submits_the_answer_each_ping_asks_for"
 },
 {
  "id": "PD1-28",
- "name": "§58 #9 on the FakeDevice, under the held clock: the Reactor answers every PDU with the class-0 PONG (the acknowledged Action is the wrong class's)",
+ "name": "§58 #9 on the FakeDevice, under the held clock: the answering component answers every PDU with the class-0 PONG (the acknowledged Action is the wrong class's)",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "bytes[0] as usize",
  "new": "0",
@@ -42617,13 +42617,13 @@
 },
 {
  "id": "PD1-29",
- "name": "\u00a758 #9 on the FakeDevice: the Reactor dates its deadline in the host-monotonic domain, the right tick number in the wrong clock (Sol M1)",
+ "name": "\u00a758 #9 on the FakeDevice: the answering component dates its deadline in the host-monotonic domain, the right tick number in the wrong clock (Sol M1)",
  "file": "crates/ezsdr-acceptance/src/responder.rs",
  "old": "let at = heard.checked_add(turnaround).map_err(rejected)?;",
  "new": "let at = TimePoint::new(ClockDomainId::HOST_MONOTONIC, heard.ticks_in(heard.domain()).unwrap() + turnaround.ticks_in(turnaround.domain()).unwrap());",
  "crate": "ezsdr-acceptance",
  "test_bin": "uhd_pdu",
- "filter": "uhd_d1_a_pdu_reactor_submits_the_answer_each_ping_asks_for"
+ "filter": "uhd_d1_a_pdu_responder_submits_the_answer_each_ping_asks_for"
 },
 {
  "id": "PD1-30",
@@ -46310,13 +46310,13 @@
  },
  {
  "id": "P10G-01",
- "name": "§58 #9, A1: the generating Reactor makes every PONG from seq 0, so two PDUs of one class give one waveform",
+ "name": "§58 #9, A1: the generating component makes every PONG from seq 0, so two PDUs of one class give one waveform",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "pong_bytes(bytes[0], bytes[1], base_len)",
  "new": "pong_bytes(bytes[0], 0, base_len)",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+ "filter": "v58_09_a_generating_responder_makes_each_pong_from_its_pdu"
 },
  {
  "id": "P10G-02",
@@ -46326,77 +46326,77 @@
  "new": "0",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+ "filter": "v58_09_a_generating_responder_makes_each_pong_from_its_pdu"
 },
  {
  "id": "P10G-03",
- "name": "RS-44b, A1: the generating Reactor pushes the burst without its bytes",
+ "name": "RS-44b, A1: the generating component pushes the burst without its bytes",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "Some(made) => out.push_generated(burst, &made),",
  "new": "Some(_made) => out.push(burst),",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+ "filter": "v58_09_a_generating_responder_makes_each_pong_from_its_pdu"
 },
  {
  "id": "P10G-04",
- "name": "A1: a generating Reactor accepts a base length of zero",
+ "name": "A1: a generating component accepts a base length of zero",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "Some(len) if len >= 1 => Some(len as usize),",
  "new": "Some(len) if len >= 0 => Some(len as usize),",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_refuses_a_base_length_below_one"
+ "filter": "v58_09_a_generating_responder_refuses_a_base_length_below_one"
 },
  {
  "id": "P10G-05",
- "name": "A1: the Reactor reads no generate_len in prepare and chooses a declared input",
+ "name": "A1: the answering component reads no generate_len in prepare and chooses a declared input",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "self.generate = match optional_int(&ctx, params::GENERATE_LEN)? {",
  "new": "self.generate = match None::<i64> {",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_makes_each_pong_from_its_pdu"
+ "filter": "v58_09_a_generating_responder_makes_each_pong_from_its_pdu"
 },
  {
  "id": "P10G-06",
- "name": "A1: the generating Reactor takes the class from a counter-free constant 0, not from the PDU",
+ "name": "A1: the generating component takes the class from a counter-free constant 0, not from the PDU",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "pong_bytes(bytes[0], bytes[1], base_len)",
  "new": "pong_bytes(0, bytes[1], base_len)",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_reads_the_pdu_s_own_octets"
+ "filter": "v58_09_a_generating_responder_reads_the_pdu_s_own_octets"
 },
  {
  "id": "P10G-07",
- "name": "A1: the generating Reactor numbers its PONGs with a Reactor-local counter, not the PDU's seq",
+ "name": "A1: the generating component numbers its PONGs with a local counter, not the PDU's seq",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "pong_bytes(bytes[0], bytes[1], base_len)",
  "new": "{ static N: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); pong_bytes(bytes[0], N.fetch_add(1, std::sync::atomic::Ordering::SeqCst), base_len) }",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_reads_the_pdu_s_own_octets"
+ "filter": "v58_09_a_generating_responder_reads_the_pdu_s_own_octets"
 },
  {
  "id": "P10G-08",
- "name": "A1: the generating Reactor accepts a PDU of any length",
+ "name": "A1: the generating component accepts a PDU of any length",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "bytes.len() != 2 ||",
  "new": "false ||",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq"
+ "filter": "v58_09_a_generating_responder_refuses_a_pdu_that_is_not_class_and_seq"
 },
  {
  "id": "P10G-09",
- "name": "A1: the generating Reactor accepts class 2",
+ "name": "A1: the generating component accepts class 2",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "bytes[0] > 1",
  "new": "bytes[0] > 2",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
- "filter": "v58_09_a_generating_reactor_refuses_a_pdu_that_is_not_class_and_seq"
+ "filter": "v58_09_a_generating_responder_refuses_a_pdu_that_is_not_class_and_seq"
 },
  {
   "id": "TX2-01",
@@ -54236,8 +54236,8 @@
   "id": "I145-21",
   "name": "#145 (UR-26): a `start_rx` keeps its configuration whether or not the line booked it",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {\n                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                }",
-  "new": "                streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig::of(snapshot, id)));\n                streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id));",
+  "old": "                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {\n                    streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig { asked, ..ColdConfig::of(snapshot, id) }));\n                }",
+  "new": "                streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig { asked, ..ColdConfig::of(snapshot, id) }));\n                streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_26_a_start_the_line_did_not_book_keeps_no_configuration"
@@ -56420,8 +56420,8 @@
     "id": "RX1-23",
     "name": "RX-1 (RM-25, UR-26): uhd-control fixes a start's e without the floor of the bound's end (layer 2)",
     "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-    "old": "let e = timeline::command_instant(streams.line(stream), requested, now);",
-    "new": "let e = requested.unwrap_or(now).max(now);",
+    "old": "let e = timeline::command_instant(streams.line(stream), asked, now);",
+    "new": "let e = asked.unwrap_or(now).max(now);",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "rm_26_the_timeline_against_uhd_control"
@@ -56430,8 +56430,8 @@
     "id": "RX1-24",
     "name": "RX-1 (RM-25, MR-29): MockRadio fixes a start's e without the floor of the bound's end (layer 2)",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "let e = timeline::command_instant(line, requested, now);",
-    "new": "let e = requested.unwrap_or(now).max(now);",
+    "old": "let e = timeline::command_instant(line, asked, now);",
+    "new": "let e = asked.unwrap_or(now).max(now);",
     "crate": "ezsdr-mock-radio",
     "test_bin": "timeline",
     "filter": "rm_26_the_timeline_against_mockradio"
@@ -64826,7 +64826,7 @@
   "old": "payload: self.hot_payload(r.kind as usize, &r.payload[..r.len as usize]),",
   "new": "payload: serde_json::json!(&r.payload[..r.len as usize]),",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32d_the_deadline_miss_and_the_refusal_are_delivered_as_objects"
  },
  {
@@ -64836,7 +64836,7 @@
   "old": "named.unwrap_or_else(|| serde_json::json!({ \"undecoded\": bytes }))",
   "new": "named.unwrap_or_else(|| serde_json::json!(bytes))",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32d_a_hot_record_no_decoder_reads_is_kept_under_undecoded"
  },
  {
@@ -64846,7 +64846,7 @@
   "old": "self.decoders[index] = Some(*decoder);",
   "new": "let _ = (index, decoder);",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
  },
  {
@@ -64886,7 +64886,7 @@
   "old": "if self.decoders.contains_key(kind) {",
   "new": "if false {",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
  },
  {
@@ -64896,7 +64896,7 @@
   "old": "if self.owners.get(kind) != Some(&owner) {",
   "new": "if false {",
   "crate": "ezsdr-kernel",
-  "test_bin": "processor_deadline_miss",
+  "test_bin": "component_deadline_miss",
   "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
  },
   {"id": "PY-B5", "name": "EA-10a: channels out of ascending order are taken", "file": "crates/ezsdr-server/src/initial.rs", "old": "if order.iter().enumerate().all(|(place, &i)| place == i) {", "new": "if true {", "crate": "ezsdr-server", "test_bin": "protocol", "filter": "ea_10a_channels_out_of_order_are_refused_before_a_directory_or_a_device"},
@@ -67555,5 +67555,267 @@
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_19_what_lies_below_0_hz_comes_out_above_it"
+ },
+{
+ "id": "LS01",
+ "name": "RM-25: a start on its own instant is late",
+ "file": "crates/ezsdr-radio/src/timeline.rs",
+ "old": "|first| origin > first)",
+ "new": "|first| origin >= first)",
+ "crate": "ezsdr-radio",
+ "test_bin": "timeline",
+ "filter": "rm_25_late_start_is_an_origin_past"
+},
+{
+ "id": "LS02",
+ "name": "RM-25: a start off the lattice is late",
+ "file": "crates/ezsdr-radio/src/timeline.rs",
+ "old": "asked.filter(|asked| lattice(*asked, ratio).is_ok_and(|first| origin > first))",
+ "new": "asked.filter(|asked| origin > *asked)",
+ "crate": "ezsdr-radio",
+ "test_bin": "timeline",
+ "filter": "rm_25_late_start_is_an_origin_past"
+},
+{
+ "id": "LS03",
+ "name": "RM-25: the Mock judges an untimed start",
+ "file": "crates/ezsdr-mock-radio/src/lib.rs",
+ "old": "let asked = requested.filter(|_| !untimed);",
+ "new": "let asked = requested;",
+ "crate": "ezsdr-mock-radio",
+ "test_bin": "mock_radio",
+ "filter": "rm_25_an_untimed_start_is_never_late"
+},
+{
+ "id": "LS04",
+ "name": "RM-25: the Mock tells no late start",
+ "file": "crates/ezsdr-mock-radio/src/lib.rs",
+ "old": "self.rx[k].asked.insert(seq, asked);",
+ "new": "let _ = asked;",
+ "crate": "ezsdr-mock-radio",
+ "test_bin": "mock_radio",
+ "filter": "mr_29_a_past_start_rx_begins_at_its_receipt_and_is_told"
+},
+{
+ "id": "LS05",
+ "name": "RM-25: the UHD Module judges an untimed start",
+ "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+ "old": "let asked = requested.filter(|_| !untimed);\n                let e = ",
+ "new": "let asked = requested;\n                let e = ",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "rm_25_an_untimed_start_keeps_no_asked_instant"
+},
+{
+ "id": "LS06",
+ "name": "RM-25: uhd-rx tells no late start on the host path",
+ "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+ "old": "begun.late = ezsdr_radio::timeline::late_start(next.settings.as_ref().and_then(|settings| settings.asked), origin, next.segment.config.ratio);",
+ "new": "begun.late = None;",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "parity",
+ "filter": "rm_25_parity_a_late_start_is_told_once_when_its_segment_begins"
+},
+{
+ "id": "LS07",
+ "name": "RM-25: uhd-rx tells a late start before its origin",
+ "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+ "old": "if stream.late.is_none() || !begun && self.core.now() < stream.clock.origin {",
+ "new": "if stream.late.is_none() {",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "parity",
+ "filter": "rm_25_parity_a_late_start_is_told_once_when_its_segment_begins"
+},
+{
+ "id": "LS08",
+ "name": "RM-25: uhd-rx tells a late start the plan no longer holds",
+ "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+ "old": "let Some(asked) = stream.late.take().filter(|_| held) else { return };",
+ "new": "let _ = held;\n        let Some(asked) = stream.late.take() else { return };",
+ "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_25_a_late_start_cut_before_its_origin_is_not_told_after_it"
+},
+{
+ "id": "LS09",
+ "name": "RM-25: a receive Replay tells no late start",
+ "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+ "old": "let late = ezsdr_radio::timeline::late_start(next.settings.as_ref().and_then(|settings| settings.asked), origin, next.segment.config.ratio);",
+ "new": "let late = None;",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "parity",
+ "filter": "rm_25_parity_a_receive_replay_start_behind_a_readout_is_told"
+},
+{
+ "id": "LS10",
+ "name": "RM-25: a receive Replay tells a late start before its origin",
+ "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+ "old": "if now >= seg.origin || past {\n            if let Some(asked)",
+ "new": "if true || past {\n            if let Some(asked)",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "rm_25_a_late_start_is_told_before_a_stalled_record_settles"
+},
+{
+ "id": "LS11",
+ "name": "EA-16f: a late receive start has no words of its own",
+ "file": "python/ezsdr/session.py",
+ "old": "elif kind == \"radio.LATE_COMMAND\" and",
+ "new": "elif kind == \"radio.NONE\" and",
+ "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+},
+{
+ "id": "LS12",
+ "name": "EA-16f: a late start and a device miss are one warning",
+ "file": "python/ezsdr/session.py",
+ "old": "str(requested))\n",
+ "new": "None)\n",
+ "python": "test_telling.Texts.test_ea_16c_a_late_start_and_a_device_miss_are_told_apart"
+},
+ {
+  "id": "LS13",
+  "name": "EA-16: a plain receive start names an instant, so the radio tells it as late",
+  "file": "python/ezsdr/session.py",
+  "old": "        entry = self._submit_after(values, action)\n        if samples is not None:",
+  "new": "        action[\"at\"] = action[\"at\"] or self._session.now\n        entry = self._submit_after(values, action)\n        if samples is not None:",
+  "python": "test_telling.Mock.test_ea_16c_a_healthy_start_is_not_warned_of"
+ },
+ {
+  "id": "LQ01",
+  "name": "HD-13: a request the Run ends before is not answered",
+  "file": "crates/ezsdr-sink-capture/src/lib.rs",
+  "old": "std::mem::take(&mut self.queue).into_iter().filter_map(|capture| capture.request)",
+  "new": "std::mem::take(&mut self.queue).into_iter().filter_map(|capture| capture.request).take(0)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_13_a_request_the_run_ends_before_is_answered"
+ },
+ {
+  "id": "LQ02",
+  "name": "HD-15: a channel invalid to the end of a capture is not annotated",
+  "file": "crates/ezsdr-sink-capture/src/sigmf.rs",
+  "old": "if delivered > next {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_15_a_channel_invalid_at_the_start_or_throughout_is_annotated"
+ },
+{
+ "id": "LS14",
+ "name": "RM-25: MockRadio takes an untimed start at the Kernel's instant",
+ "file": "crates/ezsdr-mock-radio/src/lib.rs",
+ "old": "timeline::command_instant(line, asked, now)",
+ "new": "timeline::command_instant(line, requested, now)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "parity",
+ "filter": "rm_25_parity_a_late_start_is_told_once_when_its_segment_begins"
+},
+{
+ "id": "LS15",
+ "name": "RM-25: uhd-control takes an untimed start at the Kernel's instant",
+ "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+ "old": "timeline::command_instant(streams.line(stream), asked, now)",
+ "new": "timeline::command_instant(streams.line(stream), requested, now)",
+ "crate": "ezsdr-acceptance",
+ "test_bin": "parity",
+ "filter": "rm_25_parity_a_late_start_is_told_once_when_its_segment_begins"
+},
+{
+ "id": "LS16",
+ "name": "RM-25: MockRadio tells a segment lost at its origin",
+ "file": "crates/ezsdr-mock-radio/src/lib.rs",
+ "old": ".filter(|_| !lost)",
+ "new": ".filter(|_| lost || !lost)",
+ "crate": "ezsdr-mock-radio",
+ "test_bin": "mock_radio",
+ "filter": "rm_25_a_segment_lost_at_its_origin_is_not_told"
+},
+{
+ "id": "LS17",
+ "name": "RM-25: uhd-rx waits for its clock to tell a start whose samples arrived",
+ "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+ "old": "self.tell_late(begun);",
+ "new": "let _ = begun;\n        self.tell_late(false);",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "rm_25_samples_tell_a_late_start_while_the_clock_reads_before_its_origin"
+},
+{
+ "id": "LS18",
+ "name": "RM-25: a missed start past its bound drops the late start",
+ "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+ "old": "self.tell_late(true);",
+ "new": "self.tell_late(false);",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "rm_25_a_missed_start_past_its_bound_tells_the_late_start_before_it_ends"
+},
+{
+ "id": "LS19",
+ "name": "RM-25: a segment's end tells nothing",
+ "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+ "old": "self.tell_late(false);\n        let stream = self.stream.take();",
+ "new": "let stream = self.stream.take();",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "rm_25_a_segment_ended_after_its_origin_tells_the_late_start"
+},
+{
+ "id": "LS20",
+ "name": "RM-25: a stalled Replay record settles untold",
+ "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+ "old": "if now >= seg.origin || past {",
+ "new": "if now >= seg.origin {",
+ "crate": "ezsdr-radio-uhd",
+ "test_bin": "lib",
+ "filter": "rm_25_a_late_start_is_told_before_a_stalled_record_settles"
+},
+{
+ "id": "LS21",
+ "name": "RM-25: an unlinked stream keeps what its start named",
+ "file": "crates/ezsdr-mock-radio/src/lib.rs",
+ "old": "asked.filter(|_| self.rx[k].linked())",
+ "new": "asked.filter(|_| true)",
+ "crate": "ezsdr-mock-radio",
+ "test_bin": "mock_radio",
+ "filter": "rm_25_an_unlinked_stream_keeps_no_asked_instant"
+},
+{
+ "id": "LS22",
+ "name": "RM-25: an asked instant outlives its segment",
+ "file": "crates/ezsdr-mock-radio/src/lib.rs",
+ "old": "self.rx[k].asked.retain(|seq, _| line.names(*seq));",
+ "new": "",
+ "crate": "ezsdr-mock-radio",
+ "test_bin": "mock_radio",
+ "filter": "rm_25_an_asked_instant_leaves_with_its_segment"
+},
+{
+ "id": "LS23",
+ "name": "EA-17h: an untimed start's record is booked at no instant",
+ "file": "python/ezsdr/session.py",
+ "old": "entry[\"action\"].get(\"at\") or entry[\"outcome\"][\"at\"]",
+ "new": "entry[\"action\"][\"at\"]",
+ "python": "test_telling.Mock.test_ea_16_a_bare_start_stopped_at_once_leaves_the_stream_off"
+},
+ {
+   "id": "LQ03",
+   "name": "HD-15: a valid segment past the file's end is taken",
+   "file": "crates/ezsdr-sink-capture/src/sigmf.rs",
+   "old": "start.checked_add(s.len).filter(|end| *end <= delivered).ok_or_else(",
+   "new": "start.checked_add(s.len.min(1 << 32)).ok_or_else(",
+   "crate": "ezsdr-sink-capture",
+   "test_bin": "sink_capture",
+   "filter": "hd_15_a_map_it_cannot_describe_is_refused"
+ },
+ {
+   "id": "CN01",
+   "name": "MA-36: a component descriptor takes an unknown member",
+   "file": "crates/ezsdr-kernel/src/module_api.rs",
+   "old": "#[serde(deny_unknown_fields)]\npub struct ComponentDescriptor {",
+   "new": "pub struct ComponentDescriptor {",
+   "crate": "ezsdr-kernel",
+   "test_bin": "module_api",
+   "filter": "ma_36_a_descriptor_that_writes_kind_is_refused_as_an_unknown_field"
  }
 ]

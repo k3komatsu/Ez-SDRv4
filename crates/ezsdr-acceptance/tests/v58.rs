@@ -76,7 +76,7 @@ fn v58_10_experiments_name_no_mock_type() {
         ("pdu_chain.rs", include_str!("../src/pdu_chain.rs"), &["use ezsdr_kernel", "use ezsdr_exec_native", "use ezsdr_hostmem", "use serde_json", "use std"][..]),
     ];
     for (file, source, allowed) in sources {
-        // The chain's detector and Reactor reuse the responder's helpers: a path to another piece of application logic, not to the rig.
+        // The chain's detector and answering component reuse the responder's helpers: a path to another piece of application logic, not to the rig.
         let source = source.replace("crate::responder::", "responder::");
         let source = source.as_str();
         // `crate::` and `super::` would reach the rig, which builds the simulated radios

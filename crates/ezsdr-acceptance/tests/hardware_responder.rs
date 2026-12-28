@@ -1,18 +1,18 @@
 //! B10 (plan/phase10/00-overview.md P10-4): the Phase 5 responder on the native Executor answering a PING on an X310 in loopback, the Run of
-//! `uhd_reactor.rs` on a real device. Compiled only with the feature `uhd`, every test ignored, the device from `EZSDR_UHD_ARGS` (GZ-8). It lives in
+//! `uhd_responder.rs` on a real device. Compiled only with the feature `uhd`, every test ignored, the device from `EZSDR_UHD_ARGS` (GZ-8). It lives in
 //! this crate and not in radio-uhd's `hardware.rs` because it needs the native Executor, which radio-uhd's tests cannot depend on.
-//! Nothing is transmitted without the owner's confirmation of the attenuators (handoff §2). The verdict is `reactor::measure`, the function the default
+//! Nothing is transmitted without the owner's confirmation of the attenuators (handoff §2). The verdict is `ping_pong::measure`, the function the default
 //! suite rehearses on a FakeDevice with a loopback delay and on synthetic captures at the tolerance's boundary; the item is in `plan/phase10/` (B10).
 #![cfg(feature = "uhd")]
 
-mod reactor;
+mod ping_pong;
 mod support;
 
 use std::sync::Arc;
 
 use ezsdr_acceptance::{responder, rig};
 use ezsdr_kernel::event::EventKind;
-use reactor::*;
+use ping_pong::*;
 use serde_json::json;
 
 /// The PING and PONG amplitudes (the PONG 17 dB under the PING, so that it is not answered), and how much worse than the attenuator the loop is: the bench's TX/RX -> 30 dB -> RX2 measured
@@ -85,7 +85,7 @@ fn uhd_b10_the_responder_answers_a_ping_on_the_loopback() {
         if clean {
             assert!(on_time, "the PONG was booked on time, not moved: {records:?}");
             assert!(reading.on_target(), "the PONG's energy began {} samples from its target plus the loopback delay (tolerance {PONG_TOLERANCE_SAMPLES}): {reading:?}", reading.timing_error());
-            let quiet = ["radio.LATE_COMMAND", "radio.TIME_ERROR", "radio.START_LEAD_SHORT", EventKind::PROCESSOR_DEADLINE_MISS];
+            let quiet = ["radio.LATE_COMMAND", "radio.TIME_ERROR", "radio.START_LEAD_SHORT", EventKind::COMPONENT_DEADLINE_MISS];
             let noisy: Vec<_> = manifest.events.counters.iter().filter(|row| row.count > 0 && quiet.contains(&row.kind.as_str())).collect();
             assert!(noisy.is_empty(), "{noisy:?}");
         }

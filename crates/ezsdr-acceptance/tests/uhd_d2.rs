@@ -4,7 +4,7 @@
 
 mod hold;
 mod observe;
-mod reactor;
+mod ping_pong;
 mod support;
 
 use std::sync::Arc;
@@ -15,8 +15,8 @@ use ezsdr_kernel::stream::GapCause;
 use ezsdr_radio_uhd::{Device, FakeConfig, FakeDevice};
 use hold::*;
 use observe::*;
-use reactor::watchdog;
-use reactor::*;
+use ping_pong::watchdog;
+use ping_pong::*;
 use serde_json::json;
 use support::artifact;
 

@@ -142,7 +142,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One graph component, by the Island that places it: the source of a per-component\nevent such as `PROCESSOR_DEADLINE_MISS`, so RS-34a bounds each component's row on its own\n(RS-31, RS-32).",
+          "description": "One graph component, by the Island that places it: the source of a per-component\nevent such as `COMPONENT_DEADLINE_MISS`, so RS-34a bounds each component's row on its own\n(RS-31, RS-32).",
           "properties": {
             "component": {
               "$ref": "#/$defs/Ident",
@@ -649,7 +649,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The closed Kernel Action set: what a Reactor emits into the real-time path.\nAdding a member is a Kernel major.\n\nEvery timed Action names its instant with an `AbsoluteDeadline`, which Vision\n§19 defines for exactly this and which TM-15 made a distinct type so that\nenvelope checks have one thing to compare.\n\nRule: RS-48, RS-49.",
+  "description": "The closed Kernel Action set: what a component emits into the real-time path.\nAdding a member is a Kernel major.\n\nEvery timed Action names its instant with an `AbsoluteDeadline`, which Vision\n§19 defines for exactly this and which TM-15 made a distinct type so that\nenvelope checks have one thing to compare.\n\nRule: RS-48, RS-49.",
   "oneOf": [
     {
       "additionalProperties": false,

@@ -8,7 +8,7 @@
 
 mod hold;
 mod observe;
-mod reactor;
+mod ping_pong;
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ use ezsdr_kernel::time::TimePoint;
 use ezsdr_radio_uhd::{ClockMode, Device, FakeConfig, FakeDevice};
 use hold::*;
 use observe::*;
-use reactor::*;
+use ping_pong::*;
 use serde_json::json;
 use support::section;
 
@@ -75,7 +75,7 @@ fn block_log() -> Implementation {
 fn add_block_log(c: &mut Carrier) {
     let implementation = block_log();
     c.spec["graph"]["components"]["blocklog"] = json!({
-        "id": "blocklog", "kind": "reactor", "ports": [{ "name": "rx", "direction": "in", "contract": "ezsdr.stream.cf32" }], "params": [], "timing": {},
+        "id": "blocklog", "ports": [{ "name": "rx", "direction": "in", "contract": "ezsdr.stream.cf32" }], "params": [], "timing": {},
         "requires": { "executor_kind": "ezsdr.exec.native" },
         "impl": { "kind": "ezsdr.impl.native", "id": implementation.id, "hash": implementation.hash }
     });
@@ -353,7 +353,7 @@ fn uhd_generated_a_device_paced_run_books_the_burst_while_the_keeper_is_blocked(
     add_generator(&mut c.spec, &mut c.profile, "gen", "radio", "seq:4", "fresh", 1, 2, LEAD_US, PERIOD_US);
     schedule(&mut c.spec, "radio", FIRST, set_timer("gen", 1));
     let (executor, _) = recording(vec![ezsdr_acceptance::generator::implementation()]);
-    reactor::watchdog::watch();
+    ping_pong::watchdog::watch();
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, loopback_delay_samples: FAKE_DELAY_SAMPLES, ..FakeConfig::default() }));
     let open: ezsdr_server::OpenDevice = Arc::new({
         let device: Arc<dyn Device> = device.clone();

@@ -695,7 +695,10 @@ impl Sink for CaptureSink {
             let carry = self.link.as_ref().map_or_else(DropCarry::default, |link| link.take_drop_carry());
             failure = self.finish_front(true, carry, false).err();
         }
-        self.queue.clear();
+        // HD-13: a request the Run ends before is answered, as one a Stop discards is.
+        for request in std::mem::take(&mut self.queue).into_iter().filter_map(|capture| capture.request) {
+            self.event_for_rejection(request, "command", "HD-13: the Run ended before the capture began".to_owned());
+        }
         self.seam = None;
         StopOutcome { artifacts: std::mem::take(&mut self.done), failure }
     }

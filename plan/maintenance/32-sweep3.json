@@ -703,7 +703,7 @@
 "crates/ezsdr-exec-native/tests/native_executor.rs:346-355",
 "crates/ezsdr-kernel/tests/coordinator.rs:1076-1106"
 ],
-"fix": "`ma_14a_reactor_emits_through_admit` pins the submitter double's admit and refuse (RS-16): cite RS-16 for it, and pin MA-14a's Module-emission refusal by `nx_06_a_refusal_because_the_run_is_ending_is_not_a_failure` and `kc_24_a_module_abort_ends_the_run`",
+"fix": "`ma_14a_a_component_emits_through_admit` pins the submitter double's admit and refuse (RS-16): cite RS-16 for it, and pin MA-14a's Module-emission refusal by `nx_06_a_refusal_because_the_run_is_ending_is_not_a_failure` and `kc_24_a_module_abort_ends_the_run`",
 "spot_check": "wrong"
 },
 {

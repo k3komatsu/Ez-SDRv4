@@ -42,7 +42,7 @@ pub fn component_json(id: &str, implementation: &Implementation, params: &[(&str
         })
         .collect();
     json!({
-        "id": id, "kind": "reactor", "ports": [], "params": params, "timing": {},
+        "id": id, "ports": [], "params": params, "timing": {},
         "requires": { "executor_kind": "ezsdr.exec.native" },
         "impl": { "kind": "ezsdr.impl.native", "id": implementation.id, "hash": implementation.hash }
     })
@@ -233,7 +233,7 @@ fn value_text(value: &Value) -> String {
     }
 }
 
-/// The texts of the Actions the components submitted and admission accepted (`Some` id), in order: the Reactor's answers. A refused submission (`None`) is not one; a test that needs those reads `Seen::Submitted(None, _)` itself.
+/// The texts of the Actions the components submitted and admission accepted (`Some` id), in order: the responder's answers. A refused submission (`None`) is not one; a test that needs those reads `Seen::Submitted(None, _)` itself.
 pub fn submitted(log: &Log) -> Vec<String> {
     log.lock().unwrap().iter().filter_map(|(seen, _)| if let Seen::Submitted(Some(_), text) = seen { Some(text.clone()) } else { None }).collect()
 }
