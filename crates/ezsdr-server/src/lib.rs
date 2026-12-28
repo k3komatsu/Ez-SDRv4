@@ -160,7 +160,8 @@ struct Live {
     /// The Session's capture memory, shared by its Sinks (EA-10, HD-17). Declared after `run`: the Run drops first.
     store: CaptureStore,
     clocks: Arc<ClockRegistry>,
-    profile: serde_json::Value,
+    /// The profile a child Run gets by default: the Session's, without the recorders `connect` added (EA-9, EA-14).
+    child_profile: serde_json::Value,
     /// Whether its Authority paces from a device (KG-12: no child Run).
     device_paced: bool,
 }
@@ -400,8 +401,12 @@ impl Server {
             Ok(dir) => dir,
             Err(error) => return fail(session_dir_error_kind(&error), format!("EA-8: {error}")),
         };
+        let mut child_profile = None;
         if named.is_none() {
             profile = default_profile(&dir.to_string_lossy());
+            // A child's Spec declares its own outputs, and a recorder it does not name would be refused (KC-4).
+            child_profile = Some(profile.clone());
+            catalogue::add_recorders(&mut profile, &initial::rx_streams(&requests));
             if let Err(message) = lengthen_feeds(&mut profile, &parsed, &descriptions) {
                 return fail(ErrorKind::Refused, message);
             }
@@ -456,7 +461,7 @@ impl Server {
             capture_memory_bytes,
             event_kinds,
         };
-        self.live = Some(Live { run, store, clocks, profile, device_paced, watched });
+        self.live = Some(Live { run, store, clocks, child_profile: child_profile.unwrap_or(profile), device_paced, watched });
         Handled::ok(response)
     }
 
@@ -488,7 +493,7 @@ impl Server {
     }
 
     fn run_child(&mut self, spec: serde_json::Value, profile: Option<serde_json::Value>, sizes: Vec<u64>, duration_ns: Option<u64>, body: Vec<u8>) -> Handled {
-        let Some(session_profile) = self.live.as_ref().map(|live| live.profile.clone()) else {
+        let Some(session_profile) = self.live.as_ref().map(|live| live.child_profile.clone()) else {
             return fail(ErrorKind::Protocol, "EA-4: no Session is connected");
         };
         let inputs = match split_inputs(sizes, &body) {

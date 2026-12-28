@@ -475,8 +475,8 @@ class EasyApi(unittest.TestCase):
 
     def test_ea_16_stream_one_actions_target_their_nodes(self) -> None:
         with self.connect(rx={0: 0, 1: 1}, tx={1: [1]}) as sdr:
-            started = sdr.rx_streams[1].start()
             stopped = sdr.rx_streams[1].stop()
+            started = sdr.rx_streams[1].start()
             repeated = sdr.tx_streams[1].repeat(ramp())
         self.assertEqual(started["action"]["target"]["path"], "rx/s1")
         self.assertEqual(stopped["action"]["target"]["path"], "rx/s1")
@@ -490,6 +490,28 @@ class EasyApi(unittest.TestCase):
             self.assertIn("waveform has 2", str(raised.exception))
         actions = [entry["action"] for entry in sdr.manifest["action_log"]]
         self.assertEqual(actions, [], "the stream's channels were set at connect, and the refused call sent nothing")
+
+    def test_ea_09_without_a_profile_every_receive_stream_has_a_recorder(self) -> None:
+        with ezsdr.connect(rx={"a": 0, "b": 1}, tx={0: 0}, runs_dir=self.runs) as sdr:
+            self.assertEqual([stream.capture(100).shape for stream in sdr.rx_streams], [(100,), (100,)])
+            used = sdr.profile
+            spec = {
+                "version": 1, "requirements": {"vocabularies": [{"id": "radio", "major": 2}, {"id": "sink", "major": 1}]},
+                "resources": {"radio": {"kind": "radio.device", "requires": {"radio.rx.c0.stream": {"kind": "eq", "value": 0}}}},
+                "outputs": [{"id": "rec", "kind": "sink.capture", "params": {"sink.capture_samples": 100}, "feed": used["bindings"]["rec"]["feed"]}],
+            }
+            self.assertEqual(sdr.run(spec, duration=0.001).capture("rec").shape, (1, 100), "a child Run names its own outputs")
+        self.assertEqual(set(sdr.manifest["artifacts"]), {"rec", "rec1"})
+        self.assertEqual(sorted(name for name, binding in used["bindings"].items() if binding.get("feed")), ["rec", "rec1"])
+        self.assertEqual(used["bindings"]["rec1"]["feed"]["port"]["port"], "rx1_sc16")
+        # One stream of both channels gets no second recorder, and a profile the caller gives gets none it does not name.
+        with ezsdr.connect(rx={0: [0, 1]}, tx={1: 1}, runs_dir=self.runs) as sdr:
+            self.assertNotIn("rec1", sdr.profile["bindings"])
+            own = sdr.profile
+        with self.connect(own, rx={0: 0, 1: 1}) as sdr:
+            self.assertNotIn("rec1", sdr.profile["bindings"])
+            with self.assertRaisesRegex(ezsdr.Error, "no recorder is fed from radio's receive port rx1 .*add a recorder to the profile's `bindings`.*`placements.links`"):
+                sdr.rx_streams[1].capture(100)
 
     def test_ea_17_stream_one_capture_uses_its_recorder(self) -> None:
         profile = self.default_profile()
@@ -1515,7 +1537,7 @@ class EasyApi(unittest.TestCase):
                 sdr.rx_streams["out"]  # a transmit name is not a receive stream
             with self.assertRaises(KeyError):
                 sdr.tx_streams["nobody"]
-            entry = main.start()
+            entry = main.stop()
             self.assertEqual(entry["action"]["target"]["path"], "rx/s1", "the log names the number")
 
     def test_ea_16_a_stream_name_is_used_once_across_both_directions(self) -> None:
@@ -2796,7 +2818,7 @@ class RecorderChoice(unittest.TestCase):
         def fed(component: str, port: str = "rx0") -> dict:
             return {"feed": {"port": {"component": component, "port": port}, "policy": "drop_oldest", "capacity": 64}}
         several = "EA-17: 2 recorders are fed from radio's receive port rx0 or rx0_sc16 ['rec_a', 'rec_b']; submit sink.capture naming one"
-        none = "EA-17: no recorder is fed from radio's receive port rx0 or rx0_sc16 in the Session's profile"
+        none = "EA-17: no recorder is fed from radio's receive port rx0 or rx0_sc16 in the Session's profile: add a recorder to the profile's `bindings`, with a `feed` from that port, and the link between them to `placements.links`"
         for bindings, error in [
             ({"rec_b": fed("radio"), "rec_a": fed("radio")}, several),
             ({"radio": {}, "rec": {"feed": None}}, none),

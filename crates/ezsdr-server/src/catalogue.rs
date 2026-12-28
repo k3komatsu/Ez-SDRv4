@@ -1,6 +1,6 @@
 //! The Modules this server compiles in, and a Run's Assembly built from them (EA-7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ezsdr_exec_native::{Implementation, NativeExecutor};
@@ -306,6 +306,20 @@ pub fn assemble(
 pub fn empty_assembly() -> Assembly {
     let clocks = Arc::new(ClockRegistry::new());
     Assembly::new(Box::new(ezsdr_sim_engine::SimEngine::new(clocks.clone()).expect("a fresh registry takes a root")), clocks)
+}
+
+/// Gives the default profile's radio one recorder more, `rec<k>`, for each stream of `streams` but 0, whose recorder is `rec` (EA-9): a copy of `rec` and of its link.
+pub(crate) fn add_recorders(profile: &mut serde_json::Value, streams: &BTreeSet<u32>) {
+    let (rec, link) = (profile["bindings"]["rec"].clone(), profile["placements"]["links"][0].clone());
+    for stream in streams.iter().filter(|stream| **stream != 0) {
+        let (name, port) = (format!("rec{stream}"), format!("rx{stream}_sc16"));
+        let (mut rec, mut link) = (rec.clone(), link.clone());
+        rec["feed"]["port"]["port"] = port.clone().into();
+        link["from"]["port"] = port.into();
+        link["to"]["component"] = name.clone().into();
+        profile["bindings"][name] = rec;
+        profile["placements"]["links"].as_array_mut().expect("the default profile lists its links").push(link);
+    }
 }
 
 /// The BindingProfile `connect` uses when the client names none (EA-9).

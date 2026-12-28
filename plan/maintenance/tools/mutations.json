@@ -159,8 +159,8 @@
   "id": "F03",
   "name": "the zero case's message advises naming a recorder",
   "file": "python/ezsdr/session.py",
-   "old": "{port_name}_sc16 in the Session's profile\")",
-   "new": "{port_name}_sc16 in the Session's profile; submit sink.capture naming one\")",
+   "old": "and the link between them to `placements.links`\")",
+   "new": "and the link between them to `placements.links`; submit sink.capture naming one\")",
   "python": "test_easy_api.RecorderChoice.test_ea_17_capture_needs_exactly_one_recorder"
  },
  {
@@ -67951,5 +67951,37 @@
    "old": "if self._closed and not self._connection._interrupted:",
    "new": "if self._closed:",
    "python": "test_telling.Mock.test_ea_16_close_after_an_interrupt_keeps_the_interrupt_s_text"
+ },
+ {
+   "id": "DR-1",
+   "name": "EA-9: a second receive stream without a profile gets no recorder",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "catalogue::add_recorders(&mut profile, &initial::rx_streams(&requests));",
+   "new": "let _ = (&mut profile, catalogue::add_recorders, initial::rx_streams(&requests));",
+   "python": "test_easy_api.EasyApi.test_ea_09_without_a_profile_every_receive_stream_has_a_recorder"
+ },
+ {
+   "id": "DR-2",
+   "name": "EA-9: a transmit stream's number counts as a receive stream's",
+   "file": "crates/ezsdr-server/src/initial.rs",
+   "old": "strip_prefix(\"radio.rx.c\")",
+   "new": "strip_prefix(\"radio.\")",
+   "python": "test_easy_api.EasyApi.test_ea_09_without_a_profile_every_receive_stream_has_a_recorder"
+ },
+ {
+   "id": "DR-3",
+   "name": "EA-9: the added recorder's link starts at stream 0's port",
+   "file": "crates/ezsdr-server/src/catalogue.rs",
+   "old": "link[\"from\"][\"port\"] = port.into();",
+   "new": "let _ = port;",
+   "python": "test_easy_api.EasyApi.test_ea_09_without_a_profile_every_receive_stream_has_a_recorder"
+ },
+ {
+   "id": "DR-4",
+   "name": "EA-9, EA-14: a child Run gets the recorders connect added",
+   "file": "crates/ezsdr-server/src/lib.rs",
+   "old": "child_profile: child_profile.unwrap_or(profile)",
+   "new": "child_profile: { let _ = child_profile; profile }",
+   "python": "test_easy_api.EasyApi.test_ea_09_without_a_profile_every_receive_stream_has_a_recorder"
  }
 ]

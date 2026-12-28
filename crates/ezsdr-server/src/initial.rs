@@ -68,6 +68,12 @@ pub(crate) fn expand(
     Ok((requests, names))
 }
 
+/// The numbers of the receive streams the requests put a channel in (EA-9). Only for a profile of one radio: the default one.
+pub(crate) fn rx_streams(requests: &InitialRequests) -> BTreeSet<u32> {
+    let of_channel = |key: &Key| key.as_str().strip_prefix("radio.rx.c").is_some_and(|rest| rest.ends_with(".stream"));
+    requests.values().flatten().filter(|(key, _)| of_channel(key)).filter_map(|(_, value)| if let Scalar::Int(stream) = value { u32::try_from(*stream).ok() } else { None }).collect()
+}
+
 /// The number of each stream of one direction, in request order: its own `number`, or for
 /// a name the smallest number no stream of the direction claims (EA-10).
 fn number_streams(direction: &str, streams: &[StreamInit], count: u32, taken_names: &mut BTreeSet<String>) -> Result<Vec<u32>, String> {

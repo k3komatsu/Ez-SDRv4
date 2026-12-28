@@ -2095,7 +2095,7 @@ class Session(_Strict, _Readers):
             if port.get("component") == radio and port.get("port") in (port_name, f"{port_name}_sc16"):
                 found.append(name)
         if not found:
-            raise Error(f"EA-17: no recorder is fed from {radio}'s receive port {port_name} or {port_name}_sc16 in the Session's profile")
+            raise Error(f"EA-17: no recorder is fed from {radio}'s receive port {port_name} or {port_name}_sc16 in the Session's profile: add a recorder to the profile's `bindings`, with a `feed` from that port, and the link between them to `placements.links`")
         if len(found) > 1:
             raise Error(f"EA-17: {len(found)} recorders are fed from {radio}'s receive port {port_name} or {port_name}_sc16 {sorted(found)}; submit sink.capture naming one")
         return found[0]

@@ -47,7 +47,7 @@ rate = root["kind"]["tick_rate"]
 print((t1["ticks"] - t0["ticks"]) * rate["den"] / rate["num"], "s")
 ```
 
-With several streams, `sdr.rx` and `sdr.tx` are stream 0; the others are in `sdr.rx_streams` and `sdr.tx_streams`. The default profile has one recorder, on receive stream 0: to capture both channels put them in one stream, `rx={0: [0, 1]}`. A profile's `environment` section under `sim.`, `radio.`, `sink.` or `ezsdr.` that does not exist (a misspelling) is refused, and a real radio refuses every `sim.` section; a section of your own name is kept as a note.
+With several streams, `sdr.rx` and `sdr.tx` are stream 0; the others are in `sdr.rx_streams` and `sdr.tx_streams`. To capture both channels together put them in one stream, `rx={0: [0, 1]}`. Without a profile every receive stream can be captured; a profile of your own needs a recorder for each stream you capture. A profile's `environment` section under `sim.`, `radio.`, `sink.` or `ezsdr.` that does not exist (a misspelling) is refused, and a real radio refuses every `sim.` section; a section of your own name is kept as a note.
 
 | Catch | When |
 |---|---|
