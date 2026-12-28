@@ -23,8 +23,7 @@ use ezsdr_kernel::hash::{ContentHash, ContentHasher};
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, RunId};
 use ezsdr_kernel::manifest::ArtifactRef;
 use ezsdr_kernel::module_api::{
-    ActionReceiver, Dispatched, Endpoint, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, Role, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome, Version, VersionReq,
-    VocabularyRequirement,
+    ActionReceiver, Dispatched, Endpoint, ModuleDescriptor, ModuleError, ModuleRef, Role, Sink, SinkDescriptor, StepOutcome, StopMode, StopOutcome, Version, VersionReq, VocabularyRequirement,
 };
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
@@ -44,25 +43,24 @@ fn module_ref() -> ModuleRef {
 
 /// The Module descriptor for `ezsdr.sink.capture` 1.2.0 (HD-7; Phase 6, VD-1).
 pub fn descriptor() -> ModuleDescriptor {
-    ModuleDescriptor {
-        id: ModuleId::parse("ezsdr.sink.capture").expect("a valid Module id"),
-        version: Version::new(1, 2, 0),
-        kernel_api: KERNEL_API,
-        roles: vec![Role::Sink],
-        vocabularies: vec![VocabularyRequirement { id: Namespace::parse("sink").expect("a valid Vocabulary namespace"), req: VersionReq(Version::new(1, 1, 0)) }],
-        impl_hash: Some(ContentHash::of_bytes(b"ezsdr.sink.capture 1.2.0")),
-    }
+    let mut descriptor = ModuleDescriptor::new(
+        module_ref(),
+        vec![Role::Sink],
+        vec![VocabularyRequirement { id: Namespace::parse("sink").expect("a valid Vocabulary namespace"), req: VersionReq(Version::new(1, 1, 0)) }],
+    );
+    descriptor.impl_hash = Some(ContentHash::of_bytes(b"ezsdr.sink.capture 1.2.0"));
+    descriptor
 }
 
 /// The host-memory formats and artifact kind the capture Sink accepts (HD-7).
 pub fn sink_descriptor() -> SinkDescriptor {
-    SinkDescriptor {
-        module: module_ref(),
-        kind: Namespace::parse("ezsdr.sink.capture").expect("a valid Sink kind"),
-        memory_domains: vec![ezsdr_hostmem::HOST_MEMORY],
-        contracts: vec![DataContractId::parse(CF32_CONTRACT).expect("a valid contract id"), DataContractId::parse(SC16_CONTRACT).expect("a valid contract id")],
-        artifact_kinds: vec![Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("a valid artifact kind")],
-    }
+    SinkDescriptor::new(
+        module_ref(),
+        Namespace::parse("ezsdr.sink.capture").expect("a valid Sink kind"),
+        vec![ezsdr_hostmem::HOST_MEMORY],
+        vec![DataContractId::parse(CF32_CONTRACT).expect("a valid contract id"), DataContractId::parse(SC16_CONTRACT).expect("a valid contract id")],
+        vec![Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("a valid artifact kind")],
+    )
 }
 
 struct Capture {
@@ -552,17 +550,10 @@ impl CaptureSink {
             }
         };
         let id = capture.id.take().ok_or_else(|| ModuleError::rejected("HD-10: started capture has no id"))?;
-        self.done.push(ArtifactRef {
-            id,
-            kind: Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("a valid artifact kind"),
-            uri,
-            hash: Some(hash),
-            size_bytes,
-            partial,
-            marks: Vec::new(),
-            continuity: capture.builders,
-            contract: capture.contract.clone(),
-        });
+        let mut artifact = ArtifactRef::new(id, Namespace::parse(CAPTURE_ARTIFACT_KIND).expect("a valid artifact kind"), uri, size_bytes, partial, capture.builders);
+        artifact.hash = Some(hash);
+        artifact.contract = capture.contract.clone();
+        self.done.push(artifact);
         // HD-15: a Recording has one sample rate and one channel count, so only a
         // capture with a single ContinuityMap gets metadata, and only a file has any. The data's ArtifactRef is
         // recorded first, so a failed metadata write cannot cost the capture, and the
@@ -658,7 +649,7 @@ impl Sink for CaptureSink {
             self.queue.push_back(Capture::new(Some(request.id), n, None, None, false, true));
         }
 
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: Default::default() })
+        Ok(PrepareReport::new(BTreeMap::new(), Vec::new()))
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {
@@ -807,16 +798,14 @@ fn sliced_header(header: &BlockHeader, from: usize, len: usize) -> Result<BlockH
     let first_sample_time =
         header.first_sample_time.checked_add(Duration::new(header.first_sample_time.domain(), offset)).map_err(|error| ModuleError::rejected(format!("HD-10: sample time is invalid: {error}")))?;
     let len = u32::try_from(len).map_err(|error| ModuleError::rejected(format!("HD-10: overlap length is invalid: {error}")))?;
-    Ok(BlockHeader {
-        first_sample_time,
-        len,
-        channels: header.channels,
-        direction: header.direction,
-        valid: header.valid,
-        flags: if from == 0 { header.flags } else { BlockFlags::NONE },
-        lost: if from == 0 { header.lost } else { None },
-        contract: header.contract.clone(),
-    })
+    let mut overlap = header.clone();
+    overlap.first_sample_time = first_sample_time;
+    overlap.len = len;
+    if from != 0 {
+        overlap.flags = BlockFlags::NONE;
+        overlap.lost = None;
+    }
+    Ok(overlap)
 }
 
 fn push_continuity(capture: &mut Capture, header: &BlockHeader, carry: DropCarry) -> Result<(), ModuleError> {

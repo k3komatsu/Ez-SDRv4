@@ -1,0 +1,537 @@
+# OV-12c: what outside code relies on. `T = …` is a closed shape, where a changed or new line is a Kernel major; `T.field` and `T::Variant` belong to a type that may grow, where a minor may add a line. A line that goes is always a major.
+binding::AdmissionResult.coercions_preview
+binding::AdmissionResult.matched
+binding::AdmissionResult.rejected
+binding::AdmissionResult.violations
+binding::AdmissionResult.warnings
+binding::Binding.feed
+binding::Binding.module
+binding::Binding.profile
+binding::Binding.selector
+binding::BindingProfile.authority
+binding::BindingProfile.bindings
+binding::BindingProfile.environment
+binding::BindingProfile.placements
+binding::BindingProfile.version
+binding::CheckStage = Validate, Prepare, Runtime
+binding::LinkPlacement.from
+binding::LinkPlacement.link
+binding::LinkPlacement.to
+binding::Placements.islands
+binding::Placements.links
+binding::PreviewedCoercion.coercion
+binding::PreviewedCoercion.resource
+binding::Violation.check
+binding::Violation.key
+binding::Violation.reason
+binding::Violation.requested
+contract::DataContract = {id attributes compatible_from}
+contract::Port = {name direction contract}
+contract::PortDirection = In, Out
+contract::PortRef = {component port}
+coordinator::Assembly.authority
+coordinator::Assembly.build
+coordinator::Assembly.checks
+coordinator::Assembly.clocks
+coordinator::Assembly.contracts
+coordinator::Assembly.executors
+coordinator::Assembly.host_clock
+coordinator::Assembly.inputs
+coordinator::Assembly.keeper
+coordinator::Assembly.kinds
+coordinator::Assembly.links
+coordinator::Assembly.providers
+coordinator::Assembly.registry
+coordinator::Assembly.sinks
+coordinator::Assembly.spec_source
+coordinator::RunHandleError::Ended{termination}
+coordinator::RunHandleError::NotOnPrimaryRoot{t}
+coordinator::RunHandleError::NotSession
+event::Action = TxBurst{target waveform repeat at requested_at late_policy metadata}, SetTimer{target at token}, UpdateParameter{target key value class at}, Command{target ns verb params at}, Emit{target event}, Stop{target}, Abort{cause}
+event::ActionId = (1)
+event::ActionTemplate = TxBurst{target waveform repeat late_policy metadata}, SetTimer{target token}, UpdateParameter{target key value}, Command{target ns verb params}, Stop{target}
+event::ComponentActionRefusedPayload = {action violations check}
+event::ComponentDeadlineMissPayload = {budget_ns elapsed_ns}
+event::CounterRow.count
+event::CounterRow.dropped
+event::CounterRow.kind
+event::CounterRow.omitted
+event::CounterRow.source
+event::Event = {source time severity kind payload}
+event::EventRecord.kind
+event::EventRecord.len
+event::EventRecord.payload
+event::EventRecord.row
+event::EventRecord.severity
+event::EventRecord.time
+event::EventSource::Component{island component}
+event::EventSource::Island{island}
+event::EventSource::Kernel{}
+event::EventSource::Node{node}
+event::EventSource::Output{output}
+event::EventSource::Unforeseen{}
+event::Severity = Debug, Info, Warning, Error, Fatal
+event::Target = Resource{resource path}, Output{output}, Component{component}
+event::WaveformRef::Generated{size_bytes hash}
+event::WaveformRef::Input{artifact}
+hash::HashError = NonFiniteNumber, NotSerialisable{message}, MalformedHash
+id::ClockDomainId = {node local}
+id::DataLinkId = {node local}
+id::IslandId = {node local}
+id::MemoryDomainId = {node local}
+id::ResourceIdError = EmptySegment, BadCharacter(1), TooLong
+manifest::ArtifactMark.kind
+manifest::ArtifactMark.more
+manifest::ArtifactMark.time
+manifest::ArtifactRef.continuity
+manifest::ArtifactRef.contract
+manifest::ArtifactRef.hash
+manifest::ArtifactRef.id
+manifest::ArtifactRef.kind
+manifest::ArtifactRef.marks
+manifest::ArtifactRef.partial
+manifest::ArtifactRef.size_bytes
+manifest::ArtifactRef.uri
+manifest::BindingSection.body
+manifest::BindingSection.hash
+manifest::BuildInfo = {program version revision modified}
+manifest::ChildRecord.manifest
+manifest::ChildRecord.run
+manifest::ChildRecord.seq
+manifest::ClocksSection.domains
+manifest::ClocksSection.relations
+manifest::ClocksSection.sample_clocks
+manifest::EventsSection.counters
+manifest::EventsSection.delivered
+manifest::EventsSection.delivered_per_source_kind
+manifest::GeneratedWaveformsSection.admitted
+manifest::GeneratedWaveformsSection.kept
+manifest::GeneratedWaveformsSection.not_kept
+manifest::InputRef.channels
+manifest::InputRef.contract
+manifest::InputRef.hash
+manifest::InputRef.id
+manifest::InputRef.kind
+manifest::InputRef.size_bytes
+manifest::InputRef.uri
+manifest::LinkRecord.drops
+manifest::LinkRecord.link
+manifest::Manifest.action_log
+manifest::Manifest.admission
+manifest::Manifest.artifacts
+manifest::Manifest.binding
+manifest::Manifest.clocks
+manifest::Manifest.components
+manifest::Manifest.events
+manifest::Manifest.generated_waveforms
+manifest::Manifest.hash
+manifest::Manifest.inputs
+manifest::Manifest.links
+manifest::Manifest.modules
+manifest::Manifest.plan
+manifest::Manifest.policy
+manifest::Manifest.prepare
+manifest::Manifest.run
+manifest::Manifest.schedule
+manifest::Manifest.sections
+manifest::Manifest.spec
+manifest::Manifest.termination
+manifest::Manifest.version
+manifest::Manifest.vocabularies
+manifest::ModuleEntry.impl_hash
+manifest::ModuleEntry.module
+manifest::ModuleEntry.profile
+manifest::ModuleSection.content
+manifest::ModuleSection.name
+manifest::ModuleSection.source
+manifest::PrepareSection.reports
+manifest::RunKind = Spec, Session
+manifest::RunSection.build
+manifest::RunSection.children
+manifest::RunSection.deterministic
+manifest::RunSection.execution_class
+manifest::RunSection.fidelity
+manifest::RunSection.id
+manifest::RunSection.kind
+manifest::RunSection.parent
+manifest::RunSection.transitions
+manifest::ScheduledCoercions.coercions
+manifest::ScheduledCoercions.entry
+manifest::ScheduledCoercions.warnings
+manifest::SpecSection.body
+manifest::SpecSection.hash
+manifest::SpecSection.source
+manifest::TerminationSection.also
+manifest::TerminationSection.at
+manifest::TerminationSection.cleanup_failures
+manifest::TerminationSection.host_utc_nanos
+manifest::TerminationSection.reason
+manifest::TerminationSection.undelivered
+module_api::AttachedPort.component
+module_api::AttachedPort.endpoint
+module_api::AttachedPort.port
+module_api::AuthorityDescriptor.governs
+module_api::AuthorityDescriptor.module
+module_api::AuthorityDescriptor.pacing
+module_api::CoerceReport.applied
+module_api::CoerceReport.coercions
+module_api::CoerceReport.rejected
+module_api::CoerceReport.warnings
+module_api::CoercionFidelity = None, Grid, Real
+module_api::CompileRule::Command{}
+module_api::CompileRule::TxBurst{repeat late_policy}
+module_api::ComponentDescriptor.id
+module_api::ComponentDescriptor.implementation
+module_api::ComponentDescriptor.params
+module_api::ComponentDescriptor.ports
+module_api::ComponentDescriptor.requires
+module_api::ComponentDescriptor.timing
+module_api::ComponentImpl.hash
+module_api::ComponentImpl.id
+module_api::ComponentImpl.kind
+module_api::ComponentPlacement.component
+module_api::ComponentPlacement.memory_domain
+module_api::ComponentRequires.executor_kind
+module_api::ComponentTiming.budget
+module_api::Dispatched.action
+module_api::Dispatched.id
+module_api::Dispatched.node
+module_api::Dispatched.untimed
+module_api::Dispatched.waveform
+module_api::Driving = {stepped}
+module_api::Endpoint::StreamIn(1)
+module_api::Endpoint::StreamOut(1)
+module_api::EnvelopeFidelity = None, Envelope, HardwareQuirk, Real
+module_api::ExecutionClass = Simulation, RealtimeEmulation, Hardware
+module_api::ExecutorDescriptor.capabilities
+module_api::ExecutorDescriptor.impl_kinds
+module_api::ExecutorDescriptor.kind
+module_api::ExecutorDescriptor.memory_domains
+module_api::ExecutorDescriptor.module
+module_api::Factories = {provider executor sink link authority}
+module_api::Fidelity.coercion
+module_api::Fidelity.continuity
+module_api::Fidelity.rf
+module_api::Fidelity.timing
+module_api::Fidelity.transport
+module_api::IslandDecl.affinity
+module_api::IslandDecl.components
+module_api::IslandDecl.executor
+module_api::IslandDecl.id
+module_api::IslandDecl.rt_policy
+module_api::LinkDescriptor.connects
+module_api::LinkDescriptor.cross_process
+module_api::LinkDescriptor.kind
+module_api::LinkDescriptor.module
+module_api::LinkDescriptor.policies
+module_api::ModuleDescriptor.id
+module_api::ModuleDescriptor.impl_hash
+module_api::ModuleDescriptor.kernel_api
+module_api::ModuleDescriptor.roles
+module_api::ModuleDescriptor.version
+module_api::ModuleDescriptor.vocabularies
+module_api::ModuleError = {kind message detail}
+module_api::ModuleErrorKind::DeviceLost
+module_api::ModuleErrorKind::Internal
+module_api::ModuleErrorKind::Rejected
+module_api::ModuleErrorKind::Timeout
+module_api::ModuleErrorKind::Unsupported
+module_api::ModuleRef = {id version}
+module_api::ModuleReq.id
+module_api::ModuleReq.version
+module_api::Pacing = FreeRunning, WallPaced, Device
+module_api::ParamDecl.default
+module_api::ParamDecl.key
+module_api::ParamDecl.schema
+module_api::ParamDecl.update_class
+module_api::PrepareContext.actions
+module_api::PrepareContext.actions_out
+module_api::PrepareContext.class
+module_api::PrepareContext.clocks
+module_api::PrepareContext.components
+module_api::PrepareContext.environment
+module_api::PrepareContext.events
+module_api::PrepareContext.host_budget
+module_api::PrepareContext.inputs
+module_api::PrepareContext.links
+module_api::PrepareContext.run
+module_api::PrepareContext.source
+module_api::PrepareContext.time
+module_api::ProfileRef = {name version}
+module_api::ProfileReq.name
+module_api::ProfileReq.version
+module_api::ProviderInstance.driving
+module_api::ProviderInstance.fidelity
+module_api::ProviderInstance.id
+module_api::ProviderInstance.min_command_lead
+module_api::ProviderInstance.module
+module_api::ProviderInstance.profile
+module_api::ProviderInstance.sections
+module_api::ProviderInstance.tree
+module_api::RejectedRequest = {key requested reason}
+module_api::Requested = {resource constraints}
+module_api::Resource.capabilities
+module_api::Resource.children
+module_api::Resource.id
+module_api::Resource.kind
+module_api::Resource.memory_domains
+module_api::Resource.ports
+module_api::Resource.shareable
+module_api::RfFidelity = None, ImpairmentModel, Real
+module_api::Role = Provider, Executor, Sink, Link, Authority
+module_api::RtPolicy.priority
+module_api::RtPolicy.sched
+module_api::SinkDescriptor.artifact_kinds
+module_api::SinkDescriptor.contracts
+module_api::SinkDescriptor.kind
+module_api::SinkDescriptor.memory_domains
+module_api::SinkDescriptor.module
+module_api::StepOutcome = {progressed}
+module_api::StopMode = Orderly, Abort
+module_api::StopOutcome = {artifacts failure}
+module_api::TransportFidelity = None, Model, Real
+module_api::UpdateClass = Cold, BlockBoundary, AtomicRealtime, HardwareTimed
+module_api::VerbDecl.compiles_to
+module_api::VerbDecl.verb
+module_api::Version = {major minor patch}
+module_api::VersionReq = (1)
+module_api::VocabularyDescriptor.checks
+module_api::VocabularyDescriptor.event_kinds
+module_api::VocabularyDescriptor.id
+module_api::VocabularyDescriptor.keys
+module_api::VocabularyDescriptor.prefix
+module_api::VocabularyDescriptor.verbs
+module_api::VocabularyDescriptor.version
+module_api::VocabularyRequirement = {id req}
+plan::ExecutionPlan.authority
+plan::ExecutionPlan.class
+plan::ExecutionPlan.deps
+plan::ExecutionPlan.fragments
+plan::ExecutionPlan.links
+plan::Fragment.content
+plan::Fragment.id
+plan::Fragment.instance
+plan::Fragment.role
+plan::PrepareReport.coercions
+plan::PrepareReport.components
+plan::PrepareReport.effective
+plan::PrepareReport.warnings
+policy::EventKindDecl.default
+policy::EventKindDecl.kind
+policy::EventKindDecl.severity
+policy::Policy.severities
+policy::Policy.table
+policy::Reaction = Continue, MarkArtifact, Stop, Abort
+run::CleanupFailure.fragment
+run::CleanupFailure.reason
+run::CleanupFailure.step
+run::CleanupFailure.timed_out
+run::CleanupMode = Orderly, Abort
+run::CleanupStep = FreezeDispatch, StopProviders, DrainAndStopConsumers, RestoreBaseline, FinaliseArtifacts, FlushEvents, WriteManifest
+run::RunError::EventKindAlreadyRegistered{kind}
+run::RunError::EventSourceOutsideRoot{root source}
+run::RunError::ForeignEventHandle
+run::RunError::IllegalTransition{from to}
+run::RunError::PayloadTooLarge
+run::RunError::RunNotRunning
+run::RunError::SectionNamespaceForbidden{ns}
+run::RunError::UnknownEventKind{kind}
+run::RunState = Created{}, Validated{}, Planned{}, Prepared{}, Armed{}, Running{}, Stopping{mode}, CleanedUp{termination}
+run::Stage = Validate, Plan, Prepare, Arm, Run
+run::StopCause::Abort{message}
+run::StopCause::ClientDisconnect{}
+run::StopCause::Client{}
+run::StopCause::Policy{event}
+run::SystemHostClock = 
+run::Termination = Completed{}, Stopped{cause}, Failed{stage reason}
+run::TransitionRecord.at
+run::TransitionRecord.host_utc_nanos
+run::TransitionRecord.state
+session::LogEntry.action
+session::LogEntry.outcome
+session::LogEntry.seq
+session::LogEntry.time
+session::LogEntry.waveform
+session::Outcome = Admitted{coercions warnings dispatched at}, Rejected{violations}
+session::SessionAction = SetParameter{target key value at}, Vocabulary{ns verb target at params}, Stop{target}, RunChild{spec_hash binding_hash}
+session::SessionSpec.extensions
+session::SessionSpec.graph
+session::SessionSpec.inputs
+session::SessionSpec.policies
+session::SessionSpec.version
+spec::CapabilityValue::AnyOf{values}
+spec::CapabilityValue::One{value}
+spec::CapabilityValue::Range{min max}
+spec::Coercion = {key requested applied reason}
+spec::CoercionPolicy = Accept, Warn, Reject
+spec::Constraint = Eq{value}, Nearest{value min max}, Range{min max}, Set{values}, Present{}
+spec::ExperimentSpec.extensions
+spec::ExperimentSpec.graph
+spec::ExperimentSpec.inputs
+spec::ExperimentSpec.outputs
+spec::ExperimentSpec.policies
+spec::ExperimentSpec.requirements
+spec::ExperimentSpec.resources
+spec::ExperimentSpec.schedule
+spec::ExperimentSpec.version
+spec::GeneratedWaveforms = Count, Hash, Keep
+spec::KeyDecl.coercible
+spec::KeyDecl.coercion_default
+spec::KeyDecl.indexed
+spec::KeyDecl.key
+spec::KeyDecl.kind
+spec::KeyDecl.update_class
+spec::LinkReq.capacity
+spec::LinkReq.from
+spec::LinkReq.policy
+spec::LinkReq.to
+spec::OutputReq.feed
+spec::OutputReq.id
+spec::OutputReq.kind
+spec::OutputReq.params
+spec::RejectedConstraint.constraint
+spec::RejectedConstraint.key
+spec::RejectedConstraint.reason
+spec::RejectedConstraint.resource
+spec::Requirements.vocabularies
+spec::ResourceReq.kind
+spec::ResourceReq.requires
+spec::Scalar = Bool(1), Int(1), Num(1), Str(1)
+spec::ScheduleEntry.action
+spec::ScheduleEntry.at
+spec::SinkFeed.capacity
+spec::SinkFeed.policy
+spec::SinkFeed.port
+spec::SpecError::ArmCycle{path}
+spec::SpecError::CoercionRejected(1)
+spec::SpecError::DuplicateBindingName{name sets}
+spec::SpecError::KeyShape{key expected found}
+spec::SpecError::NoSingleInstance{name constraint}
+spec::SpecError::NodeAlreadyBound{node first second}
+spec::SpecError::Structural{reason}
+spec::SpecError::UnboundResource{name}
+spec::SpecError::UnknownField{path}
+spec::SpecError::UnknownKey{key reason}
+spec::SpecError::UnsupportedVersion{found supported}
+spec::SpecError::Violation(1)
+spec::SpecError::WrongBindingRole{name expected module}
+spec::SpecGraph.components
+spec::SpecGraph.links
+spec::SpecPolicies.coercion
+spec::SpecPolicies.failure
+spec::SpecPolicies.generated_waveforms
+spec::SpecTime.clock
+spec::SpecTime.offset_ticks
+spec::Value = Scalar(1), List(1), Map(1)
+spec::ValueKind = Bool, Int, Num, Str, List, Map
+spec::VocabularyReq.id
+spec::VocabularyReq.major
+spec::Warning = {source message}
+stream::StreamError::ChannelsChanged{from to}
+stream::StreamError::DomainChanged{from to}
+stream::StreamError::GapFlagWithoutJump
+stream::StreamError::Incompatible{from to}
+stream::StreamError::InvalidBlock{reason}
+stream::StreamError::JumpWithoutGapFlag
+stream::StreamError::MissingStartOfBurst
+stream::StreamError::Time(1)
+stream::StreamError::TimeOverlap{expected got}
+stream::block::BlockHeader.channels
+stream::block::BlockHeader.contract
+stream::block::BlockHeader.direction
+stream::block::BlockHeader.first_sample_time
+stream::block::BlockHeader.flags
+stream::block::BlockHeader.len
+stream::block::BlockHeader.lost
+stream::block::BlockHeader.valid
+stream::block::Direction = Rx, Tx
+stream::buffer::BufferRef = {memory_domain handle len_bytes}
+stream::burst::BurstEnd::Discontinuity
+stream::burst::BurstEnd::Eob
+stream::burst::BurstEnd::Stop
+stream::burst::BurstOpen = {waveform_len waveform_hash late requested_target}
+stream::burst::BurstRecord.actual_start
+stream::burst::BurstRecord.blocks
+stream::burst::BurstRecord.end
+stream::burst::BurstRecord.late_by
+stream::burst::BurstRecord.requested_target
+stream::burst::BurstRecord.samples
+stream::burst::BurstRecord.target
+stream::burst::BurstRecord.waveform_hash
+stream::burst::BurstRecord.waveform_len
+stream::burst::BurstRecord.wraps
+stream::burst::BurstState = Idle, InBurst{target expected_next blocks samples}
+stream::burst::BurstStep = Started, Continued, Ended{record}, Discontinuity{expected got closed then_ended}
+stream::burst::LateOutcome = OnTime{}, SendAsap{late_by}, Drop{late_by}, PlanViolation{late_by}
+stream::burst::LatePolicy = RejectAtPlan, SendAsapAndFlag, DropAndFlag
+stream::continuity::ChannelGap.channel
+stream::continuity::ChannelGap.len
+stream::continuity::ChannelGap.start
+stream::continuity::ContinuityMap.channel_gaps
+stream::continuity::ContinuityMap.channels
+stream::continuity::ContinuityMap.domain
+stream::continuity::ContinuityMap.end
+stream::continuity::ContinuityMap.first
+stream::continuity::ContinuityMap.gaps
+stream::continuity::ContinuityMap.valid
+stream::continuity::Gap.cause
+stream::continuity::Gap.len
+stream::continuity::Gap.link_dropped
+stream::continuity::Gap.lost
+stream::continuity::Gap.start
+stream::continuity::GapCause::Alignment{}
+stream::continuity::GapCause::LinkDrop{}
+stream::continuity::GapCause::Mixed{stream_lost}
+stream::continuity::GapCause::Omitted{}
+stream::continuity::GapCause::OverflowRestart{}
+stream::continuity::GapCause::SequenceError{}
+stream::continuity::GapCause::Stream{}
+stream::continuity::GapCause::Unknown{}
+stream::continuity::Segment = {start len}
+stream::link::BackPressure = Block, DropOldest, DropNewest
+stream::link::DataLinkDecl.capacity
+stream::link::DataLinkDecl.contract
+stream::link::DataLinkDecl.from
+stream::link::DataLinkDecl.id
+stream::link::DataLinkDecl.policy
+stream::link::DataLinkDecl.to
+stream::link::DropCarry = {flags lost blocks}
+stream::link::PublishOutcome = Accepted, DroppedOldest, DroppedNewest, Full
+time::TimeError::DomainMismatch{expected found}
+time::TimeError::DuplicateDomain{id}
+time::TimeError::InPast{now requested}
+time::TimeError::Inexact{floor}
+time::TimeError::InvalidRational
+time::TimeError::LimitExceeded
+time::TimeError::Malformed{field why}
+time::TimeError::NotARoot{id}
+time::TimeError::NotGoverned{id}
+time::TimeError::OutsideValidity{at}
+time::TimeError::Overflow
+time::TimeError::Stopped
+time::TimeError::UnknownDomain{id}
+time::TimeError::Unrelated{a b}
+time::authority::ScheduleHandle.root
+time::authority::ScheduleHandle.seq
+time::authority::ScheduleHandle.ticks
+time::domain::ClockDomain.ended_at
+time::domain::ClockDomain.id
+time::domain::ClockDomain.kind
+time::domain::ClockDomainKind = Root{tick_rate epoch}, Derived{root root_ticks_per_tick origin}
+time::domain::ClockEstimate = {uncertainty_ticks drift_uncertainty_ppb}
+time::domain::EpochRef::Arbitrary{set_by}
+time::domain::EpochRef::Pps{set_by}
+time::domain::EpochRef::Utc1970{}
+time::domain::SampleClockOwner = Stream(1), Port(1)
+time::domain::SampleClockRecord.domain
+time::domain::SampleClockRecord.ended_at
+time::domain::SampleClockRecord.estimate
+time::domain::SampleClockRecord.nominal_rate
+time::domain::SampleClockRecord.origin
+time::domain::SampleClockRecord.owner
+time::domain::SampleClockRecord.root
+time::domain::SampleClockRecord.root_ticks_per_tick
+time::point::AbsoluteDeadline = {time_point}
+time::point::Converted = Exact{point}, Inexact{floor remainder}
+time::point::Rescaled = Exact{duration}, Inexact{floor remainder}
+time::relation::Validity = {from to}

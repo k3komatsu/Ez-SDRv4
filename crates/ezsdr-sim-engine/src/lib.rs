@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use ezsdr_kernel::binding::Binding;
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId};
-use ezsdr_kernel::module_api::{Authority, AuthorityDescriptor, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, Pacing, Role, Version, VersionReq, VocabularyRequirement};
+use ezsdr_kernel::module_api::{Authority, AuthorityDescriptor, ModuleDescriptor, ModuleError, ModuleRef, Pacing, Role, Version, VersionReq, VocabularyRequirement};
 use ezsdr_kernel::spec::Namespace;
 use ezsdr_kernel::time::{ClockDomain, ClockRegistry, Converted, EpochRef, Rational, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
 
@@ -95,7 +95,7 @@ impl TimeAuthority for EngineTime {
         let seq = state.next_seq;
         state.next_seq += 1;
         state.pending.insert((tick, seq), callback);
-        Ok(ScheduleHandle { root: self.root, ticks: tick, seq })
+        Ok(ScheduleHandle::new(TimePoint::new(self.root, tick), seq))
     }
 
     fn cancel(&self, handle: ScheduleHandle) -> bool {
@@ -120,14 +120,13 @@ fn module_ref() -> ModuleRef {
 
 /// Describes and registers `ezsdr.sim-engine` 1.0.0 (SE-8).
 pub fn descriptor() -> ModuleDescriptor {
-    ModuleDescriptor {
-        id: module_ref().id,
-        version: Version::new(1, 0, 0),
-        kernel_api: KERNEL_API,
-        roles: vec![Role::Authority],
-        vocabularies: vec![VocabularyRequirement { id: Namespace::parse("sim").expect("a valid Vocabulary namespace"), req: VersionReq(Version::new(1, 0, 0)) }],
-        impl_hash: Some(ContentHash::of_bytes(b"ezsdr.sim-engine 1.0.0")),
-    }
+    let mut descriptor = ModuleDescriptor::new(
+        module_ref(),
+        vec![Role::Authority],
+        vec![VocabularyRequirement { id: Namespace::parse("sim").expect("a valid Vocabulary namespace"), req: VersionReq(Version::new(1, 0, 0)) }],
+    );
+    descriptor.impl_hash = Some(ContentHash::of_bytes(b"ezsdr.sim-engine 1.0.0"));
+    descriptor
 }
 
 impl SimEngine {
@@ -136,7 +135,7 @@ impl SimEngine {
         let root = clocks.allocate_id()?;
         let tick_rate = Rational::new(VIRTUAL_TICK_RATE_HZ, 1)?;
         clocks.register(ClockDomain::root(root, tick_rate, EpochRef::Arbitrary { set_by: VIRTUAL_EPOCH.to_owned() }))?;
-        let descriptor = AuthorityDescriptor { module: module_ref(), governs: vec![root, ClockDomainId::HOST_MONOTONIC], pacing: Pacing::FreeRunning };
+        let descriptor = AuthorityDescriptor::new(module_ref(), vec![root, ClockDomainId::HOST_MONOTONIC], Pacing::FreeRunning);
         Ok(SimEngine { time: Arc::new(EngineTime { clocks, root, state: Mutex::new(State { now: 0, pending: BTreeMap::new(), next_seq: 0 }), woken: Condvar::new() }), descriptor })
     }
 

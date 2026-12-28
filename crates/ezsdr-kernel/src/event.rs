@@ -121,6 +121,9 @@ impl fmt::Display for EventKind {
 /// that no role is read off a path segment and no name is reserved for one.
 ///
 /// Rule: RS-31, KC-8.
+///
+/// A consumer refuses a source root of a kind it does not know (OV-12c).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -390,6 +393,7 @@ impl ComponentActionRefusedPayload {
 /// change (decision R8).
 ///
 /// Rule: RS-32.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct EventRecord {
     /// Index into the counter table, pre-resolved at `prepare` (RS-33).
@@ -407,6 +411,7 @@ pub struct EventRecord {
 }
 
 /// One row of the never-dropping counter table (RS-33).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CounterRow {
@@ -1240,6 +1245,7 @@ pub struct ActionId(pub u64);
 /// `hash`; what the submitter wrote there is never read (RS-44b, RS-44c).
 ///
 /// Rule: RS-44b, RS-49.
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]

@@ -75,20 +75,14 @@ fn faults_namespace() -> &'static Namespace {
 /// Describes Vocabulary `sim` 1.1.0 (SE-1).
 pub fn vocabulary() -> VocabularyDescriptor {
     let id = Namespace::parse(VOCABULARY).expect("a valid Vocabulary namespace");
-    VocabularyDescriptor {
-        id: id.clone(),
-        version: Version::new(1, 1, 0),
-        prefix: id,
-        keys: vec![],
-        event_kinds: vec![],
-        verbs: vec![],
-        checks: vec![
-            seed_namespace().clone(),
-            faults_namespace().clone(),
-            Namespace::parse(channel::CHANNEL_SECTION).expect("a valid section name"),
-            Namespace::parse(radios::RADIOS_SECTION).expect("a valid section name"),
-        ],
-    }
+    let mut vocabulary = VocabularyDescriptor::new(id, Version::new(1, 1, 0), Vec::new());
+    vocabulary.checks = vec![
+        seed_namespace().clone(),
+        faults_namespace().clone(),
+        Namespace::parse(channel::CHANNEL_SECTION).expect("a valid section name"),
+        Namespace::parse(radios::RADIOS_SECTION).expect("a valid section name"),
+    ];
+    vocabulary
 }
 
 /// Registers the descriptor, then the seed, fault, channel and radios checks, in that order, with the built-in stage table (SE-1, CH-2, CH-13).
@@ -154,7 +148,7 @@ pub(crate) fn no_resource(name: &Ident, resources: &BTreeMap<Ident, BTreeMap<Key
 }
 
 fn violation(check: &Namespace, reason: String) -> Violation {
-    Violation { check: check.clone(), key: None, requested: None, reason }
+    Violation::new(check.clone(), reason)
 }
 
 impl AdmissionCheck for SeedCheck {

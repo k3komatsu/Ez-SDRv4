@@ -233,6 +233,7 @@ impl Receipt {
 
 /// RM-13, RM-41: the weight of one sample of `waveform` on a stream of `channels` channels when it is a generated waveform, else `None`. The one decision both Providers call.
 pub fn generated_weight(waveform: &WaveformRef, channels: u64) -> Option<u64> {
+    // A later variant that carries host bytes has to choose its RM-41 charge here before a Provider opts in to it (OV-12a).
     matches!(waveform, WaveformRef::Generated { .. }).then_some(channels.saturating_mul(8))
 }
 

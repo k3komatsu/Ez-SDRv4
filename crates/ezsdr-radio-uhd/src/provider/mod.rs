@@ -441,16 +441,8 @@ impl UhdRadio {
         sections.insert(section("limits"), ezsdr_radio::records::limits_section(record_rows, tx_booked_bytes));
         sections.insert(section("record_bound"), json!({ "omitted": {} }));
         sections.insert(section("segments"), json!([]));
-        let instance = ProviderInstance {
-            id: resource.clone(),
-            module: crate::module_ref(),
-            profile: Some(profile::profile_ref()),
-            tree,
-            fidelity: device.fidelity(),
-            driving: Driving { stepped: false },
-            min_command_lead,
-            sections,
-        };
+        let mut instance = ProviderInstance::new(resource.clone(), crate::module_ref(), Some(profile::profile_ref()), tree, device.fidelity(), Driving { stepped: false }, min_command_lead);
+        instance.sections = sections;
         let mut radio = UhdRadio {
             instance,
             device,
@@ -789,7 +781,7 @@ impl Provider for UhdRadio {
             }
         };
         self.prepared = Some(Prepared { core, actions: ctx.actions, config: config.clone(), rx, tx });
-        Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new(), components: Default::default() })
+        Ok(PrepareReport::new(config, report.coercions))
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {

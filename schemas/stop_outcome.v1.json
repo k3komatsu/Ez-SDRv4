@@ -412,7 +412,7 @@
       "type": "object"
     },
     "ModuleErrorKind": {
-      "description": "The five error kinds a Module may report. A fault crosses the boundary only as a\n`ModuleError`: no panic crosses a trait boundary, and a foreign exception is\ntranslated to a status (Vision §35).\n\nRule: MA-9.",
+      "description": "The five error kinds a Module may report. A fault crosses the boundary only as a\n`ModuleError`: no panic crosses a trait boundary, and a foreign exception is\ntranslated to a status (Vision §35).\n\nRule: MA-9.\n\nA minor that adds a kind states how it is routed; a consumer that does not know a kind treats it as an ordinary failure, and only `DeviceLost` reaches the\n`DeviceLost` policy (OV-12c).",
       "oneOf": [
         {
           "const": "rejected",

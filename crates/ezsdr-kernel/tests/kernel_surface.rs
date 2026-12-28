@@ -1142,3 +1142,129 @@ fn ma_06_role_signatures_name_only_documents_and_handles() {
     let fine: syn::Signature = syn::parse_str("fn stop(&mut self, mode: StopMode) -> StopOutcome").expect("parses");
     assert!(ma6_violations(&fine, &allowed).is_empty());
 }
+
+/// Whether a struct may gain a field at a minor: `#[non_exhaustive]`, plain or as `cfg_attr(not(feature = "testing"), …)` (OV-12c). An enum takes the plain one alone.
+fn may_grow(attrs: &[syn::Attribute]) -> bool {
+    has_attr(attrs, "non_exhaustive")
+        || attrs.iter().any(|a| matches!(&a.meta, syn::Meta::List(l) if a.path().is_ident("cfg_attr") && l.tokens.to_string().replace(' ', "") == "not(feature=\"testing\"),non_exhaustive"))
+}
+
+/// What a listed shape may not carry, each as a `!` line: a condition on a field or variant, which removes it from some build, and `non_exhaustive` on a variant,
+/// which stops outside code building it (OV-12c).
+fn refusals(what: &str, attrs: &[syn::Attribute], fields: &syn::Fields, out: &mut Vec<String>) {
+    let conditional = |attrs: &[syn::Attribute]| has_attr(attrs, "cfg") || has_attr(attrs, "cfg_attr");
+    if attrs.iter().any(|a| a.path().is_ident("non_exhaustive") || matches!(&a.meta, syn::Meta::List(l) if a.path().is_ident("cfg_attr") && l.tokens.to_string().contains("non_exhaustive"))) {
+        out.push(format!("!{what} carries `non_exhaustive`"));
+    } else if conditional(attrs) {
+        out.push(format!("!{what} is conditional"));
+    }
+    out.extend(
+        fields.iter().enumerate().filter(|(_, f)| conditional(&f.attrs)).map(|(i, f)| format!("!{what}.{} is conditional", f.ident.as_ref().map_or_else(|| i.to_string(), ToString::to_string))),
+    );
+}
+
+/// The members a literal or an exhaustive pattern must name: `{a b}`, `(2)`, or nothing.
+fn members(fields: &syn::Fields) -> String {
+    match fields {
+        syn::Fields::Named(named) => format!("{{{}}}", named.named.iter().map(|f| f.ident.as_ref().expect("a named field").to_string()).collect::<Vec<_>>().join(" ")),
+        syn::Fields::Unnamed(unnamed) => format!("({})", unnamed.unnamed.len()),
+        syn::Fields::Unit => String::new(),
+    }
+}
+
+/// OV-12c: one line for each shape in one file that outside code relies on: a public struct it can build by literal, each public field of a struct that may grow, the
+/// variants of an enum it can match exhaustively, and each variant of an enum that may grow. A line that begins with `!` is refused whatever the list holds.
+fn frozen_shapes(path: &Path, items: &[syn::Item], inline: &[String], out: &mut Vec<(String, String)>) {
+    let public = |vis: &syn::Visibility| matches!(vis, syn::Visibility::Public(_));
+    for item in items {
+        match item {
+            syn::Item::Struct(s) if public(&s.vis) => {
+                let key = allow_key(path, inline, &s.ident.to_string());
+                let mut lines = Vec::new();
+                if may_grow(&s.attrs) {
+                    for (i, f) in s.fields.iter().enumerate().filter(|(_, f)| public(&f.vis)) {
+                        lines.push(format!("{key}.{}", f.ident.as_ref().map_or_else(|| i.to_string(), ToString::to_string)));
+                    }
+                } else if s.fields.iter().all(|f| public(&f.vis)) {
+                    lines.push(format!("{key} = {}", members(&s.fields)));
+                }
+                if !lines.is_empty() {
+                    refusals(&key, &[], &s.fields, &mut lines);
+                }
+                out.extend(lines.into_iter().map(|line| (key.clone(), line)));
+            }
+            syn::Item::Enum(e) if public(&e.vis) => {
+                let key = allow_key(path, inline, &e.ident.to_string());
+                let variants: Vec<String> = e.variants.iter().map(|v| format!("{}{}", v.ident, members(&v.fields))).collect();
+                let mut lines = Vec::new();
+                if has_attr(&e.attrs, "non_exhaustive") {
+                    lines.extend(variants.iter().map(|v| format!("{key}::{v}")));
+                } else {
+                    lines.push(format!("{key} = {}", variants.join(", ")));
+                }
+                for v in &e.variants {
+                    refusals(&format!("{key}::{}", v.ident), &v.attrs, &v.fields, &mut lines);
+                }
+                out.extend(lines.into_iter().map(|line| (key.clone(), line)));
+            }
+            syn::Item::Mod(m) if !is_testing_gated(&m.attrs) => {
+                if let Some((_, inner)) = &m.content {
+                    frozen_shapes(path, inner, &[inline, &[m.ident.to_string()]].concat(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn ov_12c_what_a_minor_may_not_change_is_listed() {
+    let surface = module_level_public_items();
+    let mut found = Vec::new();
+    for (path, text) in sources() {
+        frozen_shapes(&path, &syn::parse_file(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())).items, &[], &mut found);
+    }
+    let found: BTreeSet<String> = found.into_iter().filter(|(key, _)| surface.contains_key(key)).map(|(_, line)| line).collect();
+    let refused: Vec<&String> = found.iter().filter(|line| line.starts_with('!')).collect();
+    assert!(refused.is_empty(), "OV-12c: {refused:#?}");
+    let text = std::fs::read_to_string(crate_dir().join("tests/kernel_surface_shapes.txt")).expect("the list of shapes is committed (OV-12c)");
+    let listed: BTreeSet<String> = text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect();
+    // A field of a growing struct is `T.f` and a variant of a growing enum `T::V`; every other line holds `=`, a whole closed shape.
+    let (may_add, major): (Vec<_>, Vec<_>) = found.difference(&listed).partition(|line| !line.contains(" = "));
+    let gone: Vec<_> = listed.difference(&found).collect();
+    assert!(
+        may_add.is_empty() && major.is_empty() && gone.is_empty(),
+        "OV-12c: tests/kernel_surface_shapes.txt is not what src/ holds.\n\
+         Listed and not in src/ (a field or variant removed, renamed, no longer public or changed: a Kernel major): {gone:#?}\n\
+         In src/, a closed shape that is new or changed (a Kernel major, unless the type is new): {major:#?}\n\
+         In src/, a new field or variant of a type that may grow (a minor may add it; add the line): {may_add:#?}"
+    );
+}
+
+#[test]
+fn ov_12c_the_shapes_see_a_new_member() {
+    let shapes = |source: &str| {
+        let mut out = Vec::new();
+        frozen_shapes(&crate_dir().join("src/a.rs"), &syn::parse_file(source).expect("the fixture parses").items, &[], &mut out);
+        out.into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    assert_eq!(shapes("pub struct S { pub a: u8, pub b: u8 } pub struct T(pub u8);"), ["a::S = {a b}", "a::T = (1)"]);
+    assert_eq!(shapes("pub enum E { A, B { x: u8 } }"), ["a::E = A, B{x}"]);
+    assert_eq!(shapes("#[non_exhaustive] pub enum E { A, B { x: u8 } }"), ["a::E::A", "a::E::B{x}"], "a field of an open enum's variant is frozen");
+    let open = "#[cfg_attr(not(feature = \"testing\"), non_exhaustive)] pub struct S { pub a: u8, b: u8, pub(crate) c: u8 } #[non_exhaustive] pub struct T { pub a: u8 }";
+    assert_eq!(shapes(open), ["a::S.a", "a::T.a"], "the public fields of a struct that may grow are listed, one to a line");
+    assert_eq!(shapes("#[cfg_attr(not(feature = \"testing\"), non_exhaustive)] pub enum E { A }"), ["a::E = A"], "an enum grows only with the plain attribute");
+    for (source, refused) in [
+        ("#[non_exhaustive] pub enum E { #[non_exhaustive] B { x: u8 } }", "!a::E::B carries `non_exhaustive`"),
+        ("pub enum E { #[cfg_attr(not(feature = \"testing\"), non_exhaustive)] B { x: u8 } }", "!a::E::B carries `non_exhaustive`"),
+        ("pub enum E { #[cfg(feature = \"testing\")] A }", "!a::E::A is conditional"),
+        ("pub enum E { B { #[cfg(unix)] x: u8 } }", "!a::E::B.x is conditional"),
+        ("#[non_exhaustive] pub enum E { B(#[cfg_attr(unix, doc = \"\")] u8) }", "!a::E::B.0 is conditional"),
+        ("pub struct S { #[cfg(feature = \"testing\")] pub a: u8 }", "!a::S.a is conditional"),
+        ("#[non_exhaustive] pub struct S { #[cfg(unix)] pub a: u8 }", "!a::S.a is conditional"),
+    ] {
+        assert!(shapes(source).iter().any(|line| line == refused), "{source}: {:?}", shapes(source));
+    }
+    assert_eq!(shapes("#[cfg_attr(feature = \"testing\", non_exhaustive)] pub struct S { pub a: u8 }"), ["a::S = {a}"], "only the one spelling opens a type");
+    assert!(shapes("pub struct S { a: u8 }").is_empty(), "a private field already stops a literal");
+}

@@ -205,13 +205,17 @@ fn rf_envelope_namespace() -> &'static Namespace {
 }
 
 fn key_decl(name: &str, kind: ValueKind, coercible: bool, coercion_default: CoercionPolicy, update_class: Option<UpdateClass>) -> KeyDecl {
-    KeyDecl { key: Key::parse(name).expect("a declared Radio Model key is valid"), indexed: None, kind, coercible, coercion_default, update_class }
+    let mut decl = KeyDecl::new(Key::parse(name).expect("a declared Radio Model key is valid"), kind, coercible, coercion_default, None);
+    decl.update_class = update_class;
+    decl
 }
 
 /// A declaration whose segment at `NUMBERED_SEGMENT` is followed by a number (RM-27,
 /// SB-2a).
 fn indexed_key_decl(name: &str, kind: ValueKind, coercible: bool, coercion_default: CoercionPolicy, update_class: Option<UpdateClass>) -> KeyDecl {
-    KeyDecl { key: Key::parse(name).expect("a declared Radio Model key is valid"), indexed: Some(NUMBERED_SEGMENT), kind, coercible, coercion_default, update_class }
+    let mut decl = KeyDecl::new(Key::parse(name).expect("a declared Radio Model key is valid"), kind, coercible, coercion_default, Some(NUMBERED_SEGMENT));
+    decl.update_class = update_class;
+    decl
 }
 
 /// The position of the numbered segment in every RM-27 channel and stream key.
@@ -281,25 +285,21 @@ fn radio_event_kinds() -> Vec<EventKindDecl> {
         (RX_UNREAD, Severity::Warning, Reaction::MarkArtifact),
     ]
     .into_iter()
-    .map(|(name, severity, default)| EventKindDecl { kind: EventKind::parse(name).expect("a declared radio event kind is valid"), severity, default })
+    .map(|(name, severity, default)| EventKindDecl::new(EventKind::parse(name).expect("a declared radio event kind is valid"), default, severity))
     .collect()
 }
 
 /// Describes the Radio Model Vocabulary `radio` 2.0.0 (RM-1).
 pub fn vocabulary() -> VocabularyDescriptor {
-    VocabularyDescriptor {
-        id: radio_namespace().clone(),
-        version: Version::new(2, 0, 0),
-        prefix: radio_namespace().clone(),
-        keys: radio_keys(),
-        event_kinds: radio_event_kinds(),
-        verbs: vec![
-            VerbDecl { verb: Ident::parse("start_repeat").expect("a valid Session verb"), compiles_to: CompileRule::TxBurst { repeat: true, late_policy: LatePolicy::SendAsapAndFlag } },
-            VerbDecl { verb: Ident::parse("send").expect("a valid Session verb"), compiles_to: CompileRule::TxBurst { repeat: false, late_policy: LatePolicy::DropAndFlag } },
-            VerbDecl { verb: Ident::parse(START_RX).expect("a valid Session verb"), compiles_to: CompileRule::Command {} },
-        ],
-        checks: vec![rf_envelope_namespace().clone()],
-    }
+    let mut vocabulary = VocabularyDescriptor::new(radio_namespace().clone(), Version::new(2, 0, 0), radio_event_kinds());
+    vocabulary.keys = radio_keys();
+    vocabulary.verbs = vec![
+        VerbDecl::new(Ident::parse("start_repeat").expect("a valid Session verb"), CompileRule::TxBurst { repeat: true, late_policy: LatePolicy::SendAsapAndFlag }),
+        VerbDecl::new(Ident::parse("send").expect("a valid Session verb"), CompileRule::TxBurst { repeat: false, late_policy: LatePolicy::DropAndFlag }),
+        VerbDecl::new(Ident::parse(START_RX).expect("a valid Session verb"), CompileRule::Command {}),
+    ];
+    vocabulary.checks = vec![rf_envelope_namespace().clone()];
+    vocabulary
 }
 
 /// `radio.RX_OVERFLOW`'s hot-path decoder (RM-24, RS-32d).
@@ -372,11 +372,11 @@ impl AdmissionCheck for RfEnvelopeCheck {
         let envelope: RfEnvelope = match serde_json::from_value(section.clone()) {
             Ok(envelope) => envelope,
             Err(error) => {
-                return vec![Violation { check: self.section().clone(), key: None, requested: None, reason: format!("RM-19: the section does not parse: {error}") }];
+                return vec![Violation::new(self.section().clone(), format!("RM-19: the section does not parse: {error}"))];
             }
         };
         if let Some(band) = envelope.allowed_bands.iter().find(|band| band.lo_hz > band.hi_hz) {
-            return vec![Violation { check: self.section().clone(), key: None, requested: None, reason: format!("RM-19: band {}..{} has lo_hz > hi_hz", band.lo_hz, band.hi_hz) }];
+            return vec![Violation::new(self.section().clone(), format!("RM-19: band {}..{} has lo_hz > hi_hz", band.lo_hz, band.hi_hz))];
         }
 
         let fragments: BTreeSet<Ident> = effective.keys().chain(proposed.keys()).cloned().collect();
@@ -682,7 +682,10 @@ fn channel_key(is_rx: bool, number: i64, leaf: &str) -> Key {
 }
 
 fn push_numbered_violation(violations: &mut Vec<Violation>, check: &RfEnvelopeCheck, fragment: &Ident, key: &Key, asked: &BTreeMap<Key, Value>, detail: String) {
-    violations.push(Violation { check: check.section().clone(), requested: asked.get(key).cloned(), key: Some(key.clone()), reason: format!("RM-19: {fragment}: {detail}") });
+    let mut violation = Violation::new(check.section().clone(), format!("RM-19: {fragment}: {detail}"));
+    violation.key = Some(key.clone());
+    violation.requested = asked.get(key).cloned();
+    violations.push(violation);
 }
 
 fn numeric(value: &Value) -> Option<f64> {

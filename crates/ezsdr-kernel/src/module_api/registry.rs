@@ -227,7 +227,7 @@ impl ModuleRegistry {
     /// whose `indexed` is set declares the concrete keys SB-2a describes, and
     /// registration keeps the declaration that covers a key unique, so one pass finds
     /// it. The refusal is the caller's, because its context names it differently:
-    /// `validate()` refuses an unknown prefix (`SB-2`, `UnknownKeyPrefix`), while
+    /// `validate()` refuses an unknown prefix (`SB-2`, `UnknownKey`), while
     /// admission refuses an undeclared update class or kind after its target
     /// resolution (pre-freeze item 3). The Kernel never interprets the key's meaning.
     ///

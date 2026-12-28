@@ -4,7 +4,7 @@ Reviews of the code, 2026-12-28: Opus FAIL (1 major, 9 minor), Neon FAIL (4 majo
 
 | Finding | Disposition |
 |---|---|
-| Opus 1 (major), Neon M1: the lock wait is in no declared lead, channel after channel, and a host-fed transmit configures only inside the in-flight window | taken: every channel is applied first and all are waited for under one bound; the owner configures as soon as UR-26 allows; UR-42, RM-14, RM-40 and KL-72 say the lead has to hold the lock time. The declared leads are unchanged (the time is not measured) |
+| Opus 1 (major), Neon M1: the lock wait is in no declared lead, channel after channel, and a host-fed transmit configures only inside the in-flight window | taken: every channel is applied first and all are waited for under one bound; the owner configures as soon as UR-26 allows; UR-42, RM-14, RM-40 and KL-73 (first numbered KL-72) say the lead has to hold the lock time. The declared leads are unchanged (the time is not measured) |
 | Neon M1: a gain or antenna change applies the frequency again and waits for the lock | not taken: the Module applies a channel's whole settings and does not tell them apart; a locked LO answers at the first read |
 | Opus 2: a Replay stream that never locks holds the upload queue | taken as a sentence in UR-42; no code |
 | Opus 3, Neon M3: the offered centre can be refused | taken: a whole hertz, rounded into the band |

@@ -116,7 +116,7 @@ impl AdmissionCheck for ChannelCheck {
     }
 
     fn check(&self, section: &serde_json::Value, effective: &BTreeMap<Ident, BTreeMap<Key, Value>>, _proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>, _stage: CheckStage) -> Vec<Violation> {
-        let violation = |reason: String| Violation { check: channel_namespace().clone(), key: None, requested: None, reason };
+        let violation = |reason: String| Violation::new(channel_namespace().clone(), reason);
         let environment = BTreeMap::from([(channel_namespace().clone(), section.clone())]);
         match read(&environment) {
             Err(reason) => vec![violation(format!("CH-2: {reason}"))],

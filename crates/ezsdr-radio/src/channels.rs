@@ -541,27 +541,17 @@ impl Description {
     /// RM-29's tree: one stream node per channel and direction, and two receive ports per
     /// receive stream, `rx<k>` and `rx<k>_sc16` (RM-2). Channel and timekeeper nodes are not built.
     pub fn tree(&self, device: &ResourceId, memory_domain: MemoryDomainId) -> Resource {
-        let stream = |direction: &str, k: usize, kind: &str| Resource {
-            id: device.child(&format!("{direction}/s{k}")).expect("a valid stream id"),
-            kind: Namespace::parse(kind).expect("a radio stream kind"),
-            capabilities: BTreeMap::new(),
-            children: Vec::new(),
-            ports: Vec::new(),
-            memory_domains: Vec::new(),
-            shareable: false,
-        };
-        Resource {
-            id: device.clone(),
-            kind: Namespace::parse(crate::DEVICE_KIND).expect("the radio device kind"),
-            capabilities: self.capabilities(),
-            children: (0..self.rx.len()).map(|k| stream("rx", k, RX_STREAM_KIND)).chain((0..self.tx.len()).map(|k| stream("tx", k, TX_STREAM_KIND))).collect(),
-            ports: (0..self.rx.len())
-                .flat_map(|k| [RxView::Cf32, RxView::Sc16].map(|view| (k, view)))
-                .map(|(k, view)| Port { name: Ident::parse(&rx_port(k, view)).expect("a receive port name"), direction: PortDirection::Out, contract: view.contract() })
-                .collect(),
-            memory_domains: vec![memory_domain],
-            shareable: false,
-        }
+        let stream =
+            |direction: &str, k: usize, kind: &str| Resource::new(device.child(&format!("{direction}/s{k}")).expect("a valid stream id"), Namespace::parse(kind).expect("a radio stream kind"));
+        let mut tree = Resource::new(device.clone(), Namespace::parse(crate::DEVICE_KIND).expect("the radio device kind"));
+        tree.capabilities = self.capabilities();
+        tree.children = (0..self.rx.len()).map(|k| stream("rx", k, RX_STREAM_KIND)).chain((0..self.tx.len()).map(|k| stream("tx", k, TX_STREAM_KIND))).collect();
+        tree.ports = (0..self.rx.len())
+            .flat_map(|k| [RxView::Cf32, RxView::Sc16].map(|view| (k, view)))
+            .map(|(k, view)| Port { name: Ident::parse(&rx_port(k, view)).expect("a receive port name"), direction: PortDirection::Out, contract: view.contract() })
+            .collect();
+        tree.memory_domains = vec![memory_domain];
+        tree
     }
 
     pub(crate) fn capabilities(&self) -> BTreeMap<Key, CapabilityValue> {

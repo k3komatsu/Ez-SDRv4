@@ -145,6 +145,7 @@ pub struct BurstOpen {
 }
 
 /// How a burst ended (SC-28).
+#[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +160,7 @@ pub enum BurstEnd {
 
 /// What was transmitted, one per burst. The Provider puts these in its Manifest
 /// section (SC-28).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BurstRecord {

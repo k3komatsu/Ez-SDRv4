@@ -19,8 +19,8 @@ use ezsdr_kernel::event::{Action, ActionId, ComponentActionRefusedPayload, Compo
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, MemoryDomainId, ModuleId};
 use ezsdr_kernel::module_api::{
-    ActionReceiver, ActionSubmitter, AttachedPort, ComponentDescriptor, ExecutionClass, Executor, ExecutorDescriptor, GeneratedWaveform, InputStore, IslandDecl, KERNEL_API, ModuleDescriptor,
-    ModuleError, ModuleErrorKind, ModuleRef, PrepareContext, Role, StepOutcome, StopMode, Version,
+    ActionReceiver, ActionSubmitter, AttachedPort, ComponentDescriptor, ExecutionClass, Executor, ExecutorDescriptor, GeneratedWaveform, InputStore, IslandDecl, ModuleDescriptor, ModuleError,
+    ModuleErrorKind, ModuleRef, PrepareContext, Role, StepOutcome, StopMode, Version,
 };
 use ezsdr_kernel::plan::PrepareReport;
 use ezsdr_kernel::spec::{Ident, Namespace};
@@ -45,27 +45,21 @@ fn module_ref() -> ModuleRef {
 
 /// The Module descriptor for `ezsdr.exec.native` 1.0.0 (NX-1).
 pub fn descriptor() -> ModuleDescriptor {
-    ModuleDescriptor {
-        id: ModuleId::parse(MODULE_ID).expect("a valid Module id"),
-        version: Version::new(1, 0, 0),
-        kernel_api: KERNEL_API,
-        roles: vec![Role::Executor],
-        vocabularies: Vec::new(),
-        impl_hash: Some(ContentHash::of_bytes(b"ezsdr.exec.native 1.0.0")),
-    }
+    let mut descriptor = ModuleDescriptor::new(module_ref(), vec![Role::Executor], Vec::new());
+    descriptor.impl_hash = Some(ContentHash::of_bytes(b"ezsdr.exec.native 1.0.0"));
+    descriptor
 }
 
 /// What the Executor declares: its kind, host memory and the native implementation
 /// kind (NX-2, MA-18).
 pub fn executor_descriptor() -> ExecutorDescriptor {
-    ExecutorDescriptor {
-        module: module_ref(),
-        kind: Namespace::parse(EXECUTOR_KIND).expect("a valid Executor kind"),
+    ExecutorDescriptor::new(
+        module_ref(),
+        Namespace::parse(EXECUTOR_KIND).expect("a valid Executor kind"),
         // HD-1's HOST_MEMORY; a Module crate depends on no other Module crate (MA-3).
-        memory_domains: vec![MemoryDomainId::local(0)],
-        impl_kinds: vec![Namespace::parse(IMPL_KIND).expect("a valid implementation kind")],
-        capabilities: BTreeMap::new(),
-    }
+        vec![MemoryDomainId::local(0)],
+        vec![Namespace::parse(IMPL_KIND).expect("a valid implementation kind")],
+    )
 }
 
 /// The Actions a component's turn decides, in push order: each is submitted after the turn, a generated `TxBurst` with the bytes it was pushed with (NX-6, MA-14a).
@@ -319,7 +313,9 @@ impl Executor for NativeExecutor {
         self.actions = Some(ctx.actions.clone());
         self.actions_out = Some(ctx.actions_out.clone());
         self.run = Some(RunHandles { time: ctx.time.clone(), clocks: ctx.clocks.clone(), class: ctx.class });
-        Ok(PrepareReport { effective: BTreeMap::new(), coercions: Vec::new(), warnings: Vec::new(), components: built })
+        let mut report = PrepareReport::new(BTreeMap::new(), Vec::new());
+        report.components = built;
+        Ok(report)
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {

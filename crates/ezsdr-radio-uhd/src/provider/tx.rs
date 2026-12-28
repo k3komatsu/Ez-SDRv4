@@ -11,7 +11,7 @@ use std::time::Duration as Wall;
 use ezsdr_kernel::contract::DataContractId;
 use ezsdr_kernel::event::Severity;
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, BurstOpen, BurstStep, BurstTracker, ChannelMask, Direction, LateOutcome, LatePolicy};
+use ezsdr_kernel::stream::{BlockFlags, BlockHeader, BurstOpen, BurstStep, BurstTracker, Direction, LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, TimePoint};
 use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload};
@@ -907,17 +907,15 @@ impl Tx {
         if eob {
             flags = flags | BlockFlags::END_OF_BURST;
         }
-        let header = BlockHeader {
-            first_sample_time: TimePoint::new(clock.domain, next),
-            len: count as u32,
-            channels: self.channels.count().max(1) as u16,
-            direction: Direction::Tx,
-            valid: ChannelMask::full(self.channels.count().max(1) as u16),
-            flags,
-            lost: None,
+        let mut header = BlockHeader::new(
+            TimePoint::new(clock.domain, next),
+            count as u32,
+            self.channels.count().max(1) as u16,
+            Direction::Tx,
             // Taken and restored below so the TX path allocates no `String` per block.
-            contract: self.contract.take().expect("contract is available"),
-        };
+            self.contract.take().expect("contract is available"),
+        );
+        header.flags = flags;
         let open_record = if first {
             Some(BurstOpen {
                 late: started_late.or(burst_open.late),

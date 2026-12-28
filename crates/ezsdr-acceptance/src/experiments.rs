@@ -114,15 +114,9 @@ pub fn waveform(samples: usize) -> (Vec<u8>, InputRef) {
 pub fn waveform_of(samples: &[(f32, f32)]) -> (Vec<u8>, InputRef) {
     let bytes: Vec<u8> = samples.iter().flat_map(|(re, im)| re.to_le_bytes().into_iter().chain(im.to_le_bytes())).collect();
     let hash = ContentHash::of_bytes(&bytes);
-    let artifact = InputRef {
-        id: Ident::parse("waveform").expect("valid artifact id"),
-        kind: Namespace::parse("ezsdr.input").expect("valid artifact kind"),
-        uri: format!("mem:{hash}"),
-        hash,
-        size_bytes: bytes.len() as u64,
-        channels: None,
-        contract: Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("cf32")),
-    };
+    let mut artifact =
+        InputRef::new(Ident::parse("waveform").expect("valid artifact id"), Namespace::parse("ezsdr.input").expect("valid artifact kind"), format!("mem:{hash}"), hash, bytes.len() as u64);
+    artifact.contract = Some(ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("cf32"));
     (bytes, artifact)
 }
 

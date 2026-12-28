@@ -9,7 +9,7 @@ use std::time::Duration as Wall;
 use ezsdr_hostmem::HostPool;
 use ezsdr_kernel::event::{EventKind, Severity};
 use ezsdr_kernel::id::ClockDomainId;
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, Direction};
+use ezsdr_kernel::stream::{BlockFlags, BlockHeader, Direction};
 use ezsdr_kernel::time::{Rational, SampleClockHandle, TimePoint};
 use ezsdr_radio::channels::RxView;
 use ezsdr_radio::kinds;
@@ -1012,16 +1012,9 @@ impl ReplayRx {
             let domain = r.seg.domain.expect("registered above");
             let lost = (first > r.accepted).then(|| (first - r.accepted) as u64);
             let channels = r.seg.ports.len() as u16;
-            let header = BlockHeader {
-                first_sample_time: TimePoint::new(domain, first),
-                len: len as u32,
-                channels,
-                direction: Direction::Rx,
-                valid: ChannelMask::full(channels),
-                flags: if lost.is_some() { rx_link::GAP_FLAGS } else { BlockFlags::NONE },
-                lost,
-                contract: RxView::Cf32.contract(),
-            };
+            let mut header = BlockHeader::new(TimePoint::new(domain, first), len as u32, channels, Direction::Rx, RxView::Cf32.contract());
+            header.flags = if lost.is_some() { rx_link::GAP_FLAGS } else { BlockFlags::NONE };
+            header.lost = lost;
             let views: Vec<&[Iq]> = r.held.iter().map(|held| &held[at..]).collect();
             let (built, full, refused) = publish_views(&core, self.k, header, &views, &mut r.pool, &mut r.pool16);
             if let Some(error) = refused {

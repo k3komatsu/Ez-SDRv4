@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{MemoryDomainId, ModuleId};
-use ezsdr_kernel::module_api::{KERNEL_API, Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, Role, Version};
+use ezsdr_kernel::module_api::{Link, LinkDescriptor, ModuleDescriptor, ModuleError, ModuleRef, Role, Version};
 use ezsdr_kernel::stream::{BackPressure, BlockRef, DataLink, DataLinkDecl, DropCarry, PublishOutcome};
 
 fn module_ref() -> ModuleRef {
@@ -17,27 +17,22 @@ fn module_ref() -> ModuleRef {
 
 /// The Module descriptor for `ezsdr.link.host` 1.0.0 (HD-4).
 pub fn descriptor() -> ModuleDescriptor {
-    ModuleDescriptor {
-        id: ModuleId::parse("ezsdr.link.host").expect("a valid Module id"),
-        version: Version::new(1, 0, 0),
-        kernel_api: KERNEL_API,
-        roles: vec![Role::Link],
-        vocabularies: Vec::new(),
-        impl_hash: Some(ContentHash::of_bytes(b"ezsdr.link.host 1.0.0")),
-    }
+    let mut descriptor = ModuleDescriptor::new(module_ref(), vec![Role::Link], Vec::new());
+    descriptor.impl_hash = Some(ContentHash::of_bytes(b"ezsdr.link.host 1.0.0"));
+    descriptor
 }
 
 /// The memory domains and back-pressure policies supported by this Link (HD-4).
 pub fn link_descriptor() -> LinkDescriptor {
     // HD-1's HOST_MEMORY; this crate may not depend on ezsdr-hostmem (00-overview.md §5).
     let host_memory = MemoryDomainId::local(0);
-    LinkDescriptor {
-        module: module_ref(),
-        kind: ezsdr_kernel::spec::Namespace::parse("ezsdr.link.host").expect("a valid Link kind"),
-        connects: vec![(host_memory, host_memory)],
-        policies: vec![BackPressure::Block, BackPressure::DropOldest, BackPressure::DropNewest],
-        cross_process: false,
-    }
+    LinkDescriptor::new(
+        module_ref(),
+        ezsdr_kernel::spec::Namespace::parse("ezsdr.link.host").expect("a valid Link kind"),
+        vec![(host_memory, host_memory)],
+        vec![BackPressure::Block, BackPressure::DropOldest, BackPressure::DropNewest],
+        false,
+    )
 }
 
 /// A Link Module factory for host-to-host block queues (HD-4).

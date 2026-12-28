@@ -17,14 +17,14 @@ use ezsdr_kernel::event::{Action, ActionId, Event, EventHandle, EventKind, Event
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::{ClockDomainId, ModuleId, ResourceId};
 use ezsdr_kernel::module_api::{
-    ActionReceiver, CoerceReport, Dispatched, Driving, Endpoint, ExecutionClass, KERNEL_API, ModuleDescriptor, ModuleError, ModuleRef, PrepareContext, ProfileRef, Provider, ProviderInstance,
-    Requested, Role, StepOutcome, StopMode, Version, VersionReq, VocabularyRequirement,
+    ActionReceiver, CoerceReport, Dispatched, Driving, Endpoint, ExecutionClass, ModuleDescriptor, ModuleError, ModuleRef, PrepareContext, ProfileRef, Provider, ProviderInstance, Requested, Role,
+    StepOutcome, StopMode, Version, VersionReq, VocabularyRequirement,
 };
 use ezsdr_kernel::module_api::{GeneratedWaveform, InputStore};
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Namespace, Scalar, Value};
 use ezsdr_kernel::stream::{
-    BackPressure, BlockFlags, BlockHeader, BurstEnd, BurstOpen, BurstRecord, BurstStep, BurstTracker, ChannelMask, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
+    BackPressure, BlockFlags, BlockHeader, BurstEnd, BurstOpen, BurstRecord, BurstStep, BurstTracker, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
 };
 use ezsdr_kernel::time::{ClockRegistry, Duration, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimePoint};
 use ezsdr_radio::records::{Budget, RowKey, Slot, limits_section, rows_per_kind, rule_id, tx_booked_bytes};
@@ -75,17 +75,16 @@ pub struct Retained {
 
 /// The Module descriptor for `ezsdr.radio.mock` 2.0.0 (MR-1).
 pub fn descriptor() -> ModuleDescriptor {
-    ModuleDescriptor {
-        id: ModuleId::parse("ezsdr.radio.mock").expect("valid module id"),
-        version: Version::new(2, 0, 0),
-        kernel_api: KERNEL_API,
-        roles: vec![Role::Provider],
-        vocabularies: [("radio", Version::new(2, 0, 0)), ("sim", Version::new(1, 1, 0))]
+    let mut descriptor = ModuleDescriptor::new(
+        module_ref(),
+        vec![Role::Provider],
+        [("radio", Version::new(2, 0, 0)), ("sim", Version::new(1, 1, 0))]
             .into_iter()
             .map(|(id, version)| VocabularyRequirement { id: Namespace::parse(id).expect("valid vocabulary"), req: VersionReq(version) })
             .collect(),
-        impl_hash: Some(ContentHash::of_bytes(b"ezsdr.radio.mock 2.0.0")),
-    }
+    );
+    descriptor.impl_hash = Some(ContentHash::of_bytes(b"ezsdr.radio.mock 2.0.0"));
+    descriptor
 }
 
 /// The ramp test pattern's sample on the device's lattice (MR-13): `D(k as a wrapping i16)`, `k` any tick (`as u16` truncates, so a negative tick wraps too) and `D(512 * c)` with `c` the block position, wrapping as an `i16`.
@@ -751,16 +750,16 @@ impl MockRadio {
         sections.insert(section("windows"), serde_json::json!([]));
         sections.insert(section("limits"), limits_section(record_rows, tx_booked_bytes));
         sections.insert(section("record_bound"), serde_json::json!({ "omitted": {} }));
-        let instance = ProviderInstance {
-            id: id.clone(),
-            module: module_ref(),
-            profile: Some(run),
-            tree: profile.tree(&id, HOST_MEMORY),
-            fidelity: profile.fidelity(),
-            driving: Driving { stepped: true },
-            min_command_lead: (timing.min_timed_command_lead_ns > 0).then(|| Duration::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)),
-            sections,
-        };
+        let mut instance = ProviderInstance::new(
+            id.clone(),
+            module_ref(),
+            Some(run),
+            profile.tree(&id, HOST_MEMORY),
+            profile.fidelity(),
+            Driving { stepped: true },
+            (timing.min_timed_command_lead_ns > 0).then(|| Duration::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, timing.min_timed_command_lead_ns)),
+        );
+        instance.sections = sections;
         let (rx, tx) = MockRadio::streams(&profile, &id);
         let defaults = profile.defaults().clone();
         let staging = Staging::new(defaults.clone(), profile.channels());
@@ -1221,16 +1220,9 @@ impl MockRadio {
             })
         });
         // One header for both views (RM-2): the same time, length, validity, flags and loss; only the contract differs.
-        let header = BlockHeader {
-            first_sample_time: TimePoint::new(domain, first),
-            len,
-            channels,
-            direction: Direction::Rx,
-            valid: ChannelMask::full(channels),
-            flags,
-            lost,
-            contract: channels::RxView::Cf32.contract(),
-        };
+        let mut header = BlockHeader::new(TimePoint::new(domain, first), len, channels, Direction::Rx, channels::RxView::Cf32.contract());
+        header.flags = flags;
+        header.lost = lost;
         let mut full = false;
         if let Some(bytes) = bytes {
             let block =
@@ -1238,7 +1230,8 @@ impl MockRadio {
             full |= publish_to(&self.rx[k].links, &block);
         }
         if let Some(bytes) = bytes16 {
-            let header = BlockHeader { contract: channels::RxView::Sc16.contract(), ..header };
+            let mut header = header;
+            header.contract = channels::RxView::Sc16.contract();
             let block = std::sync::Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, channels::RxView::Sc16.bytes_per_sample()).map_err(|error| self.reject(format!("MR-13: {error}")))?);
             full |= publish_to(&self.rx[k].links16, &block);
         }
@@ -3150,16 +3143,8 @@ impl MockRadio {
             let channels = self.effective_stream_channels(Direction::Tx, k) as u16;
             let ends = block.ends_waveform(block.wanted) || block.ends_at_held(block.wanted);
             let flags = (if first { BlockFlags::START_OF_BURST } else { BlockFlags::NONE }) | if ends { BlockFlags::END_OF_BURST } else { BlockFlags::NONE };
-            let header = BlockHeader {
-                first_sample_time: TimePoint::new(domain, next),
-                len,
-                channels,
-                direction: Direction::Tx,
-                valid: ChannelMask::full(channels),
-                flags,
-                lost: None,
-                contract: ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("cf32"),
-            };
+            let mut header = BlockHeader::new(TimePoint::new(domain, next), len, channels, Direction::Tx, ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").expect("cf32"));
+            header.flags = flags;
             let tracker_result = self.tx[k].tracker.as_mut().expect("tracker").on_block(&header, first.then_some(burst_open));
             match tracker_result {
                 Ok(BurstStep::Ended { record }) => self.record_burst(k, record),
@@ -3722,7 +3707,7 @@ impl Provider for MockRadio {
         self.config = config.clone();
         self.staging = Staging::new(config.clone(), self.profile.channels());
         self.prepared = true;
-        Ok(PrepareReport { effective: config, coercions: report.coercions, warnings: Vec::new(), components: Default::default() })
+        Ok(PrepareReport::new(config, report.coercions))
     }
 
     fn arm(&mut self) -> Result<(), ModuleError> {

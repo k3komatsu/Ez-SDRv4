@@ -8457,8 +8457,8 @@ fn sb_22c_a_coercion_policy_key_declares_its_vocabulary() {
     let probe = Probe::new();
     let manifest =
         session_manifest(&fed_profile(), &Default::default(), Some(&serde_json::json!({ "version": 1, "policies": { "coercion": { "nobody.key": "warn" } } })), output_assembly(&probe, None, None));
-    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate, .. }), "validate answers UnknownKeyPrefix: {:?}", manifest.termination.reason);
-    assert!(failure(&manifest).contains("no declared Vocabulary owns"), "{}", failure(&manifest));
+    assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate, .. }), "validate answers UnknownKey: {:?}", manifest.termination.reason);
+    assert!(failure(&manifest).contains("no Vocabulary the Spec declares owns it"), "{}", failure(&manifest));
 }
 
 #[test]

@@ -35,6 +35,7 @@ pub enum Reaction {
 /// inside a frozen tier.
 ///
 /// Rule: RS-27, RS-28.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EventKindDecl {
@@ -44,6 +45,13 @@ pub struct EventKindDecl {
     pub default: Reaction,
     /// How bad it is; RS-29 falls back to this for an unregistered kind (RS-28).
     pub severity: Severity,
+}
+
+impl EventKindDecl {
+    /// Every member (RS-28).
+    pub fn new(kind: EventKind, default: Reaction, severity: Severity) -> Self {
+        Self { kind, default, severity }
+    }
 }
 
 /// Turns a hot-path record's bytes into the named object its kind's schema describes. The drain
@@ -163,6 +171,7 @@ impl EventKindRegistry {
 }
 
 /// A compiled reaction table for one Run (RS-26).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {

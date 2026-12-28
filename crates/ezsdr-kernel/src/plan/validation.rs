@@ -466,12 +466,12 @@ fn check_keys(spec: &ExperimentSpec, inputs: &CompileInputs<'_>) -> Result<(), S
             let owner = key.as_str().strip_prefix("ext.").expect("is_extension means the key starts with one `ext.`");
             let owned = |id: &str| owner.strip_prefix(id).is_some_and(|rest| rest.starts_with('.'));
             if !inputs.registry.modules().any(|m| owned(m.id.as_str())) {
-                return Err(SpecError::UnknownKeyPrefix { key: format!("{key}: MA-34: no registered Module owns this `ext.` prefix") });
+                return Err(SpecError::UnknownKey { key: key.to_string(), reason: "MA-34: no registered Module owns this `ext.` prefix".to_owned() });
             }
             continue;
         }
         let Some(d) = inputs.registry.key_decl(key) else {
-            return Err(SpecError::UnknownKeyPrefix { key: format!("{key}: MA-34: no registered Vocabulary declares this key") });
+            return Err(SpecError::UnknownKey { key: key.to_string(), reason: "MA-34: no registered Vocabulary declares this key".to_owned() });
         };
         match &entry {
             KeyedEntry::Constraint { constraint, .. } => {

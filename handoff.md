@@ -8,7 +8,7 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Component 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（12-25〜28，凍結前の見直し）**：Kernel（表 A）と利用者向け（表 B・D）の指摘を直した．最後は `fc14e007`（実機の送信の安全）．中身と commit は [prefreeze-findings](plan/maintenance/reviews/prefreeze-findings.md) の各行．
+- **直近の着地（12-25〜28，凍結前の見直し）**：Kernel（表 A）と利用者向け（表 B・D）の指摘を直した．`fc14e007`（実機の送信の安全），`ad96f9a2`（受信開始の遅れ，Component への統一），その後に A20（後から欄を足せる型，[43](plan/maintenance/43-growable-types.md)）．中身と commit は [prefreeze-findings](plan/maintenance/reviews/prefreeze-findings.md) の各行．
 - **それより前の着地（12-16〜24）**：
   - **12-18〜24**：受信 Replay の RX-1〜RX-5，plan 36 の S1a・S1b・U・C・S2，[plan 37](plan/maintenance/37-untimed-devices.md) の段 K（`1a5daff2`）．中身は §2．レビュー体制の試行（段の終わりは Astra だけ，直しの再確認は Neon だけ．owner 12-21，[分析](plan/maintenance/reviews/2026-12-21-reviewer-analysis.md)，経過は [workflow-ops.md](plan/maintenance/workflow-ops.md) §1）．
   - **#151**（12-16，owner 決定：1 本の装置 burst が名指しするつながった burst は `record_rows_per_kind` 本まで，残りは `stats.tx_late_unnamed`）と **OV-12a**（凍結後に Kernel minor で外してよい拒否，owner 12-16）．
@@ -35,7 +35,7 @@
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - RX-3 の実装は Sonnet 5.6（`sonnet`）で行った．試験は review なしでは通せない：作業指示に「番号は全部違う値に」「飛ばさず assert」「試験の時計を止める」を書く．brief で変える所と試験が決まる段は DeepSeek（RX-5：約 50 分，Blocking 0，review の Major は timeout と拒否の端の場合と試験）．
    - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0），`vh_8_an_overrun_across_a_bound_tails_alike`（CPU を埋めた 400 回で 13 回，すべて試験自身の T0 のずれの確認．「UHD の始まりが 1 sample 遅い」は試験の T0 と poll の位相が原因で，2026-12-27 に直した）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
-   - 走っている作業：受信開始の遅れを radio が知らせる段（`work/late-start`），Component への名前の統一（`work/component-name`）．その次は A20（[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md)）．
+   - 走っている作業：A20 の次は，送信の操作が効くまで待つ件（owner の判断待ち）と，仕様を見せない予想で見つかった文の直し（[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md)）．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 受信側の Replay（済み．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：紙の調査は済み：HackRF・bladeRF・N3xx/X4xx の事実と当てはめ〈2026-10-25〉，時刻なし模型〈[37](plan/maintenance/37-untimed-devices.md)，段 K も着地〉．残り：(a) は 2026-12-24 に済み：Kernel は Spec の予定時刻の丸めだけを直した〈SB-16，切り下げ〉．残った点：F1 時刻指定 retune は `SetParameter` の `at` を足せば凍結の後に作れる〈[38](plan/maintenance/38-timed-retune.md)，owner 12-24〉，F2 安全枠の欄は凍結後に別の section で足す〈owner 決定 12-24〉，F8 T0 の格子が大きくなりすぎる rate の組は KL-65 に書いた〈owner 12-24〉．N3xx・X4xx は手元にないが，公開するのでどの機種も対象〈owner 2026-12-24〉．(b) BP4b 混在構成と BP4c XG は凍結の条件から外し，KL-6 に未確認のまま残す〈owner 12-24〉．**点検は済み**）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 5. **持ち越し負債・bench 前提**：

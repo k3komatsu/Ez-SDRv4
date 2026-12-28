@@ -16,7 +16,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 
 | Area | Entries | Key user takeaway / workaround |
 |---|---|---|
-| **USRP & Host** | KL-1, KL-2, KL-3, KL-4, KL-5, KL-6, KL-49, KL-50, KL-51, KL-56, KL-61, KL-70, KL-71, KL-72 | Run `sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply` after reboot (KL-4); host-fed TX at 200 MS/s underflows (100 MS/s also underflowed in 2/10 bench trials) — use `tx_replay` for sustained 200 MS/s repeats (KL-5); one process per USRP (KL-56); calibrate LO phase per Session (KL-3) and multi-USRP sample offset with a distributor (KL-50, KL-51); the X310 removes DC from what it receives, so tune a receiver slightly off a constant signal (KL-61); `radio.rf_envelope` is no spectrum mask and knows no external amplifier (KL-70); a lock of the LO lost after the start is not noticed (KL-71); a frequency change needs the LO's lock time within the lead (KL-72). |
+| **USRP & Host** | KL-1, KL-2, KL-3, KL-4, KL-5, KL-6, KL-49, KL-50, KL-51, KL-56, KL-61, KL-70, KL-71, KL-73 | Run `sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply` after reboot (KL-4); host-fed TX at 200 MS/s underflows (100 MS/s also underflowed in 2/10 bench trials) — use `tx_replay` for sustained 200 MS/s repeats (KL-5); one process per USRP (KL-56); calibrate LO phase per Session (KL-3) and multi-USRP sample offset with a distributor (KL-50, KL-51); the X310 removes DC from what it receives, so tune a receiver slightly off a constant signal (KL-61); `radio.rf_envelope` is no spectrum mask and knows no external amplifier (KL-70); a lock of the LO lost after the start is not noticed (KL-71); a frequency change needs the LO's lock time within the lead (KL-72). |
 | **Components & Data Thread** | KL-53, KL-54, KL-55 | One shared data thread steps all native components and Sinks; keep `step()` short/non-blocking and set `timing.budget` (KL-53). |
 | **Receive (UHD)** | KL-7, KL-8, KL-32, KL-47 | Every RX restart pauses (duration varies with rate, block size, and lead; ~15 ms derived at 1 MS/s, 2 000-sample blocks) and starts a new `SampleClock` (KL-7) with a settling head (exact zeros on MockRadio; on USRP, exact-zero count drops with signal level, KL-47); after overflow, timestamps round to nearest sample (KL-8). |
 | **Transmit (UHD)** | KL-13, KL-36, KL-37, KL-38, KL-39, KL-40, KL-41, KL-44, KL-45, KL-46 | TX rates on `x3xx` start at 1 MS/s (KL-40); book bursts in start order (KL-37) and leave `g` samples after short <= 32-sample bursts (KL-36) or >= 5 ms lead for continuations (KL-13); repeats auto-resume on underflow (KL-13). |
@@ -360,7 +360,7 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Evidence:** UR-42 (`design/18-uhd-radio.md`).
 - **Status:** Ceiling.
 
-### KL-72 A frequency change needs the LO's lock time within the lead
+### KL-73 A frequency change needs the LO's lock time within the lead
 - **Symptom:** after a change of frequency a timed burst is dropped or late (`radio.TIME_ERROR`), or a start reports `radio.START_LEAD_SHORT`, on a USRP although MockRadio played it on time.
 - **When:** the UHD Module waits for `lo_locked` after it applies a frequency (UR-42). No declared lead holds that wait, MockRadio models none, and the time is not measured yet. A burst booked far enough ahead is tuned as soon as its stream is idle.
 - **Workaround:** book the first burst or start after a change of frequency further ahead.

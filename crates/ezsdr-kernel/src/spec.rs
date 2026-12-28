@@ -88,7 +88,7 @@ impl Key {
         // any rule could run (SB-1, SB-2, MA-34).
         let ok =
             if let Some(rest) = s.strip_prefix("ext.") { rest.split('.').count() >= 2 && rest.split('.').all(crate::id::is_module_segment) } else { segments >= 2 && s.split('.').all(parse_segment) };
-        if ok { Ok(Key(s.to_owned())) } else { Err(SpecError::UnknownKeyPrefix { key: s.to_owned() }) }
+        if ok { Ok(Key(s.to_owned())) } else { Err(SpecError::UnknownKey { key: s.to_owned(), reason: "SB-2: it is not a well-formed key".to_owned() }) }
     }
 
     /// The key as written (SB-2).
@@ -500,6 +500,7 @@ impl Constraint {
 /// What a Provider declares it can do for a key (spec 05 `ProviderInstance`).
 ///
 /// Rule: SB-6.
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -526,6 +527,7 @@ pub enum CapabilityValue {
 /// What a Vocabulary declares about one key (spec 05, MA-35).
 ///
 /// Rule: SB-2, SB-2a, SB-7, SB-45.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KeyDecl {
@@ -568,6 +570,11 @@ fn is_index_of(concrete: &str, word: &str) -> bool {
 }
 
 impl KeyDecl {
+    /// A key that no Run may change: `update_class` is absent. `indexed` is the numbered segment, when the key has one (SB-2, SB-2a).
+    pub fn new(key: Key, kind: ValueKind, coercible: bool, coercion_default: CoercionPolicy, indexed: Option<u8>) -> Self {
+        Self { key, indexed, kind, coercible, coercion_default, update_class: None }
+    }
+
     /// The declaration's segments (SB-2a).
     fn segments(&self) -> Vec<&str> {
         self.key.as_str().split('.').collect()
@@ -651,6 +658,7 @@ pub struct Warning {
 }
 
 /// A constraint the bound instance could not satisfy (SB-38).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RejectedConstraint {
@@ -673,6 +681,7 @@ pub struct RejectedConstraint {
 /// not as one shared value. The Kernel does not know that `rx` means anything.
 ///
 /// Rule: SB-12, decision B2.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceReq {
@@ -687,6 +696,7 @@ pub struct ResourceReq {
 /// SC-19 forbids a default, and SC-21's Sink rule is a statement about the policy.
 ///
 /// Rule: SB-15.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkReq {
@@ -705,6 +715,7 @@ pub struct LinkReq {
 /// `prepare` (TM-13a) and fixed at `arm` for a transmit stream (TM-13e).
 ///
 /// Rule: SB-16, decision B4.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecTime {
@@ -720,6 +731,7 @@ pub struct SpecTime {
 /// declaration of that link (SB-17, SB-22, SC-19, SC-21).
 ///
 /// Rule: SB-17, SB-22.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SinkFeed {
@@ -737,6 +749,7 @@ pub struct SinkFeed {
 /// refused at `validate()`.
 ///
 /// Rule: SB-17.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OutputReq {
@@ -758,6 +771,7 @@ pub struct OutputReq {
 /// is the division that makes SB-2's prefix check possible.
 ///
 /// Rule: SB-11.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
@@ -767,6 +781,7 @@ pub struct Requirements {
 }
 
 /// One Vocabulary this Spec requires, by namespace and major version (SB-11).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VocabularyReq {
@@ -777,6 +792,7 @@ pub struct VocabularyReq {
 }
 
 /// The Spec's component graph (SB-15).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecGraph {
@@ -789,6 +805,7 @@ pub struct SpecGraph {
 }
 
 /// The Spec's failure and coercion tables (SB-18, SB-19).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecPolicies {
@@ -824,6 +841,7 @@ pub enum GeneratedWaveforms {
 
 /// One scheduled Action, held as a template because the Spec cannot name a
 /// `ClockDomainId` (RS-49a, SB-16).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduleEntry {
@@ -837,6 +855,7 @@ pub struct ScheduleEntry {
 /// environment in it.
 ///
 /// Rule: SB-9…SB-20. Vision §8, §9, §10.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExperimentSpec {
@@ -876,6 +895,7 @@ pub struct ExperimentSpec {
 pub(crate) const SPEC_TOP_LEVEL: &[&str] = &["version", "requirements", "resources", "inputs", "graph", "schedule", "outputs", "policies", "extensions"];
 
 /// Why a document was refused (SB-9…SB-12, SB-47).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Debug)]
 pub enum SpecError {
     /// The version is not one Phase 1 supports; it is never interpreted under a
@@ -891,10 +911,12 @@ pub enum SpecError {
         /// Dotted path to the offending field.
         path: String,
     },
-    /// The key's prefix belongs to no Vocabulary the document declares (SB-2).
-    UnknownKeyPrefix {
+    /// The key is not one the document may use (SB-2, MA-34).
+    UnknownKey {
         /// The key.
         key: String,
+        /// Why it is not known.
+        reason: String,
     },
     /// The value's shape does not match the `KeyDecl`, or two scalars of different
     /// kinds were compared (SB-6).
@@ -971,9 +993,7 @@ impl fmt::Display for SpecError {
                 write!(f, "document version {found} is not supported (supported: {supported:?})")
             }
             SpecError::UnknownField { path } => write!(f, "unknown field {path:?}"),
-            SpecError::UnknownKeyPrefix { key } => {
-                write!(f, "key {key:?} has a prefix no declared Vocabulary owns")
-            }
+            SpecError::UnknownKey { key, reason } => write!(f, "key {key:?} is not known: {reason}"),
             SpecError::KeyShape { key, expected, found } => {
                 write!(f, "key {key:?} wanted {expected} and found {found}")
             }
@@ -1040,7 +1060,7 @@ impl ExperimentSpec {
     }
 
     /// Refuses a key whose owner is not a Vocabulary this Spec declares in `requirements`,
-    /// with `UnknownKeyPrefix` (SB-2, MA-34). The owner is the registered Vocabulary that
+    /// with `UnknownKey` (SB-2, MA-34). The owner is the registered Vocabulary that
     /// declares the key ([`ModuleRegistry::vocabulary_of`]), not any declared id the key
     /// happens to start with: ids may differ from prefixes and prefixes nest and are shared. One scan
     /// ([`keyed_entries`](Self::keyed_entries)) covers every key position, so this
@@ -1067,7 +1087,7 @@ impl ExperimentSpec {
                 None => self.requirements.vocabularies.iter().any(|r| key.has_prefix(&r.id)),
             };
             if !key.is_extension() && !owned {
-                return Err(SpecError::UnknownKeyPrefix { key: key.to_string() });
+                return Err(SpecError::UnknownKey { key: key.to_string(), reason: "SB-2: no Vocabulary the Spec declares owns it".to_owned() });
             }
         }
         Ok(())

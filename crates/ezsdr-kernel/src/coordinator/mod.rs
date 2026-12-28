@@ -562,6 +562,7 @@ impl Assembly {
 }
 
 /// Refusals from the live Run control API (RS-15, RS-18, KC-28).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Debug)]
 pub enum RunHandleError {
     /// The Run has already been cleaned up.

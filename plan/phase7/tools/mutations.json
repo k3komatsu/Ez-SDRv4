@@ -475,8 +475,8 @@
   "id": "U05",
   "name": "schedule does not wake a waiting next_wakeup",
   "file": "crates/ezsdr-radio-uhd/src/authority.rs",
-  "old": "        drop(s);\n        self.host.notify_all();\n        Ok(ScheduleHandle { root: self.root, ticks, seq })",
-  "new": "        drop(s);\n        Ok(ScheduleHandle { root: self.root, ticks, seq })",
+  "old": "        drop(s);\n        self.host.notify_all();\n        Ok(ScheduleHandle::new(TimePoint::new(self.root, ticks), seq))",
+  "new": "        drop(s);\n        Ok(ScheduleHandle::new(TimePoint::new(self.root, ticks), seq))",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_07_a_manual_schedule_wakes_a_waiting_next_wakeup"
@@ -616,13 +616,13 @@
   "id": "U25",
   "name": "an alignment error flags one channel",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "                valid: ChannelMask::full(channels as u16),",
-  "new": "                valid: if alignment { ChannelMask::full(1) } else { ChannelMask::full(channels as u16) },",
+  "old": "header.flags = flags;\n            header.lost = lost;",
+  "new": "header.flags = flags;\n            header.lost = lost;\n            if alignment { header.valid = ezsdr_kernel::stream::ChannelMask::full(1); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_19_reports_before_one_block_keep_each_kind",
-  "old2": "let header = BlockHeader { first_sample_time: TimePoint::new(clock.domain, k),",
-  "new2": "let alignment = stream.carry.alignment.is_some();\n            let header = BlockHeader { first_sample_time: TimePoint::new(clock.domain, k),"
+  "old2": "let mut header = BlockHeader::new(TimePoint::new(clock.domain, k),",
+  "new2": "let alignment = stream.carry.alignment.is_some();\n            let mut header = BlockHeader::new(TimePoint::new(clock.domain, k),"
  },
  {
   "id": "U26",

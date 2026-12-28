@@ -303,7 +303,7 @@ impl TimeAuthority for DeviceTime {
             s.host.pending.insert((ns, seq), f);
             drop(s);
             self.host.notify_all();
-            return Ok(ScheduleHandle { root: ClockDomainId::HOST_MONOTONIC, ticks: ns, seq });
+            return Ok(ScheduleHandle::new(TimePoint::new(ClockDomainId::HOST_MONOTONIC, ns), seq));
         }
         let ticks = self.root_tick(t)?;
         let mut s = lock(&self.schedule);
@@ -315,7 +315,7 @@ impl TimeAuthority for DeviceTime {
         s.root.pending.insert((ticks, seq), f);
         drop(s);
         self.host.notify_all();
-        Ok(ScheduleHandle { root: self.root, ticks, seq })
+        Ok(ScheduleHandle::new(TimePoint::new(self.root, ticks), seq))
     }
 
     /// MA-29 as KG-3 amends it: a cancel wakes a waiting `next_wakeup`.
@@ -502,7 +502,7 @@ impl DeviceAuthority {
                 }
             })
             .map_err(|e| format!("UR-7: uhd-clock: {e}"))?;
-        let descriptor = AuthorityDescriptor { module: crate::module_ref(), governs: vec![root, ClockDomainId::HOST_MONOTONIC], pacing: Pacing::Device };
+        let descriptor = AuthorityDescriptor::new(crate::module_ref(), vec![root, ClockDomainId::HOST_MONOTONIC], Pacing::Device);
         let authority = DeviceAuthority { time, descriptor, relations, clock: Some((stop, thread)) };
         if manual {
             // A first read that is not exact, or does not come, refuses the Authority, whose

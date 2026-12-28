@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::binding::{AdmissionResult, PreviewedCoercion, Violation, satisfies};
+use crate::binding::{AdmissionResult, PreviewedCoercion, Violation, satisfies, satisfies_applied};
 use crate::id::ResourceId;
 use crate::module_api::{Provider, Requested, Resource};
-use crate::spec::{Ident, Key, Namespace, RejectedConstraint, ResourceReq, SpecError, Value};
+use crate::spec::{Constraint, Ident, Key, Namespace, RejectedConstraint, ResourceReq, SpecError, Value};
 
 use super::CompileInputs;
 
@@ -136,6 +136,26 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
             wrong_kind.insert(c.key.clone());
         }
     }
+    // A key refused here is not previewed either: one violation, and no policy reads its coercion.
+    let mut untold: BTreeSet<Key> = BTreeSet::new();
+    // SB-44, MA-12: a value applied that does not meet the request is a change, and only a coercion with that value lists it.
+    for (key, value) in &report.applied {
+        let Some(constraint) = req.requires.get(key) else { continue };
+        let told = wrong_kind.contains(key) || report.rejected.iter().any(|r| r.key == *key) || report.coercions.iter().any(|c| c.key == *key && c.applied == *value);
+        // SB-6a: the tolerance is a coercible key's alone.
+        let tolerant = inputs.registry.key_decl(key).is_some_and(|d| d.coercible);
+        let met = matches!(constraint, Constraint::Present {}) || value.as_scalar().is_some_and(|v| satisfies_applied(constraint, v, tolerant).unwrap_or(false));
+        if !told && !met {
+            untold.insert(key.clone());
+            let requested = super::coercion::exact_request(Some(req), key);
+            out.violations.push(Violation {
+                check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
+                key: Some(key.clone()),
+                requested,
+                reason: format!("SB-44: {name}'s Provider applies {value} for {key} and reports no coercion to that value"),
+            });
+        }
+    }
     for key in to_coerce {
         if report.applied.contains_key(&key) {
             continue;
@@ -178,7 +198,7 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
     }
     // SB-44: a coercion whose `requested` is not the Spec's request for its key is a false report; it is refused and, like a stray, **not recorded**.
     let mut false_request: BTreeSet<Key> = BTreeSet::new();
-    for c in previewed.iter().filter(|c| !wrong_kind.contains(&c.key)) {
+    for c in previewed.iter().filter(|c| !wrong_kind.contains(&c.key) && !untold.contains(&c.key)) {
         let asked = super::coercion::exact_request(Some(req), &c.key);
         let whose = format!("{name}'s Provider");
         // SB-44, SB-6a: a coercion that changes nothing is refused like a false one: not recorded.
@@ -192,7 +212,10 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
     // substitution of a value nobody requested and fired that key's own policy default
     // — the two harms the refusal exists to prevent.
     out.coercions_preview.extend(
-        previewed.into_iter().filter(|coercion| !wrong_kind.contains(&coercion.key) && !false_request.contains(&coercion.key)).map(|coercion| PreviewedCoercion { resource: name.clone(), coercion }),
+        previewed
+            .into_iter()
+            .filter(|coercion| !wrong_kind.contains(&coercion.key) && !false_request.contains(&coercion.key) && !untold.contains(&coercion.key))
+            .map(|coercion| PreviewedCoercion { resource: name.clone(), coercion }),
     );
     out.warnings.extend(report.warnings);
     Ok(())

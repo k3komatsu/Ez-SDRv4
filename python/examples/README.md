@@ -10,6 +10,8 @@ cargo build -p ezsdr-server         # the Mock
 TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 PYTHONDONTWRITEBYTECODE=1 EZSDR_SERVER="$TARGET_DIR/debug/ezsdr-server" PYTHONPATH=python python3 python/examples/timed_loopback.py
 ```
+What the simulated radio hears by default, how to change a gain, and which exception to catch: [the first five minutes](../../README.md#the-first-five-minutes). (The examples that ask for a channel of their own merge it from `env/`.)
+
 *(Using `cargo metadata` resolves the absolute binary path even when `.cargo/config.toml` sets a custom `target-dir`.)*
 
 On an X310 build the server with `--features uhd` (inside the dev image, `ezsdr-v4-dev:uhd4.10`), point `EZSDR_SERVER` at it and

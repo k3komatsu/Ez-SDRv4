@@ -86,15 +86,8 @@ impl Component for Beacon {
         self.target = Some(Target::Resource { resource, path: path.to_owned() });
         let hash: ContentHash = serde_json::from_value(serde_json::Value::String(hash.clone())).map_err(|_| wrong(params::WAVEFORM))?;
         let bytes = ctx.inputs.get(&hash).ok_or_else(|| ModuleError::rejected(format!("beacon: the waveform {hash} is not an input of this Run")))?;
-        self.waveform = Some(InputRef {
-            id: Ident::parse("beacon").expect("a valid artifact id"),
-            kind: Namespace::parse("ezsdr.input").expect("a valid artifact kind"),
-            uri: format!("mem:{hash}"),
-            hash,
-            size_bytes: bytes.len() as u64,
-            channels: None,
-            contract: None,
-        });
+        self.waveform =
+            Some(InputRef::new(Ident::parse("beacon").expect("a valid artifact id"), Namespace::parse("ezsdr.input").expect("a valid artifact kind"), format!("mem:{hash}"), hash, bytes.len() as u64));
         self.me = Some(ctx.descriptor.id.clone());
         self.count = *count as u64;
         self.lead_ns = *lead;

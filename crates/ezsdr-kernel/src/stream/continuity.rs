@@ -17,6 +17,7 @@ use crate::time::{Duration, TimeError, TimePoint};
 /// device overflow inside an interval that also lost a block to the link is still
 /// reported as `OverflowRestart` with its sample count, beside a link-drop count of
 /// one. Collapsing the two into a single cause loses the device's own diagnosis.
+#[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -45,6 +46,7 @@ pub enum GapCause {
 }
 
 /// An interval of missing samples in the stream (SC-30, Vision §28).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Gap {
@@ -64,6 +66,7 @@ pub struct Gap {
 }
 
 /// A channel that lost validity while the stream continued (SC-31d).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelGap {
@@ -87,6 +90,7 @@ pub struct Segment {
 
 /// What a stream carried, per SampleClock. There is one map per SampleClock: a
 /// block in another domain ends the map, and the Sink starts a new builder (SC-30).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContinuityMap {

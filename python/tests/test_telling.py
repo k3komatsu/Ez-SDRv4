@@ -8,6 +8,7 @@ The classes over a scripted connection need no server; the others fail without i
 
 from __future__ import annotations
 
+import re
 import copy
 import shutil
 import subprocess
@@ -724,6 +725,115 @@ class Mock(unittest.TestCase):
             self.assertIsNotNone(raised.exception.result.entry)
             sdr.sleep(0.001)
 
+    def test_ea_16_a_value_refused_on_a_running_stream_names_the_calls(self) -> None:
+        with self.connect(tx={0: 0}) as sdr:
+            for name, value in (("gain", 10.0), ("frequency", 2.4e9)):
+                with self.assertRaises(ezsdr.Rejected) as caught:
+                    setattr(sdr.rx_channels[0], name, value)
+                self.assertIn(f"sdr.rx.stop(), then sdr.rx.start({name}={{0: ...}})", str(caught.exception))
+                self.assertEqual(caught.exception.event["kind"], "radio.COMMAND_REJECTED")
+            sdr.tx.repeat(self.x)
+            with self.assertRaises(ezsdr.Rejected) as caught:
+                sdr.tx_channels[0].gain = 10
+            self.assertIn("nothing is playing or booked on its stream: sdr.tx.stop() ends a repeat", str(caught.exception))
+            sdr.tx.stop()  # the calls the texts name do work
+            sdr.sleep(0.1)
+            sdr.tx_channels[0].gain = 10
+            sdr.rx.stop()
+            sdr.rx.start(gain={0: 10})
+            # A start that is only booked: a stop() sent now would not cancel it (KL-66), one sent while it runs does.
+            sdr.rx.stop()
+            sdr.rx.start(at=sdr.after(0.05))
+            for use in (lambda: sdr.rx.start(), lambda: setattr(sdr.rx_channels[0], "gain", 5.0)):
+                with self.assertRaisesRegex(ezsdr.Rejected, r"or has a start without samples booked.*: once it runs, sdr\.rx\.stop\(\)"):
+                    use()
+            sdr.sleep(0.1)
+            sdr.rx.stop()
+            sdr.rx.start(gain={0: 5})
+
+    def test_ea_16_a_refusal_names_the_user_s_stream_and_radio(self) -> None:
+        with self.connect(rx={"main": 0}) as sdr:
+            with self.assertRaises(ezsdr.Rejected) as caught:
+                sdr.rx_channels[0].gain = 10
+            self.assertIn("sdr.rx_streams['main'].stop()", str(caught.exception))
+            # Two radios, one of them "radio": `sdr.rx` would be refused, so it is not what a text says.
+            sdr._connected_effective["radio2"] = sdr._connected_effective["radio"]
+            with self.assertRaises(ezsdr.Rejected) as caught:
+                sdr.radio("radio").rx_channels[0].gain = 10
+            self.assertIn("sdr.radio('radio').rx_streams['main'].stop()", str(caught.exception))
+
+    def test_ea_16_a_new_start_on_a_streaming_stream_names_stop(self) -> None:
+        with self.connect() as sdr:
+            with self.assertRaises(ezsdr.Rejected) as caught:
+                sdr.rx.start()
+            self.assertIn("sdr.rx.stop(), then sdr.rx.start(...)", str(caught.exception))
+            sdr.rx.stop()
+            sdr.rx.start(samples=1000)
+            sdr.sleep(0.1)
+            sdr.rx.start()  # an ended segment is no streaming stream
+
+    def test_ea_16_a_second_repeat_names_stop_and_switch_where_the_radio_switches(self) -> None:
+        with self.connect(tx={0: 0}) as sdr:
+            sdr.tx.repeat(self.x)
+            with self.assertRaises(ezsdr.Rejected) as caught:
+                sdr.tx.repeat(self.x)
+            self.assertIn("sdr.tx.stop() ends a repeat, sdr.tx.switch(x) replaces a playing repeat", str(caught.exception))
+            profile = copy.deepcopy(sdr.profile)
+        profile["bindings"]["radio"]["selector"].update(tx_replay=True, link_gbps=[10])
+        with self.connect(profile, tx={0: 0}) as sdr:
+            sdr.tx.repeat(self.x)
+            with self.assertRaises(ezsdr.Rejected) as caught:
+                sdr.tx.repeat(self.x)
+            self.assertIn("sdr.tx.stop() ends a repeat", str(caught.exception))
+            self.assertNotIn("switch", str(caught.exception))
+
+    def test_ea_16_each_refusal_a_text_is_chosen_by(self) -> None:
+        # Python picks a sentence by a phrase of the radio's reason: each sentence must be true for every refusal the sources write with it.
+        crates = Path(__file__).resolve().parents[2] / "crates"
+        sources = [path.read_text() for path in crates.glob("*/src/**/*.rs") if "tests" not in path.parts]
+        for phrase, refusals in (
+            ("is streaming; send Stop", ["RM-21: receive channel {channel}'s stream {stream} is streaming; send Stop first, then the value, then start_rx"]),
+            ("the transmit stream is", ["RM-21: the transmit stream is busy until tick {end}; a value is taken once its last booked burst has ended",
+                                        "RM-21: the transmit stream is repeating; send Stop, then the value once the in-flight window has passed"]),
+            ("has a start without radio.rx.samples", ["RM-21: stream {stream} has a start without radio.rx.samples running or booked; send Stop at or after that start's origin, then start_rx"]),
+            ("overlaps an accepted booking", ["MR-16: burst overlaps an accepted booking", "UR-21: the burst overlaps an accepted booking", "UR-21: the moved start overlaps an accepted booking"]),
+        ):
+            found = {text for source in sources for text in re.findall(rf'"((?:RM|MR|UR)-\d+: [^"]*{re.escape(phrase)}[^"]*)"', source)}
+            self.assertEqual(sorted(found), refusals)
+
+    def test_ea_17f_a_timeout_says_what_to_do_if_the_stream_is_stopped(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.stop()
+            sent = self.counted(sdr)
+            with self.assertRaises(ezsdr.CaptureTimeout) as caught:
+                sdr.rx.capture(1000)
+            self.assertEqual(sent[-1], "events", "the cancel's answers are read last: the text asks nothing")
+        self.assertIn("If the receive stream is stopped", str(caught.exception))
+        with self.connect() as sdr:
+            recorder = next(name for name, binding in sdr._bindings.items() if (binding or {}).get("feed"))
+            self.assertNotEqual(sdr._stopped_advice(recorder), "")
+            envelopes = sdr._envelopes
+            sdr._envelopes = {**envelopes, "radio": {**envelopes["radio"], "replay": {"rx": {}}}}
+            self.assertEqual(sdr._stopped_advice(recorder), "", "a receive Replay radio records nothing with a plain start()")
+            sdr._envelopes = envelopes
+            bindings, sdr._bindings = sdr._bindings, {recorder: {"feed": {"port": {"component": "squelch", "port": "rx0"}}}}
+            self.assertEqual(sdr._stopped_advice(recorder), "", "a component's port is no receive stream, whatever its name")
+            sdr._bindings = bindings
+
+    def test_ea_16_a_use_after_close_says_the_session_is_closed(self) -> None:
+        with self.connect() as sdr:
+            handle, rx = sdr.rx.request(10), sdr.rx
+        for use in (lambda: sdr.rx.capture(10), lambda: rx.result(handle)):
+            with self.assertRaisesRegex(ezsdr.ProtocolError, "the Session is closed"):
+                use()
+
+    def test_ea_16_close_after_an_interrupt_keeps_the_interrupt_s_text(self) -> None:
+        sdr = self.connect()
+        sdr._connection._interrupted = True
+        sdr._connection._abandon()
+        sdr.close()
+        with self.assertRaisesRegex(ezsdr.ProtocolError, "interrupted"):
+            sdr.events()
 
 if __name__ == "__main__":
     unittest.main()

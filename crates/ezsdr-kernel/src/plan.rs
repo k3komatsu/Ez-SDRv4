@@ -48,6 +48,7 @@ fn supplied<'m, V>(map: &'m BTreeMap<Ident, V>, name: &Ident, what: &str) -> Res
 }
 
 /// One unit of work handed to one Module at `prepare`, in dependency order (SB-39).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Fragment {
@@ -64,6 +65,7 @@ pub struct Fragment {
 }
 
 /// What `plan(spec, binding)` produces (SB-39).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionPlan {
@@ -84,6 +86,7 @@ pub struct ExecutionPlan {
 
 /// What one fragment's `prepare` returned (SB-41, MA-12). It names no fragment: the
 /// Kernel files it under the fragment it invoked (SB-41).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PrepareReport {
@@ -102,4 +105,11 @@ pub struct PrepareReport {
     /// when the Spec writes none (NX-3, KC-45).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub components: BTreeMap<Ident, ContentHash>,
+}
+
+impl PrepareReport {
+    /// What was applied and what was changed, with no warning and no component hash (SB-41, MA-12).
+    pub fn new(effective: BTreeMap<Key, Value>, coercions: Vec<Coercion>) -> Self {
+        Self { effective, coercions, warnings: Vec::new(), components: BTreeMap::new() }
+    }
 }

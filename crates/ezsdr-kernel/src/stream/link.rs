@@ -33,6 +33,7 @@ impl BackPressure {
 
 /// A declared link: its endpoints, the contract it carries, its policy and its
 /// capacity in blocks (SC-19).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataLinkDecl {

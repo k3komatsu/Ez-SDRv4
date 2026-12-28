@@ -181,9 +181,7 @@ impl Profile {
 
     pub(crate) fn fidelity(&self) -> Fidelity {
         match self.kind {
-            ProfileKind::X3xx => {
-                Fidelity { timing: EnvelopeFidelity::Envelope, continuity: EnvelopeFidelity::Envelope, coercion: CoercionFidelity::Grid, rf: RfFidelity::None, transport: TransportFidelity::None }
-            }
+            ProfileKind::X3xx => Fidelity::new(EnvelopeFidelity::Envelope, EnvelopeFidelity::Envelope, CoercionFidelity::Grid, RfFidelity::None, TransportFidelity::None),
             ProfileKind::Ideal => Fidelity::NONE,
         }
     }

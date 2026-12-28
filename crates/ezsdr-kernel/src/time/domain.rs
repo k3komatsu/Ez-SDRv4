@@ -19,6 +19,9 @@ use crate::id::{ClockDomainId, ResourceId};
 pub const RATIO_TERM_CAP: u64 = 1 << 31;
 
 /// What a domain's tick zero is anchored to (TM-3).
+///
+/// An epoch a consumer does not know gives it no timing guarantee (OV-12c).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -67,6 +70,7 @@ pub enum ClockDomainKind {
 
 /// A registered clock domain. Immutable once registered, except that `ended_at`
 /// may be set once (TM-12).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClockDomain {
@@ -179,6 +183,7 @@ impl<'de> Deserialize<'de> for ClockEstimate {
 ///
 /// The JSON names exactly one owner: `stream` (a [`ResourceId`]) or `port` (a `{ component, port }`
 /// pair); a document with both, neither or an unknown key is refused (TM-13a).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(from = "wire::SampleClockRecord", into = "wire::SampleClockRecord")]
 #[schemars(with = "wire::SampleClockRecord")]

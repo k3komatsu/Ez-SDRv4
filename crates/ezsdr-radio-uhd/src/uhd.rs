@@ -1227,7 +1227,7 @@ impl Device for UhdDevice {
     }
 
     fn fidelity(&self) -> Fidelity {
-        Fidelity { timing: EnvelopeFidelity::Real, continuity: EnvelopeFidelity::Real, coercion: CoercionFidelity::Real, rf: RfFidelity::Real, transport: TransportFidelity::Real }
+        Fidelity::new(EnvelopeFidelity::Real, EnvelopeFidelity::Real, CoercionFidelity::Real, RfFidelity::Real, TransportFidelity::Real)
     }
 
     fn master_clock_rate(&self) -> u64 {

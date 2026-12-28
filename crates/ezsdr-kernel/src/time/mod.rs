@@ -31,6 +31,7 @@ use crate::id::ClockDomainId;
 /// panics: every failure is one of these (TM-2, TM-8).
 ///
 /// Rule: TM-2, TM-4…TM-8, TM-12, TM-14, TM-15, TM-16.
+#[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TimeError {
     /// Two operands named different domains, and the operation is same-domain only (TM-6, TM-7).

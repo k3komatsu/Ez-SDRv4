@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ModuleId;
-use ezsdr_kernel::module_api::{Factories, KERNEL_API, ModuleDescriptor, ModuleRef, Role, Version, VersionReq, VocabularyRequirement};
+use ezsdr_kernel::module_api::{Factories, ModuleDescriptor, ModuleRef, Role, Version, VersionReq, VocabularyRequirement};
 use ezsdr_kernel::spec::Namespace;
 
 pub use authority::{DeviceAuthority, REFERENCE_DID_NOT_LOCK};
@@ -53,15 +53,13 @@ pub fn lattice_index(offset: i64, n: i64) -> i64 {
 
 /// The Module descriptor: one Module, the Provider and the Authority roles (UR-1).
 pub fn descriptor() -> ModuleDescriptor {
-    let module = module_ref();
-    ModuleDescriptor {
-        id: module.id,
-        version: module.version,
-        kernel_api: KERNEL_API,
-        roles: vec![Role::Provider, Role::Authority],
-        vocabularies: vec![VocabularyRequirement { id: Namespace::parse(ezsdr_radio::VOCABULARY).expect("the radio namespace"), req: VersionReq(Version::new(2, 0, 0)) }],
-        impl_hash: Some(ContentHash::of_bytes(b"ezsdr.radio.uhd 0.4.0")),
-    }
+    let mut descriptor = ModuleDescriptor::new(
+        module_ref(),
+        vec![Role::Provider, Role::Authority],
+        vec![VocabularyRequirement { id: Namespace::parse(ezsdr_radio::VOCABULARY).expect("the radio namespace"), req: VersionReq(Version::new(2, 0, 0)) }],
+    );
+    descriptor.impl_hash = Some(ContentHash::of_bytes(b"ezsdr.radio.uhd 0.4.0"));
+    descriptor
 }
 
 /// The roles a runtime registers the descriptor with (UR-1).

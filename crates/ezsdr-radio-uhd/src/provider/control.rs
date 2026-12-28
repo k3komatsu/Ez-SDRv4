@@ -207,6 +207,8 @@ impl InputShare {
         let key = match waveform {
             ezsdr_kernel::event::WaveformRef::Input { artifact } => Some((artifact.hash.clone(), k)),
             ezsdr_kernel::event::WaveformRef::Generated { .. } => None,
+            // A waveform this build does not know is not kept for reuse.
+            _ => None,
         };
         if let Some(copy) = key.as_ref().and_then(|key| self.copies.get(key)).and_then(std::sync::Weak::upgrade) {
             return copy;

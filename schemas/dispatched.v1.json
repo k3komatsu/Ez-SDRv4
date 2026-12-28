@@ -342,7 +342,7 @@
       "type": "string"
     },
     "EventSource": {
-      "description": "Where an event, a counter row or a Manifest section comes from, tagged by role, so\nthat no role is read off a path segment and no name is reserved for one.\n\nRule: RS-31, KC-8.",
+      "description": "Where an event, a counter row or a Manifest section comes from, tagged by role, so\nthat no role is read off a path segment and no name is reserved for one.\n\nRule: RS-31, KC-8.\n\nA consumer refuses a source root of a kind it does not know (OV-12c).",
       "oneOf": [
         {
           "additionalProperties": false,

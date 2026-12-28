@@ -11,7 +11,7 @@ use std::time::{Duration as Wall, Instant};
 use ezsdr_hostmem::{HOST_MEMORY, HostPool, dequantize, write_cf32, write_sc16};
 use ezsdr_kernel::event::{EventKind, Severity};
 use ezsdr_kernel::module_api::StopMode;
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, Direction, PublishOutcome, SampleBlock};
+use ezsdr_kernel::stream::{BlockFlags, BlockHeader, Direction, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{Rational, SampleClockHandle, TimePoint};
 use ezsdr_radio::channels::RxView;
 use ezsdr_radio::kinds;
@@ -805,16 +805,9 @@ impl Rx {
             }
             let flags = if lost.is_some() { BlockFlags::GAP_BEFORE } else { BlockFlags::NONE } | stream.carry.flags;
             let channels = stream.channels.count().max(1) as usize;
-            let header = BlockHeader {
-                first_sample_time: TimePoint::new(clock.domain, k),
-                len: len as u32,
-                channels: channels as u16,
-                direction: Direction::Rx,
-                valid: ChannelMask::full(channels as u16),
-                flags,
-                lost,
-                contract: RxView::Cf32.contract(),
-            };
+            let mut header = BlockHeader::new(TimePoint::new(clock.domain, k), len as u32, channels as u16, Direction::Rx, RxView::Cf32.contract());
+            header.flags = flags;
+            header.lost = lost;
             let views: Vec<&[Iq]> = samples.iter().map(Vec::as_slice).collect();
             let (built, full, refused) = publish_views(&self.core, self.k, header, &views, &mut self.pool, &mut self.pool16);
             if let Some(error) = refused {
@@ -899,7 +892,8 @@ pub(super) fn publish_views(core: &Core, k: usize, header: BlockHeader, samples:
                 }
             }
         });
-        let header = BlockHeader { contract: RxView::Sc16.contract(), ..header };
+        let mut header = header;
+        header.contract = RxView::Sc16.contract();
         match publish_view(core, header, bytes, RxView::Sc16, core.links16(k)) {
             Ok(discarded) => (built, full) = (true, full | discarded),
             Err(error) => refused = refused.or(Some(error)),

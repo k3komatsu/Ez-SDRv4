@@ -19,7 +19,7 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{Endpoint, ModuleError, StepOutcome};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Scalar, Value};
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
+use ezsdr_kernel::stream::{BlockFlags, BlockHeader, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomainKind, ClockEstimate, ClockRegistry, Converted, Rational, TimePoint};
 use serde_json::Value as Json;
 
@@ -299,16 +299,10 @@ impl Producer {
             let at = ((m0 + k * self.factor - first) * 8) as usize;
             samples.extend_from_slice(&bytes[at..at + 8]);
         }
-        let out_header = BlockHeader {
-            first_sample_time: TimePoint::new(live.output, j0),
-            len: n as u32,
-            channels: 1,
-            direction: Direction::Rx,
-            valid: header.valid,
-            flags,
-            lost,
-            contract: header.contract.clone(),
-        };
+        let mut out_header = BlockHeader::new(TimePoint::new(live.output, j0), n as u32, 1, Direction::Rx, header.contract.clone());
+        out_header.valid = header.valid;
+        out_header.flags = flags;
+        out_header.lost = lost;
         let block = Arc::new(SampleBlock::new_host(out_header, HOST_MEMORY, samples.into(), 8).map_err(|e| rejected("producer", e))?);
         // A fixture fed by finite input (T11b): a full `Block` link fails the Run rather than retrying, as the D1 detector does.
         for link in out {
@@ -509,16 +503,9 @@ impl Source {
                             other => return Err(rejected("clock source", format!("no flag {other}"))),
                         };
                 }
-                let header = BlockHeader {
-                    first_sample_time: TimePoint::new(domain, first),
-                    len: u32::try_from(len).map_err(|e| rejected("clock source", e))?,
-                    channels: 1,
-                    direction: Direction::Rx,
-                    valid: ChannelMask::full(1),
-                    flags,
-                    lost: op["lost"].as_u64(),
-                    contract: cf32(),
-                };
+                let mut header = BlockHeader::new(TimePoint::new(domain, first), u32::try_from(len).map_err(|e| rejected("clock source", e))?, 1, Direction::Rx, cf32());
+                header.flags = flags;
+                header.lost = op["lost"].as_u64();
                 self.last_end = Some(header.end_time().map_err(|e| rejected("clock source", e))?);
                 let bytes: Vec<u8> = (0..len).flat_map(|k| ((first + k) as f32).to_le_bytes().into_iter().chain(0f32.to_le_bytes())).collect();
                 let block = Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes.into(), 8).map_err(|e| rejected("clock source", e))?);

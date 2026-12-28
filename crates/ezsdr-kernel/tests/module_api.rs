@@ -180,7 +180,7 @@ fn ma_34_key_prefix_refused() {
     reg.register_vocabulary(test_vocabulary()).expect("fresh");
     assert!(reg.key_decl(&key("test.count")).is_some());
     // The refusal is the caller's now (item 3): the registry answers `None`, and
-    // `validate()` names it as `UnknownKeyPrefix` with the key.
+    // `validate()` names it as `UnknownKey` with the key.
     assert!(reg.key_decl(&key("radio.rx.channels")).is_none());
 }
 
@@ -502,13 +502,16 @@ fn ma_12_prepare_matches_coerce() {
 #[test]
 fn ma_12_prepare_that_disagrees_with_coerce_is_visible() {
     // The double replays `coerce`; a Provider that did not would produce a report
-    // the equality above catches. Proved by making the double lie once.
+    // the equality above catches. Proved by making the double lie once, on a
+    // fragment it does read.
     let mut p = TestProvider::new("radio", 2).with_grid(20.0);
-    p.prepare_disagrees = true;
     let request = Requested { resource: rid("radio"), constraints: [(key("test.grid"), Constraint::Eq { value: Scalar::try_from(19.5).unwrap() })].into_iter().collect() };
     let from_coerce = p.coerce(&request).expect("coerces");
     let h = Harness::new(TestSubmitter::new());
-    let fragment = ezsdr_kernel::plan::Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: Role::Provider, content: serde_json::to_value(&request).expect("serialises") };
+    let fragment = ezsdr_kernel::plan::Fragment { id: id("radio"), instance: mref("ezsdr.test.provider"), role: Role::Provider, content: serde_json::json!({ "selector": {}, "requested": request }) };
+    let honest = p.prepare(&fragment, h.ctx()).expect("prepares");
+    assert_eq!(honest.coercions, from_coerce.coercions, "with the switch off the double agrees");
+    p.prepare_disagrees = true;
     let report = p.prepare(&fragment, h.ctx()).expect("prepares");
     assert_ne!(report.coercions, from_coerce.coercions, "MA-12 would catch this Provider");
 }
@@ -1517,4 +1520,21 @@ fn sb_22_a_profile_requirement_resolves_like_a_module_one() {
     assert_eq!(ModuleReq::from(own.clone()).resolve_own(&own), Ok(own.clone()));
     let other = ModuleReq { id: ezsdr_kernel::id::ModuleId::parse("ezsdr.two").unwrap(), version: None };
     assert_eq!(other.resolve_own(&own), Err("needs ezsdr.two; this Module is ezsdr.one 1.2.0".to_owned()));
+}
+
+#[test]
+fn ma_10_a_constructor_keeps_what_it_is_given() {
+    // What a constructor takes is not left to a default: a lost lead reads as "needs none" (MA-10), a lost continuity as a capture with no record of its gaps (RS-44).
+    let lead = Duration::new(ClockDomainId::HOST_MONOTONIC, 7);
+    // The two aspects of one type, apart, so that a swap shows.
+    use ezsdr_kernel::module_api::{CoercionFidelity, EnvelopeFidelity, Fidelity, RfFidelity, TransportFidelity};
+    let fidelity = Fidelity::new(EnvelopeFidelity::Real, EnvelopeFidelity::Envelope, CoercionFidelity::Grid, RfFidelity::None, TransportFidelity::Model);
+    assert_eq!((fidelity.timing, fidelity.continuity), (EnvelopeFidelity::Real, EnvelopeFidelity::Envelope));
+    let driving = ezsdr_kernel::module_api::Driving { stepped: true };
+    let instance = ezsdr_kernel::module_api::ProviderInstance::new(rid("radio"), mref("test.provider"), None, Resource::new(rid("radio"), ns("test.device")), fidelity, driving, Some(lead));
+    assert_eq!(instance.min_command_lead, Some(lead));
+    let at = TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0);
+    let map = ezsdr_kernel::stream::ContinuityMap { domain: ClockDomainId::HOST_MONOTONIC, channels: 1, valid: vec![Vec::new()], gaps: Vec::new(), channel_gaps: Vec::new(), first: at, end: at };
+    let artifact = ArtifactRef::new(id("a"), ns("test.artifact"), "mem:a".to_owned(), 0, false, vec![map.clone()]);
+    assert_eq!(artifact.continuity, [map]);
 }

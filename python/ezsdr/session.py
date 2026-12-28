@@ -455,9 +455,15 @@ def _count(value: Any, rate: Fraction, most: int) -> int:
     return count
 
 
+def _plain_first(refused: "Rejected", text: str) -> None:
+    """Puts what to do ahead of the radio's own words, which stay, as does ``refused.event``."""
+    refused.args = (f"{text} ({refused})",)
+
+
 def _timed_out(handle: "CaptureRequest", timeout: float, artifact: Optional[dict]) -> CaptureTimeout:
     """The one ``CaptureTimeout`` of ``result`` and ``pieces`` (EA-17)."""
     kept = "" if artifact is None else ", and what it had recorded is in the exception's artifact (sdr.pieces(e.artifact) reads it)"
+    kept += handle._session._stopped_advice(handle.recorder)
     return CaptureTimeout(f"no capture of {handle.n} samples was written within {timeout} s of Run time; the request was cancelled{kept}", artifact)
 
 
@@ -913,7 +919,8 @@ class CaptureRequest(_Strict):
 
 
 class Rx(_Stream):
-    """A radio's receive stream."""
+    """A radio's receive stream. ``connect`` starts it when it has a recorder (a receive Replay radio records only with ``start(samples=...)``); a channel's
+    frequency, gain or antenna does not change while it is streaming: ``stop()``, then ``start(gain={0: 10})``."""
 
     def __init__(self, session: "Session", radio: str, number: int = 0):
         super().__init__(session, radio, "rx", number)
@@ -957,7 +964,13 @@ class Rx(_Stream):
             "at": at if at is not None else self._session._aligned,
             "params": {} if samples is None else {"radio.rx.samples": samples},
         }
-        entry = self._submit_after(values, action)
+        try:
+            entry = self._submit_after(values, action)
+        except Rejected as refused:
+            if refused.event is not None and "has a start without radio.rx.samples" in str(refused.event["payload"].get("reason")):
+                call = self._session._stream_call(self._radio, "rx", self._number)
+                _plain_first(refused, f"the receive stream is streaming (connect() starts it) or has a start without samples booked, and takes no new start: once it runs, {call}.stop(), then {call}.start(...)")
+            raise
         if samples is not None:
             self._session._book_receive_segment(self, samples, entry["action"].get("at") or entry["outcome"]["at"])
         return entry
@@ -1003,7 +1016,8 @@ class Rx(_Stream):
         """Captures ``n`` samples from this stream's recorder and returns them (EA-17).
         ``at`` is a ``TimePoint``; ``timeout`` is in seconds of Run time. The capture is held in the Session's
         memory and read once (``keep=False``); ``keep=True`` writes it to a file instead, which can be read again.
-        A request that is not answered within ``timeout`` is cancelled and ``CaptureTimeout`` raised (``result`` says what it carries).
+        A request that is not answered within ``timeout`` is cancelled and ``CaptureTimeout`` raised (``result`` says what it carries);
+        on a stream ``stop()`` ended, that is what happens.
         An exception that ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as
         ``close`` says."""
         return self._output().capture(n, at, timeout, keep=keep)
@@ -1097,7 +1111,8 @@ class Output(_Strict):
 
 
 class Tx(_Stream):
-    """A radio's transmit stream."""
+    """A radio's transmit stream. ``repeat`` plays until ``stop()``; ``switch`` replaces what plays (a transmit Replay radio refuses it). A channel's
+    frequency, gain or antenna changes only while nothing is playing or booked."""
 
     def __init__(self, session: "Session", radio: str, number: int = 0):
         super().__init__(session, radio, "tx", number)
@@ -1134,7 +1149,16 @@ class Tx(_Stream):
             "at": at,
             "params": {} if at is None else {"radio.repeat_operation": "on_time"},
         }
-        return self._submit_after(values, action, data)
+        try:
+            return self._submit_after(values, action, data)
+        except Rejected as refused:
+            if refused.event is not None and "overlaps an accepted booking" in str(refused.event["payload"].get("reason")):
+                call = self._session._stream_call(self._radio, "tx", self._number)
+                text = f"this transmit stream already has a transmission playing or booked: {call}.stop() ends a repeat"
+                if ((self._session._envelopes.get(self._radio) or {}).get("replay") or {}).get("tx") is None:  # a Replay radio refuses a switch
+                    text += f", {call}.switch(x) replaces a playing repeat"
+                _plain_first(refused, text)
+            raise
 
     def switch(self, x: Any) -> dict:
         """Replaces the repeat playing on this stream with ``x`` (EA-16, RM-37): the new waveform starts at the
@@ -1423,7 +1447,7 @@ def _tell_run(result: RunResult) -> None:
 
 class Session(_Strict, _Readers):
     """A Session: a Run whose Spec is implicit and whose Manifest records an action log
-    (Vision §3). Leaving the ``with`` block ends it and keeps its Manifest. A call that ends
+    (Vision §3). Leaving the ``with`` block ends it and keeps its Manifest: ``manifest`` is ``None`` until then. A call that ends
     while its reply is awaited (an exception such as ``KeyboardInterrupt``) closes the server's
     input and output, which ends the Session: later calls raise ``ProtocolError`` and ``close``
     sends no ``finish`` (EA-16). It is used by one thread. A call that waits warns of what has not gone as asked since the last one (``EzsdrWarning``, EA-16d)."""
@@ -1474,6 +1498,7 @@ class Session(_Strict, _Readers):
         self._queue: List[EzsdrWarning] = []
         self._raised: set = set()
         self._ended_raised = False
+        self._closed = False
         self.manifest: Optional[dict] = None
         self.manifest_path: Optional[str] = None
         # The artifacts the server has told this Session of, by (id, uri, hash, continuity): another Session's can have the same uri, whose bytes here are others (EA-17).
@@ -1484,6 +1509,8 @@ class Session(_Strict, _Readers):
     # -- the protocol
 
     def _call(self, request: dict, body: bytes = b"", into: Optional[bytearray] = None) -> Tuple[dict, Any]:
+        if self._closed and not self._connection._interrupted:  # an interrupted call keeps its own text (EA-16)
+            raise ProtocolError("protocol", "the Session is closed (its with block ended, or close() was called): connect() again", {})
         try:
             result, data = self._connection.call(request, body) if into is None else self._connection.call(request, body, into)
         except RunEnded:
@@ -1559,6 +1586,17 @@ class Session(_Strict, _Readers):
         port = ((self._bindings.get(recorder) or {}).get("feed") or {}).get("port") or {}
         found = re.fullmatch(r"rx(\d+)(?:_sc16)?", port.get("port", ""))
         return bool(found) and (port.get("component"), "rx", int(found[1])) in self._bare
+
+    def _stopped_advice(self, recorder: str) -> str:
+        """The end of a ``CaptureTimeout``'s text for a radio's receive stream: a condition, true whatever the stream does, from what ``connect`` returned."""
+        port = ((self._bindings.get(recorder) or {}).get("feed") or {}).get("port") or {}
+        radio = port.get("component")
+        if not re.fullmatch(r"rx\d+(?:_sc16)?", port.get("port", "")) or not any(k.startswith("radio.") for k in self._connected_effective.get(radio, {})):
+            return ""
+        # On a receive Replay radio a start() without samples records nothing.
+        if ((self._envelopes.get(radio) or {}).get("replay") or {}).get("rx") is not None:
+            return ""
+        return ". If the receive stream is stopped (after stop(), or a start(samples=...) that has ended) and no start() is still to come, start() makes it receive again"
 
     def _refuse_inside_aligned(self, call: str) -> None:
         """``Error`` before anything is sent when ``call`` waits (and so advances the Run past the block's instant, and may cancel) inside ``aligned`` (EA-16)."""
@@ -1968,7 +2006,38 @@ class Session(_Strict, _Readers):
         action = {"kind": "set_parameter", "target": _target(target), "key": key, "value": value}
         if at is not None:
             action["at"] = at
-        return self._checked(*self._submit(action))
+        try:
+            return self._checked(*self._submit(action))
+        except Rejected as refused:
+            self._explain_value(refused, action["target"].get("resource"), key)
+            raise
+
+    def _stream_call(self, radio: str, direction: str, number: int) -> str:
+        """How a user writes a stream: ``sdr.rx``, ``sdr.radio('b').tx_streams['aux']``."""
+        radios = [r for r, config in self._connected_effective.items() if any(k.startswith("radio.") for k in config)]
+        head = "sdr" if len(radios) == 1 else f"sdr.radio({radio!r})"
+        name = next((name for name, k in self._stream_names.get(radio, {}).get(direction, {}).items() if k == number), None)
+        if name is not None:
+            return f"{head}.{direction}_streams[{name!r}]"
+        return f"{head}.{direction}" if number == 0 else f"{head}.{direction}_streams[{number}]"
+
+    def _explain_value(self, refused: Rejected, radio: str, key: str) -> None:
+        """A channel value the radio refused because of what its stream does: says which calls change it."""
+        found = re.fullmatch(r"radio\.(rx|tx)\.c(\d+)\.(\w+)", key)
+        reason = "" if refused.event is None else str(refused.event["payload"].get("reason"))
+        if not found or ("is streaming; send Stop" if found[1] == "rx" else "the transmit stream is") not in reason:
+            return
+        direction, channel = found[1], int(found[2])
+        name = next((name for name, leaf in _PARAMS.items() if leaf == found[3]), found[3])
+        number = self._connected_effective.get(radio, {}).get(f"radio.{direction}.c{channel}.stream")
+        call = "its stream" if number is None else self._stream_call(radio, direction, number)
+        stop, value = "stop()" if number is None else f"{call}.stop()", f"{name}={{{channel}: ...}}"
+        if direction == "rx":
+            text = f"{name} does not change while the receive stream is streaming (connect() starts it) or has a start without samples booked: once it runs, {stop}, then {'start' if number is None else call + '.start'}({value})"
+        else:
+            text = (f"{name} of tx channel {channel} changes only while nothing is playing or booked on its stream: {stop} ends a repeat, and a finite burst ends by itself; "
+                    f"then set it, or give {'repeat' if number is None else call + '.repeat'}(x, {value})")
+        _plain_first(refused, text)
 
     def stop(self, target: Any = None) -> dict:
         """``Stop``: of ``target``, a ``Target`` or a resource string, or of the Session
@@ -2085,6 +2154,7 @@ class Session(_Strict, _Readers):
             except ProtocolError as error:
                 failed = error
             finally:
+                self._closed = True
                 self._connection.close()
             if self.manifest is None:
                 # The server has gone; every exit of it writes the Manifest (EA-15), after its exit.
@@ -2297,7 +2367,10 @@ def connect(
     ``rx`` and ``tx`` set the radio ``radio`` (default ``"radio"``) up: each maps a stream,
     by number or by name, to a ``Stream``, a list of channels or one bare channel, and a direction's map
     is its whole channel set — a channel it leaves out is in no stream, and so is every channel
-    of a direction left out. ``sdr.rx_streams["main"]`` reaches a named stream.
+    of a direction left out. ``sdr.rx_streams["main"]`` reaches a named stream; ``sdr.rx`` and ``sdr.tx`` are stream 0.
+
+    The default profile is simulated: transmit channel 0 reaches receive channel 0 at 0 dB with no noise, 45 samples late
+    at any sample rate, and no other receive channel hears anything. Gains start at 0 dB.
 
     A bare channel (``rx={0: 0}``) makes that stream's captures ``(n,)``; a list, even of one (``rx={0: [0]}``),
     ``(channels, n)``. Rows are in ascending channel number: a list in another order is refused.

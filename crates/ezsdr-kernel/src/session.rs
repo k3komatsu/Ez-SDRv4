@@ -120,6 +120,7 @@ pub enum Outcome {
 }
 
 /// One entry of the action log (RS-15).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LogEntry {
@@ -270,6 +271,7 @@ fn declare_vocabulary_of(spec: &mut ExperimentSpec, registry: &ModuleRegistry, k
 /// (SB-9): an Island is the BindingProfile's.
 ///
 /// Rule: RS-12a, SB-22c.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionSpec {

@@ -34,6 +34,7 @@ use crate::id::ClockDomainId;
 use crate::time::{TimeError, TimePoint};
 
 /// Why a stream operation was refused (SC-10, SC-12, SC-24, SC-30).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum StreamError {
     /// A time operation failed; carries `DomainMismatch` and `Overflow` from

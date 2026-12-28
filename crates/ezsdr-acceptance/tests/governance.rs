@@ -187,6 +187,42 @@ fn ma_03_no_module_crate_depends_on_another() {
     }
 }
 
+/// How one package of `cargo metadata` would turn the Kernel's `testing` feature on in a shipped build, which strips `non_exhaustive` from its structs for every
+/// crate of the workspace (OV-12c, OV-20): a feature named on a normal dependency, or a `[features]` entry that forwards or implies it.
+fn testing_leaks(package: &serde_json::Value) -> Vec<String> {
+    let name = package["name"].as_str().expect("a package name");
+    let strings = |value: &serde_json::Value| value.as_array().expect("an array").iter().map(|v| v.as_str().expect("a string").to_owned()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for dependency in package["dependencies"].as_array().expect("package dependencies") {
+        if dependency["name"] == "ezsdr-kernel" && dependency["kind"].is_null() && !strings(&dependency["features"]).is_empty() {
+            out.push(format!("{name}: a normal dependency on ezsdr-kernel enables a feature"));
+        }
+    }
+    for (feature, values) in package["features"].as_object().expect("a features table") {
+        let forwards = strings(values).iter().any(|v| v.starts_with("ezsdr-kernel") && v.ends_with("/testing"));
+        if forwards || (name == "ezsdr-kernel" && strings(values).iter().any(|v| v == "testing")) {
+            out.push(format!("{name}: the feature `{feature}` enables ezsdr-kernel/testing"));
+        }
+    }
+    out
+}
+
+#[test]
+fn ov_12c_no_shipped_build_enables_the_kernel_testing_feature() {
+    let output = std::process::Command::new(env!("CARGO")).args(["metadata", "--format-version", "1", "--no-deps"]).current_dir(workspace_root()).output().expect("cargo metadata");
+    assert!(output.status.success());
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).expect("metadata is JSON");
+    let leaks: Vec<String> = metadata["packages"].as_array().expect("metadata packages").iter().flat_map(testing_leaks).collect();
+    assert!(leaks.is_empty(), "OV-12c: {leaks:#?}");
+    // The check's own red cases.
+    let package = |name: &str, kind: Option<&str>, features: &[&str], table: serde_json::Value| serde_json::json!({ "name": name, "dependencies": [{ "name": "ezsdr-kernel", "kind": kind, "features": features }], "features": table });
+    assert_eq!(testing_leaks(&package("a", None, &["testing"], serde_json::json!({}))).len(), 1);
+    assert_eq!(testing_leaks(&package("a", None, &[], serde_json::json!({ "x": ["ezsdr-kernel/testing"] }))).len(), 1);
+    assert_eq!(testing_leaks(&package("a", None, &[], serde_json::json!({ "x": ["ezsdr-kernel?/testing"] }))).len(), 1);
+    assert_eq!(testing_leaks(&package("ezsdr-kernel", Some("dev"), &["testing"], serde_json::json!({ "default": ["testing"] }))).len(), 1);
+    assert!(testing_leaks(&package("a", Some("dev"), &["testing"], serde_json::json!({ "uhd": ["ezsdr-radio-uhd/uhd"] }))).is_empty());
+}
+
 #[test]
 fn po_11_no_hashmap_and_no_wall_clock_in_simulation_code() {
     const FORBIDDEN: [&str; 8] = ["HashMap", "HashSet", "SystemTime", "Instant::now", "thread::spawn", "thread::Builder", "rand::", "wait_timeout"];

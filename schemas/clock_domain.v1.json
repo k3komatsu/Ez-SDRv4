@@ -81,7 +81,7 @@
       ]
     },
     "EpochRef": {
-      "description": "What a domain's tick zero is anchored to (TM-3).",
+      "description": "What a domain's tick zero is anchored to (TM-3).\n\nAn epoch a consumer does not know gives it no timing guarantee (OV-12c).",
       "oneOf": [
         {
           "additionalProperties": false,

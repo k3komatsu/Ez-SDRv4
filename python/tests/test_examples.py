@@ -13,6 +13,7 @@ import contextlib
 import importlib
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -57,6 +58,26 @@ class Examples(unittest.TestCase):
             os.environ.pop(name, None)
         before = leftovers()
         self.addCleanup(lambda: self.assertEqual(leftovers(), before, "an example wrote outside its runs directory"))
+
+    def test_the_readme_s_programs_run(self) -> None:
+        blocks = re.findall(r"```python\n(.*?)```", (PYTHON_DIR.parent / "README.md").read_text(), re.S)
+        self.assertGreaterEqual(len(blocks), 3)
+        connect = ezsdr.connect
+        with tempfile.TemporaryDirectory(prefix="ezsdr-readme-") as runs, contextlib.redirect_stdout(io.StringIO()) as out:
+            with unittest.mock.patch.object(ezsdr, "connect", lambda *a, **k: connect(*a, runs_dir=runs, **k)):
+                for block in blocks:
+                    if "connect(" in block:  # a whole program
+                        exec(block, {})
+                    else:  # the lines about one Session, which show a coercion warning
+                        with warnings.catch_warnings(), ezsdr.connect(rx={0: 0}, tx={0: 0}) as sdr:
+                            warnings.filterwarnings("ignore", category=ezsdr.CoercionWarning)
+                            exec(block, {"sdr": sdr, "ezsdr": ezsdr, "x": np.full(1000, 0.25 + 0j)})
+        # The sweep's three peaks: 6 dB more transmit gain, twice the amplitude.
+        peaks = [float(line.split()[1]) for line in out.getvalue().splitlines() if line.split()[0] in ("0", "6", "12")]
+        np.testing.assert_allclose(peaks, [0.25, 0.5, 1.0], rtol=0.01)
+        seconds = [float(line.split()[0]) for line in out.getvalue().splitlines() if line.endswith(" s")]
+        self.assertEqual(len(seconds), 1)
+        self.assertGreaterEqual(seconds[0], 0.001)  # 1000 samples at 1 MS/s
 
     def test_timed_loopback_finds_the_chirp_at_the_same_sample_every_time(self) -> None:
         r = example("timed_loopback")

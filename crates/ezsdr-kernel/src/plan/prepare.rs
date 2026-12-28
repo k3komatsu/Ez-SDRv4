@@ -316,7 +316,15 @@ pub fn collect_prepare(
             // ordinary two-channel Spec whenever one channel coerces.
             if let Some(preview) = preview_for(admission, name, key) {
                 if let Some(applied) = report.effective.get(key) {
-                    if *applied != preview.applied {
+                    // MA-12, SB-44: a change the report applies and does not list would be missing from the Manifest.
+                    if *applied == preview.applied && !report.coercions.iter().any(|c| c.key == *key) {
+                        violations.push(Violation {
+                            check: Namespace::parse("ezsdr.coercion").expect("a valid literal"),
+                            key: Some(key.clone()),
+                            requested: super::coercion::exact_request(Some(req), key),
+                            reason: format!("SB-44: {name}'s report lists no coercion of {key}, and `coerce` returned {} for it at validate", preview.applied),
+                        });
+                    } else if *applied != preview.applied {
                         violations.push(Violation {
                             check: Namespace::parse("ezsdr.effective").expect("a valid literal"),
                             key: Some(key.clone()),

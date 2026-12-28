@@ -791,6 +791,8 @@ fn run_error(error: RunHandleError) -> Handled {
         }
         RunHandleError::NotOnPrimaryRoot { t } => fail(ErrorKind::NotOnPrimaryRoot, format!("{t} is not on the Authority's primary root")),
         RunHandleError::NotSession => fail(ErrorKind::Protocol, "the request is available only on a Session"),
+        // A refusal this build does not name is told in its own words.
+        error => fail(ErrorKind::Protocol, error.to_string()),
     }
 }
 

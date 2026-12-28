@@ -26,6 +26,7 @@ fn any_evaluating_all<'a>(mut values: impl Iterator<Item = &'a Scalar>, mut pred
 /// rule.
 ///
 /// Rule: SB-22, SB-23.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -57,6 +58,7 @@ pub struct Binding {
 /// graph link's `from` and `to`, or an output's feed port and `{output id, "in"}`.
 /// Naming the ends rather than a position means reordering `graph.links` cannot
 /// rebind a Link Module (SB-25, D76).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkPlacement {
@@ -73,6 +75,7 @@ pub struct LinkPlacement {
 /// feed. Every component of the Spec's graph appears in exactly one Island.
 ///
 /// Rule: SB-25.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Placements {
@@ -91,6 +94,7 @@ pub struct Placements {
 /// setting, a clock distribution or a site limit may appear (SB-26).
 ///
 /// Rule: SB-21…SB-27.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BindingProfile {
@@ -360,6 +364,7 @@ pub enum CheckStage {
 }
 
 /// What an admission check refused (SB-29).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Violation {
@@ -371,6 +376,13 @@ pub struct Violation {
     pub requested: Option<Value>,
     /// Why, uninterpreted by the Kernel.
     pub reason: String,
+}
+
+impl Violation {
+    /// A violation that names no key and no requested value (SB-29).
+    pub fn new(check: Namespace, reason: String) -> Self {
+        Self { check, key: None, requested: None, reason }
+    }
 }
 
 /// The refusal in one line: the check, the key and what was asked when it names them, and the reason as written.
@@ -491,6 +503,7 @@ impl AdmissionCheckRegistry {
 /// the record, as it already is in `RejectedConstraint`.
 ///
 /// Rule: SB-7, SB-38, SB-44.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewedCoercion {
@@ -503,6 +516,7 @@ pub struct PreviewedCoercion {
 /// What `validate(spec, binding, registry)` returns. It touches no hardware.
 ///
 /// Rule: SB-38.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdmissionResult {

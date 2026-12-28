@@ -255,6 +255,7 @@ fn end_of(end: BurstEnd) -> &'static str {
         BurstEnd::Eob => "eob",
         BurstEnd::Stop => "stop",
         BurstEnd::Discontinuity => "discontinuity",
+        _ => panic!("no oracle name for this burst end"),
     }
 }
 

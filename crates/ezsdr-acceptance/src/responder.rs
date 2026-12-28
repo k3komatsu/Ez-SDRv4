@@ -192,15 +192,7 @@ pub(crate) fn content_hash(text: &str) -> Option<ContentHash> {
 /// The Run input `hash` names, as an artifact reference called `id`; the error says why there is none.
 pub(crate) fn input_ref(ctx: &ComponentContext, hash: ContentHash, id: &str) -> Result<InputRef, String> {
     let bytes = ctx.inputs.get(&hash).ok_or_else(|| format!("the PONG waveform {hash} is not an input of this Run"))?;
-    Ok(InputRef {
-        id: Ident::parse(id).expect("a valid artifact id"),
-        kind: Namespace::parse("ezsdr.input").expect("a valid artifact kind"),
-        uri: format!("mem:{hash}"),
-        hash,
-        size_bytes: bytes.len() as u64,
-        channels: None,
-        contract: None,
-    })
+    Ok(InputRef::new(Ident::parse(id).expect("a valid artifact id"), Namespace::parse("ezsdr.input").expect("a valid artifact kind"), format!("mem:{hash}"), hash, bytes.len() as u64))
 }
 
 /// A `TxBurst` of `waveform` at `target`, `turnaround_ns` after `heard`: the turnaround is rescaled from `host.monotonic` into `heard`'s clock and rounded up to a whole sample (the responder's rule; the

@@ -50,6 +50,7 @@ pub enum Stage {
 }
 
 /// Why a Run stopped (RS-3, RS-26, KC-36).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -174,6 +175,7 @@ impl RunState {
 }
 
 /// Why a Run operation was refused (RS-18, RS-32, RS-39).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RunError {
     /// An Action arrived while the Run was not `Running` (RS-18).
@@ -314,6 +316,7 @@ impl CleanupStep {
 
 /// A cleanup step that failed or timed out. Every step is attempted even when an
 /// earlier one failed; each failure is recorded and the sequence continues (RS-6).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanupFailure {
@@ -335,6 +338,7 @@ pub const DEFAULT_CLEANUP_DEADLINE_MS: u64 = 5_000;
 // ---------------------------------------------------------------- the state machine
 
 /// One recorded transition, with its runtime instant and the host UTC time (RS-5).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TransitionRecord {

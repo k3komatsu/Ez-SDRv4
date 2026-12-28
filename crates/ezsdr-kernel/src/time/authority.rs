@@ -6,6 +6,7 @@ use crate::module_api::Pacing;
 
 /// A pending scheduled callback, as returned by
 /// [`TimeAuthority::schedule`] and consumed by [`TimeAuthority::cancel`] (TM-16c).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ScheduleHandle {
     /// The root domain the callback is queued against.
@@ -14,6 +15,13 @@ pub struct ScheduleHandle {
     pub ticks: i64,
     /// Insertion ordinal, which breaks ties at one instant (TM-16c).
     pub seq: u64,
+}
+
+impl ScheduleHandle {
+    /// The callback queued at `at`, a root's instant, with the insertion ordinal `seq` (TM-16c).
+    pub fn new(at: TimePoint, seq: u64) -> Self {
+        Self { root: at.domain, ticks: at.ticks, seq }
+    }
 }
 
 /// A Run's single source of "now" and "wait until".

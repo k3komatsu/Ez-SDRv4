@@ -16,6 +16,51 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=python EZSDR_SERVER="$TARGET_DIR/debug/ezsd
 
 See [python/examples/README.md](python/examples/README.md) for runnable examples (timed loopback, reproducible sweeps, simulation-to-hardware, gap handling, and OFDM BER run unchanged on Mock and X310; `gated_frames.py` is simulation-only and requires `ezsdr-example-server`).
 
+## The first five minutes
+
+Without a profile the radio is simulated, and its default channel is a cable from transmit channel 0 to receive channel 0: 0 dB, no noise, 45 samples late at any sample rate (the default is 1 MS/s). No other receive channel hears anything. The gains of both ends apply (0 dB unless set), and full scale is 1.
+
+A value (gain, frequency, antenna) does not change while its stream is in use, and `connect` starts every receive stream that has a recorder (except on a receive Replay radio). A transmit gain sweep:
+
+```python
+import ezsdr, numpy as np
+x = 0.25 * np.exp(2j * np.pi * np.arange(1000) / 100)
+with ezsdr.connect(rx={0: 0}, tx={0: 0}) as sdr:
+    for g in (0, 6, 12):
+        sdr.tx.stop(); sdr.sleep(0.1)           # nothing left to send: the value can change
+        sdr.tx.repeat(x, gain={0: g})
+        sdr.sleep(0.1)                          # let the repeat start before capturing
+        print(g, np.abs(sdr.rx.capture(1000)).max())
+```
+For a receive gain it is `sdr.rx.stop()`, then `sdr.rx.start(gain={0: g})`.
+
+An instant (`sdr.now`, `sdr.after(s)`) is a dict, `{"domain": ..., "ticks": n}`. The tick rate is in the Manifest, which exists only after the `with` block (`sdr.manifest` is `None` inside it):
+
+```python
+import ezsdr
+with ezsdr.connect(rx={0: 0}) as sdr:
+    t0 = sdr.now
+    sdr.rx.capture(1000)
+    t1 = sdr.now
+root = next(d for d in sdr.manifest["clocks"]["domains"] if d["id"] == t0["domain"])
+rate = root["kind"]["tick_rate"]
+print((t1["ticks"] - t0["ticks"]) * rate["den"] / rate["num"], "s")
+```
+
+With several streams, `sdr.rx` and `sdr.tx` are stream 0; the others are in `sdr.rx_streams` and `sdr.tx_streams`. The default profile has one recorder, on receive stream 0: to capture both channels put them in one stream, `rx={0: [0, 1]}`. A profile's `environment` section under `sim.`, `radio.`, `sink.` or `ezsdr.` that does not exist (a misspelling) is refused, and a real radio refuses every `sim.` section; a section of your own name is kept as a note.
+
+| Catch | When |
+|---|---|
+| `ezsdr.Rejected` | the radio, the recorder or the Kernel refused a value or a command |
+| `ezsdr.CaptureTimeout` | no capture within the timeout (is the stream receiving?) |
+| `ezsdr.CaptureGap` | the capture is not one whole run of samples, or started later than asked: `sdr.pieces(e.artifact)` |
+| `ezsdr.ServerError` | the server refused a request: a `connect` or `run` it cannot set up, an artifact no longer held |
+| `ezsdr.RunEnded` | the Run is over, or ended during `connect` (a `ServerError`) |
+| `ezsdr.ProtocolError` | the server is gone, or the Session is closed (a `ServerError`) |
+| `ezsdr.Error` | all of the above, and most bad arguments |
+
+Some bad arguments raise Python's own exceptions instead: a duration (`ValueError`, `TypeError`), an assignment that would do nothing (`AttributeError`), an unknown stream or channel name (`KeyError`).
+
 ## What did not go as asked
 Asked and not done is an exception; done, but not as asked, is a warning (`ezsdr.EzsdrWarning`):
 

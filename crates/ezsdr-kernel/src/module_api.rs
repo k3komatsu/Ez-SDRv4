@@ -237,6 +237,7 @@ pub enum TransportFidelity {
 /// MockPeripheral records `timing: envelope`.
 ///
 /// Rule: MA-42, RS-41. Vision §14.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Fidelity {
@@ -253,6 +254,11 @@ pub struct Fidelity {
 }
 
 impl Fidelity {
+    /// Every aspect (MA-42).
+    pub fn new(timing: EnvelopeFidelity, continuity: EnvelopeFidelity, coercion: CoercionFidelity, rf: RfFidelity, transport: TransportFidelity) -> Self {
+        Self { timing, continuity, coercion, rf, transport }
+    }
+
     /// Every aspect `none`, which is what an `ideal` Mock profile declares and what
     /// a Run with no Providers records (MA-42, RS-41).
     pub const NONE: Fidelity =
@@ -296,6 +302,7 @@ pub enum UpdateClass {
 }
 
 /// One declared parameter of a component (MA-36).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamDecl {
@@ -315,6 +322,7 @@ pub struct ParamDecl {
 }
 
 /// A component's timing declaration (MA-36).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentTiming {
@@ -325,6 +333,7 @@ pub struct ComponentTiming {
 
 /// What a component requires of its Executor. Requirements only: the placement
 /// lives in the BindingProfile (MA-36, SB-25, re-review R21).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentRequires {
@@ -335,6 +344,7 @@ pub struct ComponentRequires {
 
 /// How a component's code is identified. The Kernel never inspects `impl` beyond
 /// its identity (MA-21).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentImpl {
@@ -350,6 +360,7 @@ pub struct ComponentImpl {
 
 /// What a component declares about itself (MA-36). It may transform samples, emit
 /// Actions (through `admit()`, MA-14a), or do both.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentDescriptor {
@@ -408,6 +419,7 @@ impl ComponentDescriptor {
 /// `ResourceId` and its own declared capabilities.
 ///
 /// Rule: MA-10, SB-33.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Resource {
@@ -441,6 +453,11 @@ pub struct Resource {
 }
 
 impl Resource {
+    /// A node that declares nothing: no capability, child, Port or memory domain, and exclusive (MA-10).
+    pub fn new(id: ResourceId, kind: Namespace) -> Self {
+        Self { id, kind, capabilities: BTreeMap::new(), children: Vec::new(), ports: Vec::new(), memory_domains: Vec::new(), shareable: false }
+    }
+
     /// This node and every node beneath it, depth first (SB-33, SB-34).
     pub fn walk(&self) -> Vec<&Resource> {
         self.walk_iter().collect()
@@ -458,6 +475,7 @@ impl Resource {
 }
 
 /// One bound Provider instance (MA-10).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderInstance {
@@ -485,6 +503,13 @@ pub struct ProviderInstance {
     pub sections: BTreeMap<Namespace, serde_json::Value>,
 }
 
+impl ProviderInstance {
+    /// The required members; `sections` is empty (MA-10).
+    pub fn new(id: ResourceId, module: ModuleRef, profile: Option<ProfileRef>, tree: Resource, fidelity: Fidelity, driving: Driving, min_command_lead: Option<crate::time::Duration>) -> Self {
+        Self { id, module, profile, tree, fidelity, driving, min_command_lead, sections: BTreeMap::new() }
+    }
+}
+
 /// A Module by id and version (MA-31).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -499,6 +524,7 @@ pub struct ModuleRef {
 /// The Manifest's `modules` states the exact Module that ran.
 ///
 /// Rule: SB-22e, MA-33.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleReq {
@@ -568,6 +594,7 @@ pub struct ProfileRef {
 /// The Manifest's `modules` states the exact profile that ran.
 ///
 /// Rule: SB-22, MA-33.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileReq {
@@ -643,6 +670,7 @@ pub struct RejectedRequest {
 
 /// What `coerce` returns. It is pure, deterministic and requires no hardware, which
 /// is what makes `validate()` a true dry run (MA-11, Vision §52).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoerceReport {
@@ -663,6 +691,7 @@ pub struct CoerceReport {
 /// What an Executor declares. Admission reads `kind`, `memory_domains` and
 /// `impl_kinds`, and `plan()` compares `module` with the binding; everything else is
 /// opaque (MA-18, D82).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutorDescriptor {
@@ -680,7 +709,15 @@ pub struct ExecutorDescriptor {
     pub capabilities: BTreeMap<Key, CapabilityValue>,
 }
 
+impl ExecutorDescriptor {
+    /// The required members; `capabilities` is empty (MA-18).
+    pub fn new(module: ModuleRef, kind: Namespace, memory_domains: Vec<MemoryDomainId>, impl_kinds: Vec<Namespace>) -> Self {
+        Self { module, kind, memory_domains, impl_kinds, capabilities: BTreeMap::new() }
+    }
+}
+
 /// What a Sink declares (MA-25).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SinkDescriptor {
@@ -698,9 +735,17 @@ pub struct SinkDescriptor {
     pub artifact_kinds: Vec<Namespace>,
 }
 
+impl SinkDescriptor {
+    /// Every member (MA-25).
+    pub fn new(module: ModuleRef, kind: Namespace, memory_domains: Vec<MemoryDomainId>, contracts: Vec<DataContractId>, artifact_kinds: Vec<Namespace>) -> Self {
+        Self { module, kind, memory_domains, contracts, artifact_kinds }
+    }
+}
+
 /// What a Link declares. `connects` is the input to the memory-domain reachability
 /// check of MA-39, and `policies` to the selection check of SB-25; `cross_process:
 /// true` is refused in v4.0 (MA-28). The Kernel never plans a transfer (SB-40).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkDescriptor {
@@ -717,7 +762,15 @@ pub struct LinkDescriptor {
     pub cross_process: bool,
 }
 
+impl LinkDescriptor {
+    /// Every member (MA-28).
+    pub fn new(module: ModuleRef, kind: Namespace, connects: Vec<(MemoryDomainId, MemoryDomainId)>, policies: Vec<BackPressure>, cross_process: bool) -> Self {
+        Self { module, kind, connects, policies, cross_process }
+    }
+}
+
 /// What an Authority declares (MA-29).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuthorityDescriptor {
@@ -733,7 +786,15 @@ pub struct AuthorityDescriptor {
     pub pacing: Pacing,
 }
 
+impl AuthorityDescriptor {
+    /// Every member (MA-29).
+    pub fn new(module: ModuleRef, governs: Vec<ClockDomainId>, pacing: Pacing) -> Self {
+        Self { module, governs, pacing }
+    }
+}
+
 /// What a Module ships (MA-31).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleDescriptor {
@@ -752,6 +813,13 @@ pub struct ModuleDescriptor {
     pub impl_hash: Option<ContentHash>,
 }
 
+impl ModuleDescriptor {
+    /// A Module built against this [`KERNEL_API`], with no `impl_hash` (MA-31, MA-32).
+    pub fn new(module: ModuleRef, roles: Vec<Role>, vocabularies: Vec<VocabularyRequirement>) -> Self {
+        Self { id: module.id, version: module.version, kernel_api: KERNEL_API, roles, vocabularies, impl_hash: None }
+    }
+}
+
 /// A Vocabulary a Module declares, with its caret requirement (MA-32).
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -763,6 +831,7 @@ pub struct VocabularyRequirement {
 }
 
 /// How a Vocabulary's Session verb compiles to Kernel Actions (RS-13a, RS-14).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VerbDecl {
@@ -773,7 +842,15 @@ pub struct VerbDecl {
     pub compiles_to: CompileRule,
 }
 
+impl VerbDecl {
+    /// Every member (RS-13a).
+    pub fn new(verb: Ident, compiles_to: CompileRule) -> Self {
+        Self { verb, compiles_to }
+    }
+}
+
 /// The compilations a Vocabulary may declare for its verbs (RS-14).
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -798,6 +875,7 @@ pub enum CompileRule {
 /// four is a place where an earlier draft had put Vocabulary content in the Kernel.
 ///
 /// Rule: MA-35.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VocabularyDescriptor {
@@ -821,11 +899,19 @@ pub struct VocabularyDescriptor {
     pub checks: Vec<Namespace>,
 }
 
+impl VocabularyDescriptor {
+    /// A Vocabulary whose `prefix` is its `id`, with no key and no verb. Silence about `checks` claims that no environment section is checked, and a Vocabulary that owns another prefix sets `prefix` (MA-34, MA-35).
+    pub fn new(id: Namespace, version: Version, event_kinds: Vec<EventKindDecl>) -> Self {
+        Self { prefix: id.clone(), id, version, keys: Vec::new(), event_kinds, verbs: Vec::new(), checks: Vec::new() }
+    }
+}
+
 /// Where a component runs (SB-25).
 // SB-25a, which put the Sink's Module in this struct, is withdrawn: an output is bound
 // rather than placed (D17, D18). Kept out of the doc comment because that text is the
 // schema's `description`, which changes only with a `SCHEMA_CHANGELOG.md` entry
 // (OV-10, OV-12).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentPlacement {
@@ -840,6 +926,7 @@ pub struct ComponentPlacement {
 /// the requirement that every component be placed exactly once are SB-9 and SB-25.
 ///
 /// Rule: MA-38.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IslandDecl {
@@ -857,6 +944,7 @@ pub struct IslandDecl {
 }
 
 /// A real-time scheduling policy (MA-38).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RtPolicy {
@@ -873,6 +961,10 @@ pub struct RtPolicy {
 /// translated to a status (Vision §35).
 ///
 /// Rule: MA-9.
+///
+/// A minor that adds a kind states how it is routed; a consumer that does not know a kind treats it as an ordinary failure, and only `DeviceLost` reaches the
+/// `DeviceLost` policy (OV-12c).
+#[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "snake_case")]
@@ -941,8 +1033,8 @@ pub struct StopOutcome {
 /// One attached end of a declared link, handed over at `prepare` (SC-19, MA-27).
 /// Non-exhaustive, so an event queue's end, with its handle, can join it without
 /// breaking a Module's match (MA-28).
-#[derive(Clone)]
 #[non_exhaustive]
+#[derive(Clone)]
 pub enum Endpoint {
     /// The consuming end of a stream link.
     StreamIn(Arc<dyn DataLink>),
@@ -952,8 +1044,8 @@ pub enum Endpoint {
 
 /// A link end bound to one of the component's ports (MA-27). Non-exhaustive, so a
 /// field can join it without breaking a Module.
-#[derive(Clone)]
 #[non_exhaustive]
+#[derive(Clone)]
 pub struct AttachedPort {
     /// Which component or resource the port belongs to (MA-27, KA-15).
     pub component: Ident,
@@ -1123,9 +1215,9 @@ impl fmt::Debug for KeptWaveform {
 
 /// One admitted Action as its Module receives it (MA-14). Non-exhaustive, so a field
 /// can join it without breaking a Module.
+#[non_exhaustive]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[non_exhaustive]
 pub struct Dispatched {
     /// The id the Kernel gave it at dispatch, which an event answering it carries
     /// (KC-24, MA-14).

@@ -705,13 +705,13 @@ impl AdmissionCheck for RadiosCheck {
     fn check(&self, section: &JsonValue, effective: &BTreeMap<Ident, BTreeMap<Key, Value>>, _proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>, _stage: CheckStage) -> Vec<Violation> {
         let environment = BTreeMap::from([(radios_namespace().clone(), section.clone())]);
         match read(&environment, &self.table) {
-            Err(reason) => vec![Violation { check: radios_namespace().clone(), key: None, requested: None, reason }],
+            Err(reason) => vec![Violation::new(radios_namespace().clone(), reason)],
             Ok(None) => vec![],
             Ok(Some(spec)) => spec
                 .radios
                 .keys()
                 .filter(|name| !effective.contains_key(*name))
-                .map(|name| Violation { check: radios_namespace().clone(), key: None, requested: None, reason: format!("CH-13: {}", crate::no_resource(name, effective)) })
+                .map(|name| Violation::new(radios_namespace().clone(), format!("CH-13: {}", crate::no_resource(name, effective))))
                 .collect(),
         }
     }

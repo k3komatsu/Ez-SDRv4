@@ -28,6 +28,7 @@ Usage (from the repository root):
 decision). `--sentences` (an aid, not a gate) lists base sentences with no head sentence
 at a `difflib` ratio of 0.6 or more. Exit 1 when a check fails. Standard library only.
 """
+import ast
 import difflib
 import glob
 import json
@@ -182,7 +183,11 @@ def rows_exact_once(rows_of, read):
             if row["file"] not in texts:
                 texts[row["file"]] = read(row["file"])
             try:
-                anchor.apply(texts[row["file"]], row)
+                mutant = anchor.apply(texts[row["file"]], row)
+                if row["file"].endswith(".py"):
+                    ast.parse(mutant)  # a mutant that does not parse tests nothing: the runner ends in ERROR after half an hour
+            except SyntaxError as error:
+                problems.append(f"mutation row {name}/{row['id']} does not parse: {error.msg} in {row['file']}")
             except anchor.AnchorError as error:
                 problems.append(f"mutation row {name}/{row['id']} {error} in {row['file']}")
     return problems
@@ -276,7 +281,7 @@ def self_test():
     assert expect(ghost, "renamed to tm_01_ghost", renames={"tm_01_one": "tm_01_ghost"})[0], "self-test: rename to a missing test"
     broken = check(base, {**base, "design/02-y.md": "[x](missing.md)\n" + two}, tests, {}, exists=lambda p: False)
     assert any("does not resolve" in p for p in broken), broken
-    texts = {"a.rs": "x = 1; y = 1; z = 2;"}
+    texts = {"a.rs": "x = 1; y = 1; z = 2;", "b.py": "if x:\n    y = 1\n"}
     rows = {"maintenance": [{"id": "Z1", "file": "a.rs", "old": "x = 1", "new": "x = 0"},
                             {"id": "Z2", "file": "a.rs", "old": "= 1", "new": "= 0"},
                             {"id": "Z3", "file": "a.rs", "old": "w = 9", "new": ""},
@@ -284,12 +289,14 @@ def self_test():
                             {"id": "Z5", "file": "a.rs", "old": "x = 1; y", "new": "q", "old2": "y = 1", "new2": ""},
                             {"id": "Z6", "file": "a.rs", "old": "z = 2", "new": "z = 2; z = 3", "old2": "z = 3", "new2": ""}]}
     rows["maintenance"] = [{"python": "t", **row} for row in rows["maintenance"]] + [
-        {"id": "Z7", "file": "a.rs", "old": "x = 1", "new": "x = 0", "crate": "c", "filter": "f"}]
+        {"id": "Z7", "file": "a.rs", "old": "x = 1", "new": "x = 0", "crate": "c", "filter": "f"},
+        {"id": "Z8", "file": "b.py", "old": "    y = 1", "new": "    y = 2\n  z = 3", "python": "t"}]
     got = sorted(rows_exact_once(lambda n: rows.get(n, []), lambda f: texts.get(f, "")))
     want = ["mutation row maintenance/Z2 old occurs 2 times in a.rs",
             "mutation row maintenance/Z3 old occurs 0 times in a.rs",
             "mutation row maintenance/Z5 old2 occurs 0 times after old is replaced in a.rs",
-            "mutation row maintenance/Z7 names no test (crate, test_bin and filter, or python)"]
+            "mutation row maintenance/Z7 names no test (crate, test_bin and filter, or python)",
+            "mutation row maintenance/Z8 does not parse: unindent does not match any outer indentation level in b.py"]
     assert got == want, got  # Z6's old2 is made by its new: accepted, as mutate.py would
     rust = 'fn first(){ let x=1; } fn second() { let x = 1; }'
     assert len(anchor.find(rust, "let x = 1;", path="a.rs")) == 2, "self-test: Rust whitespace-insensitive matches"

@@ -519,7 +519,11 @@ fn sb_02_unknown_key_prefix_refused() {
     let mut spec = spec_with([(id("radio"), resource("test.device", &[("radio.rx.s0.sample_rate_hz", Constraint::Eq { value: Scalar::from(2) })]))].into_iter().collect());
     spec.requirements.vocabularies.clear();
     spec.requirements.vocabularies.push(ezsdr_kernel::spec::VocabularyReq { id: ns("test"), major: 1 });
-    assert!(matches!(spec.check_key_prefixes(&registry()), Err(SpecError::UnknownKeyPrefix { .. })));
+    assert!(matches!(spec.check_key_prefixes(&registry()), Err(SpecError::UnknownKey { .. })));
+    // The text quotes the key and gives the refusal's own reason.
+    let text = |e: SpecError| e.to_string();
+    assert_eq!(text(spec.check_key_prefixes(&registry()).unwrap_err()), r#"key "radio.rx.s0.sample_rate_hz" is not known: SB-2: no Vocabulary the Spec declares owns it"#);
+    assert_eq!(text(ezsdr_kernel::spec::Key::parse("bad").unwrap_err()), r#"key "bad" is not known: SB-2: it is not a well-formed key"#);
 }
 
 /// The test registry with its keys split over two Vocabularies of one prefix (`test`@1 and
@@ -566,7 +570,7 @@ fn sb_02_a_key_is_owned_by_the_vocabulary_that_declares_it() {
         spec.requirements.vocabularies = declared.iter().map(|(v, major)| ezsdr_kernel::spec::VocabularyReq { id: ns(v), major: *major }).collect();
         spec.check_key_prefixes(reg).map(|()| spec)
     };
-    let unknown = |r: Result<ExperimentSpec, SpecError>| matches!(r, Err(SpecError::UnknownKeyPrefix { .. }));
+    let unknown = |r: Result<ExperimentSpec, SpecError>| matches!(r, Err(SpecError::UnknownKey { .. }));
     // One prefix, two Vocabularies: `test.grid` is `test.b`'s though `test` is its prefix.
     let shared = split_registry(false);
     assert!(unknown(ask(&shared, &[("test", 1)], "test.grid")), "declaring only `test` does not declare the owner `test.b`");
@@ -600,14 +604,14 @@ fn sb_22c_a_session_asking_a_shared_prefix_key_validates_and_declares_its_owner(
     let mut run_spec = spec.clone();
     run_spec.requirements.vocabularies = vec![ezsdr_kernel::spec::VocabularyReq { id: ns("test"), major: 1 }];
     let e = validate(&run_spec, &profile, &fx.inputs(&providers)).expect_err("the owner is not declared");
-    assert!(matches!(e, SpecError::UnknownKeyPrefix { ref key } if key == "test.grid"), "{e:?}");
+    assert!(matches!(e, SpecError::UnknownKey { ref key, .. } if key == "test.grid"), "{e:?}");
     // Nested prefixes through `validate`: `test.deep.count` is `test.deep`'s, so a Spec declaring only
     // `test` is refused for it before any matching happens.
     fx.registry = split_registry(true);
     let mut deep = minimal_spec();
     deep.resources.get_mut(&id("radio")).expect("radio").requires.insert(key("test.deep.count"), Constraint::Eq { value: Scalar::from(1) });
     let e = validate(&deep, &profile, &fx.inputs(&providers)).expect_err("the owner `test.deep` is not declared");
-    assert!(matches!(e, SpecError::UnknownKeyPrefix { ref key } if key == "test.deep.count"), "{e:?}");
+    assert!(matches!(e, SpecError::UnknownKey { ref key, .. } if key == "test.deep.count"), "{e:?}");
 }
 
 // ---------------------------------------------------------------- matching
@@ -2605,7 +2609,7 @@ fn sb_02_an_ext_key_reaches_the_capability_match() {
     // SB-2 admits `ext.<module-id>.<path>`, and an Extension has no `KeyDecl` by
     // construction (MA-34, OV-14). Looking one up made the documented escape hatch
     // dead: the key passed `check_key_prefixes` and `validate` then refused it as
-    // `UnknownKeyPrefix`, so no Spec could ever use one.
+    // `UnknownKey`, so no Spec could ever use one.
     // `ext.` followed by a Module id and a path; a Module id is dotted (SB-1, MA-34).
     let ext = Key::parse("ext.ezsdr.test.provider.thing").expect("a valid ext key");
     assert!(ext.is_extension());
@@ -2618,7 +2622,7 @@ fn sb_02_an_ext_key_reaches_the_capability_match() {
 
     // It reaches the capability match, where the node declares nothing under that key,
     // so it is *rejected on the merits* rather than refused as an unknown prefix.
-    let out = validate(&spec, &profile_binding(&["radio"]), &fx.inputs(&providers)).expect("no UnknownKeyPrefix");
+    let out = validate(&spec, &profile_binding(&["radio"]), &fx.inputs(&providers)).expect("no UnknownKey");
     assert!(!out.is_admitted());
     assert_eq!(out.rejected.len(), 1);
     assert_eq!(out.rejected[0].key, ext);
@@ -3103,7 +3107,7 @@ fn sb_02_an_ext_key_needs_a_registered_owner() {
     let p = TestProvider::new("radio", 2);
     let providers = one_provider("radio", &p);
     let err = validate(&spec, &profile_binding(&["radio"]), &fx.inputs(&providers)).expect_err("no registered Module owns it");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("MA-34")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("MA-34")), "{err:?}");
 }
 
 #[test]
@@ -3648,9 +3652,74 @@ fn sb_44_a_report_that_omits_a_previewed_key_from_effective_is_refused_at_prepar
     assert_eq!(v[0].requested, Some(Value::num(19.5).unwrap()), "the Spec's request, not a reported value");
     assert!(v[0].reason.starts_with("SB-44: ") && v[0].reason.contains("no effective") && v[0].reason.contains("20.0"), "{v:?}");
     // The control carries the coercion `coerce` returned (MA-12) and the previewed value.
-    let preview = ezsdr_kernel::spec::Coercion { key: key("test.grid"), requested: Value::num(19.5).unwrap(), applied: Value::num(20.0).unwrap(), reason: "snapped".to_owned() };
+    let preview = admission.coercions_preview[0].coercion.clone();
     collect_prepare(vec![(id("radio"), Ok(report(Some(Value::num(20.0).unwrap()), vec![preview])))], &spec, &profile, &fx.inputs(&providers), &admission)
         .expect("a report that carries the preview's coercion and value stays accepted");
+}
+
+#[test]
+fn sb_44_a_report_that_applies_a_previewed_value_and_lists_no_coercion_is_refused_at_prepare() {
+    // MA-12, SB-44: `coerce` previewed 19.5 -> 20, and the report applies 20 without saying so, which would leave the change out of the Manifest.
+    let mut spec = spec_with([(id("radio"), resource("test.device", &[("test.grid", Constraint::Eq { value: Scalar::try_from(19.5).unwrap() })]))].into_iter().collect());
+    spec.policies.coercion.insert(key("test.grid"), CoercionPolicy::Accept);
+    let profile = profile_binding(&["radio"]);
+    let fx = Fixture::new();
+    let p = TestProvider::new("radio", 2).with_grid(20.0);
+    let providers = one_provider("radio", &p);
+    let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
+    let report = PrepareReport::new([(key("test.grid"), Value::num(20.0).unwrap())].into_iter().collect(), Vec::new());
+    let failed = collect_prepare(vec![(id("radio"), Ok(report))], &spec, &profile, &fx.inputs(&providers), &admission).expect_err("the coercion is not listed");
+    let ezsdr_kernel::plan::PrepareError::Violations(v) = failed else { panic!("{failed:?}") };
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert_eq!(v[0].check, ns("ezsdr.coercion"));
+    assert_eq!(v[0].key, Some(key("test.grid")));
+    assert_eq!(v[0].requested, Some(Value::num(19.5).unwrap()));
+    assert!(v[0].reason.starts_with("SB-44: ") && v[0].reason.contains("lists no coercion"), "{v:?}");
+}
+
+#[test]
+fn sb_44_a_value_coerce_applies_beside_the_request_is_listed_as_a_coercion() {
+    // MA-12, SB-44: a value `coerce` applies that does not meet the request (SB-6a) is a change, and unlisted it would pass the policy unread.
+    let num = |v: f64| Scalar::try_from(v).unwrap();
+    let range = |min: f64, max: f64| Constraint::Range { min: Some(num(min)), max: Some(num(max)) };
+    let eq = |v: f64| Constraint::Eq { value: num(v) };
+    let fx = Fixture::new();
+    let profile = profile_binding(&["radio"]);
+    let run = |constraint: Constraint, p: TestProvider| {
+        // Under `accept`, so that no refusal here is a policy's.
+        let mut spec = spec_with([(id("radio"), resource("test.device", &[("test.grid", constraint)]))].into_iter().collect());
+        spec.policies.coercion.insert(key("test.grid"), CoercionPolicy::Accept);
+        let providers = one_provider("radio", &p);
+        validate(&spec, &profile, &fx.inputs(&providers)).expect("validates")
+    };
+    let silent = |v: f64| TestProvider::new("radio", 2).with_applied("test.grid", Value::num(v).unwrap());
+    // (request, Provider, the Spec's `Eq` value): refused, whether or not the node declares the request.
+    for (constraint, p, requested) in [
+        (eq(19.5), silent(20.0), Some(19.5)),
+        (eq(20.0), silent(40.0), Some(20.0)),
+        (range(10.0, 30.0), silent(40.0), None),
+        // A coercion that names another value than `applied` holds lists nothing.
+        (eq(19.5), silent(40.0).with_grid(20.0), Some(19.5)),
+    ] {
+        let out = run(constraint.clone(), p);
+        assert_eq!(out.violations.len(), 1, "{constraint:?}: {:?}", out.violations);
+        assert_eq!(out.violations[0].check, ns("ezsdr.coercion"));
+        assert_eq!(out.violations[0].key, Some(key("test.grid")));
+        assert_eq!(out.violations[0].requested, requested.map(|v| Value::num(v).unwrap()));
+        assert!(out.violations[0].reason.starts_with("SB-44: ") && out.violations[0].reason.contains("no coercion"), "{:?}", out.violations);
+        assert!(out.coercions_preview.is_empty(), "a refused key is not previewed: {:?}", out.coercions_preview);
+    }
+    // A request the value meets needs no coercion, the tolerance of a coercible key included; a listed coercion passes.
+    for (constraint, p) in [
+        (eq(20.0), silent(20.0)),
+        (eq(20.0), silent(20.0 + 1e-13)),
+        (Constraint::Nearest { value: num(20.0), min: Some(num(10.0)), max: Some(num(30.0)) }, silent(20.0)),
+        (range(10.0, 30.0), silent(20.0)),
+        (eq(19.5), TestProvider::new("radio", 2).with_grid(20.0)),
+    ] {
+        let out = run(constraint.clone(), p);
+        assert!(out.violations.is_empty() && out.rejected.is_empty(), "{constraint:?}: {:?} {:?}", out.violations, out.rejected);
+    }
 }
 
 #[test]
@@ -4218,7 +4287,7 @@ fn sb_11_the_declared_vocabulary_major_is_checked() {
     // keys then belong to no listed Vocabulary at all.
     spec.requirements.vocabularies[0].id = ns("absent");
     spec.requirements.vocabularies[0].major = 1;
-    assert!(matches!(validate(&spec, &profile, &fx.inputs(&providers)), Err(SpecError::UnknownKeyPrefix { .. })));
+    assert!(matches!(validate(&spec, &profile, &fx.inputs(&providers)), Err(SpecError::UnknownKey { .. })));
 }
 
 #[test]
@@ -4327,7 +4396,7 @@ fn sb_16_a_schedule_entry_may_target_a_component() {
         action: ActionTemplate::UpdateParameter { target: Target::Resource { resource: id("radio"), path: String::new() }, key: key("proc.threshold"), value: Value::from(true) },
     });
     let err = validate(&resource_key, &profile, &fx.inputs(&providers)).expect_err("no Vocabulary owns `proc`");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.starts_with("proc.threshold")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { key, .. } if key.starts_with("proc.threshold")), "{err:?}");
     // A component's params neither lend a class to a Provider key nor shadow the one
     // its `KeyDecl` declares: for a `{resource}` target the Vocabulary is the only
     // source (SB-2, plan §5). `test.grid`'s `KeyDecl` in this fixture states no class,
@@ -4566,7 +4635,7 @@ fn sb_02_the_ext_owner_is_checked_at_every_key_position() {
     let mut coercion = minimal_spec();
     coercion.policies.coercion.insert(key("ext.nobody.mod.x"), CoercionPolicy::Warn);
     let err = validate(&coercion, &profile, &fx.inputs(&providers)).expect_err("no Module owns the prefix");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Module")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("no registered Module")), "{err:?}");
     let mut output = minimal_spec();
     output.outputs.push(OutputReq {
         id: id("rec"),
@@ -4575,7 +4644,7 @@ fn sb_02_the_ext_owner_is_checked_at_every_key_position() {
         params: [(key("ext.nobody.mod.x"), Value::from(1))].into_iter().collect(),
     });
     let err = validate(&output, &profile, &fx.inputs(&providers)).expect_err("no Module owns the prefix");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Module")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("no registered Module")), "{err:?}");
     // P2-1: the schedule `{resource}` position.
     let mut scheduled = minimal_spec();
     scheduled.schedule.push(ScheduleEntry {
@@ -4583,7 +4652,7 @@ fn sb_02_the_ext_owner_is_checked_at_every_key_position() {
         action: ActionTemplate::UpdateParameter { target: Target::Resource { resource: id("radio"), path: String::new() }, key: key("ext.nobody.mod.x"), value: Value::from(1) },
     });
     let err = validate(&scheduled, &profile, &fx.inputs(&providers)).expect_err("no Module owns the prefix");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Module")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("no registered Module")), "{err:?}");
     // P1-1 (review): `ext.` is stripped once. `ext.ext.ezsdr.test.provider.x` is a
     // legal key whose real owner would be a Module id beginning `ext.ezsdr…`, which
     // no registry holds; stripping every leading `ext.` made `ezsdr.test.provider`
@@ -4591,14 +4660,14 @@ fn sb_02_the_ext_owner_is_checked_at_every_key_position() {
     let mut doubled = minimal_spec();
     doubled.policies.coercion.insert(key("ext.ext.ezsdr.test.provider.x"), CoercionPolicy::Warn);
     let err = validate(&doubled, &profile, &fx.inputs(&providers)).expect_err("the doubled ext. is not ezsdr.test.provider's");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Module")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("no registered Module")), "{err:?}");
     // P2-1: a non-`ext.` key whose prefix is declared but that has no `KeyDecl` is
     // refused at the coercion and output positions (item 3; before 3a only a
     // resource's `requires` was checked).
     let mut undeclared = minimal_spec();
     undeclared.policies.coercion.insert(key("test.undeclared"), CoercionPolicy::Warn);
     let err = validate(&undeclared, &profile, &fx.inputs(&providers)).expect_err("no KeyDecl declares test.undeclared");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Vocabulary")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("no registered Vocabulary")), "{err:?}");
     let mut undeclared_output = minimal_spec();
     undeclared_output.outputs.push(OutputReq {
         id: id("rec"),
@@ -4607,7 +4676,7 @@ fn sb_02_the_ext_owner_is_checked_at_every_key_position() {
         params: [(key("test.undeclared"), Value::from(1))].into_iter().collect(),
     });
     let err = validate(&undeclared_output, &profile, &fx.inputs(&providers)).expect_err("no KeyDecl declares test.undeclared");
-    assert!(matches!(&err, SpecError::UnknownKeyPrefix { key } if key.contains("no registered Vocabulary")), "{err:?}");
+    assert!(matches!(&err, SpecError::UnknownKey { reason, .. } if reason.contains("no registered Vocabulary")), "{err:?}");
 }
 
 #[test]
@@ -5096,7 +5165,7 @@ fn sb_22c_an_initial_key_no_vocabulary_owns_is_unknown_key_prefix() {
     let spec = ezsdr_kernel::session::implicit_spec(&profile, &fx.registry, &providers, &no_sinks, &ask).expect("derives");
     assert!(spec.requirements.vocabularies.is_empty(), "no registered Vocabulary owns zzz");
     let e = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("an undeclared key");
-    assert!(matches!(e, SpecError::UnknownKeyPrefix { ref key } if key == "zzz.x"), "{e:?}");
+    assert!(matches!(e, SpecError::UnknownKey { ref key, .. } if key == "zzz.x"), "{e:?}");
 }
 
 #[test]
@@ -5584,7 +5653,7 @@ fn sb_02_requires_constraints_are_checked_against_key_decl() {
         spec.resources.get_mut(&id("radio")).unwrap().requires.insert(key(name), Constraint::Eq { value });
         let errors = [validate(&spec, &profile, &inputs).unwrap_err(), plan(&spec, &profile, &admission, &inputs).unwrap_err()];
         for error in errors {
-            assert!(if shape { matches!(error, SpecError::KeyShape { .. }) } else { matches!(error, SpecError::UnknownKeyPrefix { .. }) }, "{name}: {error:?}");
+            assert!(if shape { matches!(error, SpecError::KeyShape { .. }) } else { matches!(error, SpecError::UnknownKey { .. }) }, "{name}: {error:?}");
         }
     }
     let mut valid = clean;
@@ -5672,7 +5741,7 @@ fn sb_02a_the_declaration_s_own_spelling_is_no_key() {
         "test.item1234567890", // ten digits
     ] {
         let refused = validate(&required(name), &profile, &fx.inputs(&providers)).expect_err("{name} is no key");
-        assert!(matches!(&refused, SpecError::UnknownKeyPrefix { key } if key.starts_with(name)), "{name}: {refused:?}");
+        assert!(matches!(&refused, SpecError::UnknownKey { key, .. } if key.starts_with(name)), "{name}: {refused:?}");
     }
     // The spelling is no key at the other three positions either: SB-2's structural
     // check runs them through one iterator (item 3), so a numbered declaration is
@@ -5688,7 +5757,7 @@ fn sb_02a_the_declaration_s_own_spelling_is_no_key() {
     });
     for (position, spec) in [("a resource's `requires`", required("test.item")), ("an output's `params`", params), ("a `policies.coercion` key", coercion), ("a schedule entry's update", schedule)] {
         let refused = validate(&spec, &profile, &fx.inputs(&providers)).expect_err("the spelling is no key");
-        assert!(matches!(&refused, SpecError::UnknownKeyPrefix { key } if key.starts_with("test.item")), "{position}: {refused:?}");
+        assert!(matches!(&refused, SpecError::UnknownKey { key, .. } if key.starts_with("test.item")), "{position}: {refused:?}");
     }
 }
 

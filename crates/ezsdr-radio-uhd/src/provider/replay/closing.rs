@@ -3,7 +3,7 @@
 //! claimed and writes nothing. A section makes no device call and never takes `streams` (the order is `streams` -> block -> `rec`).
 use crate::device::Dir;
 use ezsdr_kernel::contract::DataContractId;
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, BurstOpen, BurstStep, BurstTracker, ChannelMask, Direction, LateOutcome};
+use ezsdr_kernel::stream::{BlockFlags, BlockHeader, BurstOpen, BurstStep, BurstTracker, Direction, LateOutcome};
 use ezsdr_kernel::time::{Duration, TimePoint};
 use serde_json::json;
 
@@ -206,16 +206,8 @@ impl Closing {
         });
         let flags = if header.sob { BlockFlags::NONE | BlockFlags::START_OF_BURST } else { BlockFlags::NONE };
         let channels = self.ports.len().max(1) as u16;
-        let block = BlockHeader {
-            first_sample_time: TimePoint::new(self.clock.domain, header.k),
-            len: header.len,
-            channels,
-            direction: Direction::Tx,
-            valid: ChannelMask::full(channels),
-            flags,
-            lost: None,
-            contract: DataContractId::parse("ezsdr.stream.cf32").expect("cf32"),
-        };
+        let mut block = BlockHeader::new(TimePoint::new(self.clock.domain, header.k), header.len, channels, Direction::Tx, DataContractId::parse("ezsdr.stream.cf32").expect("cf32"));
+        block.flags = flags;
         if header.sob {
             core.stat("tx_bursts", 1);
         }

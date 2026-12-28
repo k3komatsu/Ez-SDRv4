@@ -134,6 +134,7 @@ impl fmt::Display for BlockFlags {
 /// tracker read headers alone (SC-29, SC-30).
 ///
 /// Rule: SC-10.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BlockHeader {
     /// Time of the first sample, in the stream's SampleClock for a sample-stream
@@ -160,6 +161,11 @@ pub struct BlockHeader {
 }
 
 impl BlockHeader {
+    /// A header with no flag, every channel valid and nothing lost (SC-10).
+    pub fn new(first_sample_time: TimePoint, len: u32, channels: u16, direction: Direction, contract: DataContractId) -> Self {
+        Self { first_sample_time, len, channels, direction, valid: ChannelMask::full(channels), flags: BlockFlags::NONE, lost: None, contract }
+    }
+
     /// Time just past the block's last sample: `first_sample_time + len`, checked (SC-12).
     /// A sample-stream helper: a PDU's `len` is octets, not ticks, and no rule of SC-12
     /// applies to it (SC-34).

@@ -46,31 +46,18 @@ fn sink_namespace() -> Namespace {
 /// The event kinds HD-6 declares, which `vocabulary()` and `register()` both carry.
 fn event_kinds() -> Vec<EventKindDecl> {
     vec![
-        EventKindDecl { kind: EventKind::parse(REQUEST_REJECTED).expect("a valid Sink event kind"), default: Reaction::Continue, severity: Severity::Warning },
-        EventKindDecl { kind: EventKind::parse(CAPTURE_WRITTEN).expect("a valid Sink event kind"), default: Reaction::Continue, severity: Severity::Info },
+        EventKindDecl::new(EventKind::parse(REQUEST_REJECTED).expect("a valid Sink event kind"), Reaction::Continue, Severity::Warning),
+        EventKindDecl::new(EventKind::parse(CAPTURE_WRITTEN).expect("a valid Sink event kind"), Reaction::Continue, Severity::Info),
     ]
 }
 
 /// Describes the `sink` Vocabulary 1.1.0 (HD-6; Phase 6, VD-1).
 pub fn vocabulary() -> VocabularyDescriptor {
-    let namespace = sink_namespace();
-    VocabularyDescriptor {
-        id: namespace.clone(),
-        version: Version::new(1, 1, 0),
-        prefix: namespace,
-        // The count of an output's own capture. No update class: a capture is asked for, never set (RS-52).
-        keys: vec![KeyDecl {
-            key: Key::parse(CAPTURE_SAMPLES).expect("a valid Sink key"),
-            indexed: None,
-            kind: ValueKind::Int,
-            coercible: false,
-            coercion_default: CoercionPolicy::Reject,
-            update_class: None,
-        }],
-        event_kinds: event_kinds(),
-        verbs: [CAPTURE_VERB, CANCEL_VERB].into_iter().map(|verb| VerbDecl { verb: Ident::parse(verb).expect("a valid Session verb"), compiles_to: CompileRule::Command {} }).collect(),
-        checks: Vec::new(),
-    }
+    let mut vocabulary = VocabularyDescriptor::new(sink_namespace(), Version::new(1, 1, 0), event_kinds());
+    // The count of an output's own capture. No update class: a capture is asked for, never set (RS-52).
+    vocabulary.keys = vec![KeyDecl::new(Key::parse(CAPTURE_SAMPLES).expect("a valid Sink key"), ValueKind::Int, false, CoercionPolicy::Reject, None)];
+    vocabulary.verbs = [CAPTURE_VERB, CANCEL_VERB].into_iter().map(|verb| VerbDecl::new(Ident::parse(verb).expect("a valid Session verb"), CompileRule::Command {})).collect();
+    vocabulary
 }
 
 /// Registers the Vocabulary and its event kinds under owner `sink` (HD-6).

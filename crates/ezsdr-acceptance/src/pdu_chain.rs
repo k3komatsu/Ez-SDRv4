@@ -19,7 +19,7 @@ use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::manifest::InputRef;
 use ezsdr_kernel::module_api::{Endpoint, GeneratedWaveform, ModuleError, StepOutcome};
 use ezsdr_kernel::spec::{Scalar, Value};
-use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ChannelMask, DataLink, Direction, LatePolicy, PublishOutcome, SampleBlock};
+use ezsdr_kernel::stream::{BlockHeader, DataLink, Direction, LatePolicy, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{ClockRegistry, Duration, TimePoint};
 use serde_json::{Value as Json, json};
 
@@ -199,16 +199,7 @@ impl Component for Detector {
 impl Detector {
     /// Publishes the PDU `[class, seq]` referring to `heard`, on every `frames` link; a link that refuses it as full fails the step, a visible Run failure.
     fn emit(&mut self, heard: TimePoint, class: u8) -> Result<(), ModuleError> {
-        let header = BlockHeader {
-            first_sample_time: heard,
-            len: 2,
-            channels: 1,
-            direction: Direction::Rx,
-            valid: ChannelMask::full(1),
-            flags: BlockFlags::NONE,
-            lost: None,
-            contract: DataContractId::parse("ezsdr.pdu.bytes").expect("a valid contract id"),
-        };
+        let header = BlockHeader::new(heard, 2, 1, Direction::Rx, DataContractId::parse("ezsdr.pdu.bytes").expect("a valid contract id"));
         let bytes: Arc<[u8]> = vec![class, self.seq].into();
         self.seq = self.seq.wrapping_add(1);
         let block = Arc::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, 1).map_err(|error| ModuleError::rejected(format!("detector: {error}")))?);

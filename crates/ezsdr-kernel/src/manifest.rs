@@ -30,6 +30,7 @@ pub(crate) use marks::mark_open_artifacts;
 /// [`ArtifactRef`]'s; an input has none, so no document that names one carries it.
 ///
 /// Rule: RS-44, RS-44a.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InputRef {
@@ -52,8 +53,16 @@ pub struct InputRef {
     pub contract: Option<DataContractId>,
 }
 
+impl InputRef {
+    /// An input whose channel count and contract the caller does not state (RS-44). The hash is taken as given.
+    pub fn new(id: Ident, kind: Namespace, uri: String, hash: ContentHash, size_bytes: u64) -> Self {
+        Self { id, kind, uri, hash, size_bytes, channels: None, contract: None }
+    }
+}
+
 /// Large data is always by reference: a locator, a content hash and a size, never
 /// the bytes (RS-44, Vision §50, §51).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactRef {
@@ -84,7 +93,15 @@ pub struct ArtifactRef {
     pub continuity: Vec<ContinuityMap>,
 }
 
+impl ArtifactRef {
+    /// An artifact with no hash, no contract and no mark (RS-44). `continuity` is required: left empty, a capture with gaps would look like one with no record of them.
+    pub fn new(id: Ident, kind: Namespace, uri: String, size_bytes: u64, partial: bool, continuity: Vec<ContinuityMap>) -> Self {
+        Self { id, kind, uri, hash: None, size_bytes, contract: None, partial, marks: Vec::new(), continuity }
+    }
+}
+
 /// One `mark_artifact` reaction recorded against an artifact (RS-30).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactMark {
@@ -98,6 +115,7 @@ pub struct ArtifactMark {
 }
 
 /// The `run` section of the envelope (RS-38).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunSection {
@@ -141,6 +159,7 @@ pub struct BuildInfo {
 }
 
 /// One child Run a Session created (RS-25a).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChildRecord {
@@ -154,6 +173,7 @@ pub struct ChildRecord {
 
 /// One DataLink the Run created, with what it dropped; its endpoints are its entry
 /// in `plan.links` (RS-38, SC-20).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkRecord {
@@ -176,6 +196,7 @@ pub enum RunKind {
 
 /// The `spec` section: the Spec as parsed and re-serialised canonically from the parsed
 /// document (RS-45), its hash, and the source hash its caller supplied (RS-38).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecSection {
@@ -200,6 +221,7 @@ impl SpecSection {
 
 /// The `binding` section: the BindingProfile, `environment` included, as parsed and
 /// re-serialised canonically from the parsed document (RS-38, RS-45, SB-27).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BindingSection {
@@ -226,6 +248,7 @@ fn canonical<T: Serialize>(doc: &T) -> Result<(ContentHash, serde_json::Value), 
 }
 
 /// One Module the Run used (RS-38).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleEntry {
@@ -238,6 +261,7 @@ pub struct ModuleEntry {
 }
 
 /// The `clocks` section (RS-38, TM-13d, TM-18).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClocksSection {
@@ -256,6 +280,7 @@ pub struct ClocksSection {
 
 /// The `events` section: the complete counter table, including rows whose count is
 /// zero, the bodies that were delivered and N (RS-33, RS-34a, RS-38).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EventsSection {
@@ -287,6 +312,7 @@ impl EventsSection {
 }
 
 /// The `termination` section (RS-3, RS-8a, RS-10).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TerminationSection {
@@ -311,6 +337,7 @@ pub struct TerminationSection {
 }
 
 /// The `prepare` section (RS-38, SB-41).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PrepareSection {
@@ -329,6 +356,7 @@ pub struct PrepareSection {
 /// under `binding.body` (RS-43).
 ///
 /// Rule: RS-38…RS-47. Vision §50, Finding 19.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -408,6 +436,7 @@ pub struct Manifest {
 /// before its delivery is here too (`termination.undelivered`).
 ///
 /// Rule: SB-46, KC-45.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledCoercions {
@@ -425,6 +454,7 @@ pub struct ScheduledCoercions {
 /// it kept, and how many admitted bursts' waveforms are not kept (RS-44c). The mode is in `spec.body`.
 ///
 /// Rule: RS-44c, KC-45.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GeneratedWaveformsSection {
@@ -442,6 +472,7 @@ pub struct GeneratedWaveformsSection {
 /// One Module section of the Manifest. The Kernel fills `source` with the writing
 /// instance's source root, so two instances of one Module writing one name keep both
 /// sections and no Module puts its own id in a name (RS-39).
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModuleSection {

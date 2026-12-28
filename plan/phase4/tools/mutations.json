@@ -164,8 +164,8 @@
   "id": "D20",
   "name": "HD-7 implementation hash left at 1.0.0",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "        impl_hash: Some(ContentHash::of_bytes(b\"ezsdr.sink.capture 1.2.0\")),",
-  "new": "        impl_hash: Some(ContentHash::of_bytes(b\"ezsdr.sink.capture 1.0.0\")),",
+  "old": "descriptor.impl_hash = Some(ContentHash::of_bytes(b\"ezsdr.sink.capture 1.2.0\"));",
+  "new": "descriptor.impl_hash = Some(ContentHash::of_bytes(b\"ezsdr.sink.capture 1.0.0\"));",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_07_descriptor"

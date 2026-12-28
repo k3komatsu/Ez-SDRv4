@@ -1293,7 +1293,7 @@ fn mr_32_a_burst_records_its_waveform_length_and_hash() {
 fn input_mut(waveform: &mut WaveformRef) -> &mut InputRef {
     match waveform {
         WaveformRef::Input { artifact } => artifact,
-        WaveformRef::Generated { .. } => panic!("this burst names an input"),
+        _ => panic!("this burst names an input"),
     }
 }
 

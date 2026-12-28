@@ -2535,8 +2535,8 @@
    "id": "J270",
    "name": "the radio tree ignores the memory domain passed by its caller (MA-10)",
    "file": "crates/ezsdr-radio/src/channels.rs",
-   "old": "            memory_domains: vec![memory_domain],",
-   "new": "            memory_domains: vec![MemoryDomainId::local(0)],",
+   "old": "tree.memory_domains = vec![memory_domain];",
+   "new": "tree.memory_domains = vec![MemoryDomainId::local(0)];",
    "crate": "ezsdr-radio",
    "test_bin": "channels",
    "filter": "rm_29_the_layout_description_builds_the_stream_tree"
@@ -2545,8 +2545,8 @@
    "id": "J271",
    "name": "portless radio stream children inherit the device memory domain (MA-10)",
    "file": "crates/ezsdr-radio/src/channels.rs",
-   "old": "            memory_domains: Vec::new(),",
-   "new": "            memory_domains: vec![memory_domain],",
+   "old": "let stream = |direction: &str, k: usize, kind: &str| Resource::new(device.child(&format!(\"{direction}/s{k}\")).expect(\"a valid stream id\"), Namespace::parse(kind).expect(\"a radio stream kind\"));",
+   "new": "let stream = |direction: &str, k: usize, kind: &str| { let mut node = Resource::new(device.child(&format!(\"{direction}/s{k}\")).expect(\"a valid stream id\"), Namespace::parse(kind).expect(\"a radio stream kind\")); node.memory_domains = vec![memory_domain]; node };",
    "crate": "ezsdr-radio",
    "test_bin": "channels",
    "filter": "rm_29_the_layout_description_builds_the_stream_tree"
@@ -2598,8 +2598,8 @@
   "id": "J276",
   "name": "MockRadio declares a non-host domain on its Provider root (MA-10)",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "            tree: profile.tree(&id, HOST_MEMORY),",
-  "new": "            tree: profile.tree(&id, ezsdr_kernel::id::MemoryDomainId::local(1)),",
+  "old": "profile.tree(&id, HOST_MEMORY),",
+  "new": "profile.tree(&id, ezsdr_kernel::id::MemoryDomainId::local(1)),",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "mr_02_the_tree_has_the_radio_model_shape"
@@ -4015,8 +4015,8 @@
   "id": "P63",
   "name": "RM-29: one stream node per direction, not per channel",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "            children: (0..self.rx.len())\n                .map(|k| stream(\"rx\", k, RX_STREAM_KIND))",
-  "new": "            children: (0..1)\n                .map(|k| stream(\"rx\", k, RX_STREAM_KIND))",
+  "old": "tree.children = (0..self.rx.len()).map(|k| stream(\"rx\", k, RX_STREAM_KIND))",
+  "new": "tree.children = (0..1).map(|k| stream(\"rx\", k, RX_STREAM_KIND))",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "rm_29_the_layout_description_builds_the_stream_tree"
@@ -4186,8 +4186,8 @@
   "id": "P126",
   "name": "a receive block reports one channel whatever its stream holds",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "            channels,\n            direction: Direction::Rx,",
-  "new": "            channels: 1,\n            direction: Direction::Rx,",
+  "old": "let mut header = BlockHeader::new(TimePoint::new(domain, first), len, channels, Direction::Rx, channels::RxView::Cf32.contract());",
+  "new": "let mut header = BlockHeader::new(TimePoint::new(domain, first), len, channels, Direction::Rx, channels::RxView::Cf32.contract());\n        header.channels = 1;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "mr_13_a_stream_s_block_channels_follow_its_channel_set"
@@ -13471,8 +13471,8 @@
    "id": "N47S4-22",
    "name": "repeat sends its channel values after the burst it is meant to precede (EA-16, RM-21)",
    "file": "python/ezsdr/session.py",
-   "old": "        return self._submit_after(values, action, data)",
-   "new": "        result = self._submit_after([], action, data)\n        for key, value in values:\n            self._session._set(self._radio, key, value)\n        return result",
+   "old": "            return self._submit_after(values, action, data)",
+   "new": "            result = self._submit_after([], action, data)\n            for key, value in values:\n                self._session._set(self._radio, key, value)\n            return result",
    "python": "test_easy_api.EasyApi.test_ea_16_repeat_with_a_frequency_on_a_busy_stream_raises_and_sends_no_burst"
  },
  {
@@ -16713,8 +16713,8 @@
   "id": "C89-3-08",
   "name": "#89 (EA-16): after an abandon close() reads manifest.json before it waits for the server's exit",
   "file": "python/ezsdr/session.py",
-  "old": "            finally:\n                self._connection.close()\n",
-  "new": "            finally:\n                if not self._connection.abandoned:\n                    self._connection.close()\n",
+  "old": "            finally:\n                self._closed = True\n                self._connection.close()\n",
+  "new": "            finally:\n                self._closed = True\n                if not self._connection.abandoned:\n                    self._connection.close()\n",
   "old2": "                        raise failed from None\n",
   "new2": "                        raise failed from None\n            if self._connection.abandoned:\n                self._connection.close()\n",
   "python": "test_easy_api.DepartureClose.test_ea_16_close_after_an_abandon_sends_no_finish_and_reads_after_the_exit"
@@ -16723,8 +16723,8 @@
   "id": "C89-3-09",
   "name": "#89 (EA-16): after close()'s own finish failed it reads manifest.json before it waits for the server's exit (the old order)",
   "file": "python/ezsdr/session.py",
-  "old": "            finally:\n                self._connection.close()\n",
-  "new": "            finally:\n                if self._connection.abandoned:\n                    self._connection.close()\n",
+  "old": "            finally:\n                self._closed = True\n                self._connection.close()\n",
+  "new": "            finally:\n                self._closed = True\n                if self._connection.abandoned:\n                    self._connection.close()\n",
   "old2": "                        raise failed from None\n",
   "new2": "                        raise failed from None\n            if not self._connection.abandoned:\n                self._connection.close()\n",
   "python": "test_easy_api.DepartureClose.test_ea_16_close_reads_the_manifest_after_the_server_exited"
@@ -28864,8 +28864,8 @@
   "id": "N116-4",
   "name": "RM-19: a violated key records no `requested` (the asked value is dropped)",
   "file": "crates/ezsdr-radio/src/lib.rs",
-  "old": "requested: asked.get(key).cloned(),",
-  "new": "requested: None,",
+  "old": "violation.requested = asked.get(key).cloned();",
+  "new": "violation.requested = None;",
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_19_a_validate_violation_records_the_specs_value"
@@ -37289,8 +37289,8 @@
   "id": "N73S2-40",
   "name": "RS-52: the capture count declares an update class, so it can be set",
   "file": "crates/ezsdr-sink/src/lib.rs",
-  "old": "update_class: None,",
-  "new": "update_class: Some(ezsdr_kernel::module_api::UpdateClass::BlockBoundary),",
+  "old": "vocabulary.keys = vec![KeyDecl::new(Key::parse(CAPTURE_SAMPLES).expect(\"a valid Sink key\"), ValueKind::Int, false, CoercionPolicy::Reject, None)];",
+  "new": "vocabulary.keys = vec![KeyDecl::new(Key::parse(CAPTURE_SAMPLES).expect(\"a valid Sink key\"), ValueKind::Int, false, CoercionPolicy::Reject, None)];\n    vocabulary.keys[0].update_class = Some(ezsdr_kernel::module_api::UpdateClass::BlockBoundary);",
   "crate": "ezsdr-sink",
   "test_bin": "sink_vocabulary",
   "filter": "hd_06_vocabulary"
@@ -39716,8 +39716,8 @@
   "id": "N74S2-TREE-COUNT",
   "name": "#74 S2: only stream 0 declares its two ports",
   "file": "crates/ezsdr-radio/src/channels.rs",
-  "old": "ports: (0..self.rx.len())",
-  "new": "ports: (0..self.rx.len().min(1))",
+  "old": "tree.ports = (0..self.rx.len())",
+  "new": "tree.ports = (0..self.rx.len().min(1))",
   "crate": "ezsdr-radio",
   "test_bin": "channels",
   "filter": "n74_s2_the_tree_declares_both_views"
@@ -39896,8 +39896,8 @@
   "id": "N74S2-MOCK-CONTRACT",
   "name": "#74 S2: the sc16 block keeps the cf32 contract",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "contract: channels::RxView::Sc16.contract(), ..header",
-  "new": "contract: channels::RxView::Cf32.contract(), ..header",
+  "old": "header.contract = channels::RxView::Sc16.contract();",
+  "new": "header.contract = channels::RxView::Cf32.contract();",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
@@ -39916,8 +39916,8 @@
   "id": "N74S2-MOCK-HEADER-FLAGS",
   "name": "#74 S2: the sc16 block's header drops the gap flags",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "contract: channels::RxView::Sc16.contract(), ..header",
-  "new": "contract: channels::RxView::Sc16.contract(), flags: BlockFlags::NONE, ..header",
+  "old": "header.contract = channels::RxView::Sc16.contract();",
+  "new": "header.contract = channels::RxView::Sc16.contract(); header.flags = BlockFlags::NONE;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "n74_s2_an_overrun_is_the_same_gap_on_both_views_and_one_event"
@@ -39926,8 +39926,8 @@
   "id": "N74S2-MOCK-HEADER-LOST",
   "name": "#74 S2: the sc16 block's header drops `lost`",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "contract: channels::RxView::Sc16.contract(), ..header",
-  "new": "contract: channels::RxView::Sc16.contract(), lost: None, ..header",
+  "old": "header.contract = channels::RxView::Sc16.contract();",
+  "new": "header.contract = channels::RxView::Sc16.contract(); header.lost = None;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "n74_s2_an_overrun_is_the_same_gap_on_both_views_and_one_event"
@@ -39976,8 +39976,8 @@
   "id": "N74S2-MOCK-HEADER-TIME",
   "name": "#74 S2: the sc16 block's first_sample_time is one sample late",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "contract: channels::RxView::Sc16.contract(), ..header",
-  "new": "contract: channels::RxView::Sc16.contract(), first_sample_time: TimePoint::new(domain, first + 1), ..header",
+  "old": "header.contract = channels::RxView::Sc16.contract();",
+  "new": "header.contract = channels::RxView::Sc16.contract(); header.first_sample_time = TimePoint::new(domain, first + 1);",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "n74_s2_both_views_deliver_the_same_samples_on_the_mock"
@@ -40056,8 +40056,8 @@
   "id": "N74S2-UHD-HEADER-FLAGS",
   "name": "#74 S2: the sc16 block's header drops the gap flags (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "contract: RxView::Sc16.contract(), ..header",
-  "new": "contract: RxView::Sc16.contract(), flags: BlockFlags::NONE, ..header",
+  "old": "header.contract = RxView::Sc16.contract();",
+  "new": "header.contract = RxView::Sc16.contract(); header.flags = BlockFlags::NONE;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_n74_s2_a_gap_is_the_same_on_both_views_and_one_event"
@@ -40066,8 +40066,8 @@
   "id": "N74S2-UHD-HEADER-LOST",
   "name": "#74 S2: the sc16 block's header drops `lost` (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "contract: RxView::Sc16.contract(), ..header",
-  "new": "contract: RxView::Sc16.contract(), lost: None, ..header",
+  "old": "header.contract = RxView::Sc16.contract();",
+  "new": "header.contract = RxView::Sc16.contract(); header.lost = None;",
   "crate": "ezsdr-acceptance",
   "test_bin": "parity",
   "filter": "n74_s2_an_overrun_is_the_same_gap_on_both_views_on_both_providers"
@@ -40076,8 +40076,8 @@
   "id": "N74S2-UHD-HEADER-TIME",
   "name": "#74 S2: the sc16 block's first_sample_time is one sample late (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "contract: RxView::Sc16.contract(), ..header",
-  "new": "contract: RxView::Sc16.contract(), first_sample_time: header.first_sample_time.checked_add(ezsdr_kernel::time::Duration::new(header.first_sample_time.domain(), 1)).expect(\"one tick\"), ..header",
+  "old": "header.contract = RxView::Sc16.contract();",
+  "new": "header.contract = RxView::Sc16.contract(); header.first_sample_time = header.first_sample_time.checked_add(ezsdr_kernel::time::Duration::new(header.first_sample_time.domain(), 1)).expect(\"one tick\");",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_n74_s2_both_views_are_one_device_read"
@@ -40086,8 +40086,8 @@
   "id": "N74S2-UHD-CONTRACT",
   "name": "#74 S2: the sc16 block keeps the cf32 contract (UHD)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "contract: RxView::Sc16.contract(), ..header",
-  "new": "contract: RxView::Cf32.contract(), ..header",
+  "old": "header.contract = RxView::Sc16.contract();",
+  "new": "header.contract = RxView::Cf32.contract();",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_17_n74_s2_both_views_are_one_device_read"
@@ -42479,8 +42479,8 @@
  "id": "PD1-14",
  "name": "SC-34: the detector states Tx for a PDU decoded from reception",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
- "old": "direction: Direction::Rx",
- "new": "direction: Direction::Tx",
+ "old": "BlockHeader::new(heard, 2, 1, Direction::Rx,",
+ "new": "BlockHeader::new(heard, 2, 1, Direction::Tx,",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
  "filter": "sc_34_the_responder_receives_exactly_the_detectors_pdus_in_order"
@@ -42550,7 +42550,7 @@
  "name": "SC-34: the detector re-arms at a receive gap, as if the lost samples had been quiet",
  "file": "crates/ezsdr-acceptance/src/pdu_chain.rs",
  "old": "let first = header.first_sample_time;",
- "new": "let first = header.first_sample_time; if header.flags.contains(BlockFlags::GAP_BEFORE) { self.quiet = self.rearm; }",
+ "new": "let first = header.first_sample_time; if header.flags.contains(ezsdr_kernel::stream::BlockFlags::GAP_BEFORE) { self.quiet = self.rearm; }",
  "crate": "ezsdr-acceptance",
  "test_bin": "pdu_path",
  "filter": "sc_34_the_detector_counts_quiet_in_delivered_samples_across_a_receive_gap"
@@ -43325,8 +43325,8 @@
   "id": "PD2-36",
   "name": "SC-14: the reference producer makes every output block valid",
   "file": "crates/ezsdr-acceptance/src/stream_clock.rs",
-  "old": "valid: header.valid, flags, lost,",
-  "new": "valid: ChannelMask::full(1), flags, lost,",
+  "old": "out_header.valid = header.valid;",
+  "new": "out_header.valid = ezsdr_kernel::stream::ChannelMask::full(1);",
   "crate": "ezsdr-acceptance",
   "test_bin": "stream_clock",
   "filter": "sc_14_the_reference_producer_keeps_a_one_channel_inputs_validity_and_refuses_other_shapes"
@@ -43769,7 +43769,7 @@
   "test_bin": "mock_radio",
   "filter": "mr_32_a_burst_records_its_waveform_length_and_hash",
   "old": "waveform_hash: waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest),",
-  "new": "waveform_hash: match &waveform { ezsdr_kernel::event::WaveformRef::Generated { .. } => waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest), ezsdr_kernel::event::WaveformRef::Input { .. } => None },"
+  "new": "waveform_hash: match &waveform { ezsdr_kernel::event::WaveformRef::Generated { .. } => waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest), _ => None },"
  },
  {
   "id": "PE-34b",
@@ -43779,7 +43779,7 @@
   "test_bin": "fake",
   "filter": "ur_21_a_burst_records_its_waveform_length_and_hash",
   "old": "waveform_hash: waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest),",
-  "new": "waveform_hash: match &waveform { ezsdr_kernel::event::WaveformRef::Generated { .. } => waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest), ezsdr_kernel::event::WaveformRef::Input { .. } => None },"
+  "new": "waveform_hash: match &waveform { ezsdr_kernel::event::WaveformRef::Generated { .. } => waveform.hash().map(ezsdr_kernel::hash::ContentHash::digest), _ => None },"
  },
  {
   "id": "PE-35",
@@ -63463,8 +63463,8 @@
   "id": "RX4-119",
   "name": "a block without a gap carries another flag",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
-  "old": "rx_link::GAP_FLAGS } else { BlockFlags::NONE },",
-  "new": "rx_link::GAP_FLAGS } else { BlockFlags::RESTARTED },",
+  "old": "rx_link::GAP_FLAGS } else { BlockFlags::NONE };",
+  "new": "rx_link::GAP_FLAGS } else { BlockFlags::RESTARTED };",
   "crate": "ezsdr-acceptance",
   "test_bin": "parity",
   "filter": "rp_r_s1_"
@@ -64351,8 +64351,8 @@
   "id": "CTR-1",
   "name": "HD-16: a capture states no contract",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "contract: capture.contract.clone(),",
-  "new": "contract: None,",
+  "old": "artifact.contract = capture.contract.clone();",
+  "new": "artifact.contract = None;",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_16_every_capture_states_the_contract"
@@ -64361,8 +64361,8 @@
   "id": "CTR-2",
   "name": "HD-16: a capture states the other contract",
   "file": "crates/ezsdr-sink-capture/src/lib.rs",
-  "old": "contract: capture.contract.clone(),",
-  "new": "contract: capture.contract.as_ref().map(|c| DataContractId::parse(if c.as_str() == CF32_CONTRACT { SC16_CONTRACT } else { CF32_CONTRACT }).expect(\"a valid contract id\")),",
+  "old": "artifact.contract = capture.contract.clone();",
+  "new": "artifact.contract = capture.contract.as_ref().map(|c| DataContractId::parse(if c.as_str() == CF32_CONTRACT { SC16_CONTRACT } else { CF32_CONTRACT }).expect(\"a valid contract id\"));",
   "crate": "ezsdr-sink-capture",
   "test_bin": "sink_capture",
   "filter": "hd_16_every_capture_states_the_contract"
@@ -67676,8 +67676,8 @@
   "id": "LS13",
   "name": "EA-16: a plain receive start names an instant, so the radio tells it as late",
   "file": "python/ezsdr/session.py",
-  "old": "        entry = self._submit_after(values, action)\n        if samples is not None:",
-  "new": "        action[\"at\"] = action[\"at\"] or self._session.now\n        entry = self._submit_after(values, action)\n        if samples is not None:",
+  "old": "        try:\n            entry = self._submit_after(values, action)\n",
+  "new": "        action[\"at\"] = action[\"at\"] or self._session.now\n        try:\n            entry = self._submit_after(values, action)\n",
   "python": "test_telling.Mock.test_ea_16c_a_healthy_start_is_not_warned_of"
  },
  {
@@ -67817,5 +67817,139 @@
    "crate": "ezsdr-kernel",
    "test_bin": "module_api",
    "filter": "ma_36_a_descriptor_that_writes_kind_is_refused_as_an_unknown_field"
+ },
+ {
+   "id": "GT01",
+   "name": "OV-12c: ProviderInstance is closed again, so its members are frozen",
+   "file": "crates/ezsdr-kernel/src/module_api.rs",
+   "old": "#[cfg_attr(not(feature = \"testing\"), non_exhaustive)]\n#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]\n#[serde(deny_unknown_fields)]\npub struct ProviderInstance {",
+   "new": "#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]\n#[serde(deny_unknown_fields)]\npub struct ProviderInstance {",
+   "crate": "ezsdr-kernel",
+   "test_bin": "kernel_surface",
+   "filter": "ov_12c_what_a_minor_may_not_change_is_listed"
+ },
+ {
+   "id": "GT02",
+   "name": "MA-12, SB-44: a previewed value applied with no coercion listed is accepted",
+   "file": "crates/ezsdr-kernel/src/plan/prepare.rs",
+   "old": "if *applied == preview.applied && !report.coercions.iter().any(|c| c.key == *key) {",
+   "new": "if false {",
+   "crate": "ezsdr-kernel",
+   "test_bin": "spec_binding",
+   "filter": "sb_44_a_report_that_applies_a_previewed_value_and_lists_no_coercion_is_refused_at_prepare"
+ },
+ {
+   "id": "GT03",
+   "name": "MA-10: ProviderInstance::new drops the lead",
+   "file": "crates/ezsdr-kernel/src/module_api.rs",
+   "old": "id, module, profile, tree, fidelity, driving, min_command_lead, sections: BTreeMap::new()",
+   "new": "id, module, profile, tree, fidelity, driving, min_command_lead: None, sections: BTreeMap::new()",
+   "crate": "ezsdr-kernel",
+   "test_bin": "module_api",
+   "filter": "ma_10_a_constructor_keeps_what_it_is_given"
+ },
+ {
+   "id": "GT04",
+   "name": "RS-44: ArtifactRef::new drops the continuity",
+   "file": "crates/ezsdr-kernel/src/manifest.rs",
+   "old": "id, kind, uri, hash: None, size_bytes, contract: None, partial, marks: Vec::new(), continuity",
+   "new": "id, kind, uri, hash: None, size_bytes, contract: None, partial, marks: Vec::new(), continuity: Vec::new()",
+   "crate": "ezsdr-kernel",
+   "test_bin": "module_api",
+   "filter": "ma_10_a_constructor_keeps_what_it_is_given"
+ },
+ {
+   "id": "GT05",
+   "name": "a value applied beside the request needs no coercion",
+   "file": "crates/ezsdr-kernel/src/plan/matching.rs",
+   "old": "        if !told && !met {",
+   "new": "        if false && !told && !met {",
+   "crate": "ezsdr-kernel",
+   "test_bin": "spec_binding",
+   "filter": "sb_44_a_value_coerce_applies_beside_the_request"
+ },
+ {
+   "id": "GT06",
+   "name": "a coercion of the key lists any applied value",
+   "file": "crates/ezsdr-kernel/src/plan/matching.rs",
+   "old": "c.key == *key && c.applied == *value",
+   "new": "c.key == *key",
+   "crate": "ezsdr-kernel",
+   "test_bin": "spec_binding",
+   "filter": "sb_44_a_value_coerce_applies_beside_the_request"
+ },
+ {
+   "id": "GT07",
+   "name": "a key refused as untold is still previewed",
+   "file": "crates/ezsdr-kernel/src/plan/matching.rs",
+   "old": " && !untold.contains(&coercion.key)",
+   "new": "",
+   "crate": "ezsdr-kernel",
+   "test_bin": "spec_binding",
+   "filter": "sb_44_a_value_coerce_applies_beside_the_request"
+ },
+ {
+   "id": "PT-1",
+   "name": "EA-16: a value refused on a running stream does not name the calls",
+   "file": "python/ezsdr/session.py",
+   "old": "        if not found or (\"is streaming",
+   "new": "        if True or not found or (\"is streaming",
+   "python": "test_telling.Mock.test_ea_16_a_value_refused_on_a_running_stream_names_the_calls"
+ },
+ {
+   "id": "PT-2",
+   "name": "EA-16: a second repeat does not say what to do",
+   "file": "python/ezsdr/session.py",
+   "old": "\"overlaps an accepted booking\" in str(",
+   "new": "\"\" == str(",
+   "python": "test_telling.Mock.test_ea_16_a_second_repeat_names_stop_and_switch_where_the_radio_switches"
+ },
+ {
+   "id": "PT-3",
+   "name": "EA-17f: a timeout does not say what to do if the stream is stopped",
+   "file": "python/ezsdr/session.py",
+   "old": "return \". If the receive stream is stopped",
+   "new": "return \"\" and \". If the receive stream is stopped",
+   "python": "test_telling.Mock.test_ea_17f_a_timeout_says_what_to_do_if_the_stream_is_stopped"
+ },
+ {
+   "id": "PT-4",
+   "name": "EA-16: a use after close does not say the Session is closed",
+   "file": "python/ezsdr/session.py",
+   "old": "                self._closed = True\n",
+   "new": "                pass\n",
+   "python": "test_telling.Mock.test_ea_16_a_use_after_close_says_the_session_is_closed"
+ },
+ {
+   "id": "PT-5",
+   "name": "EA-16: a refused start on a streaming stream does not name stop",
+   "file": "python/ezsdr/session.py",
+   "old": "\"has a start without radio.rx.samples\" in str(",
+   "new": "\"\" == str(",
+   "python": "test_telling.Mock.test_ea_16_a_new_start_on_a_streaming_stream_names_stop"
+ },
+ {
+   "id": "PT-6",
+   "name": "EA-16: switch is named on a radio that refuses it",
+   "file": "python/ezsdr/session.py",
+   "old": ".get(\"tx\") is None:  # a Replay radio refuses a switch",
+   "new": ".get(\"tx\") != 0:  # a Replay radio refuses a switch",
+   "python": "test_telling.Mock.test_ea_16_a_second_repeat_names_stop_and_switch_where_the_radio_switches"
+ },
+ {
+   "id": "PT-7",
+   "name": "EA-16: a text says sdr when the Session has two radios",
+   "file": "python/ezsdr/session.py",
+   "old": "\"sdr\" if len(radios) == 1 else",
+   "new": "\"sdr\" if radio == \"radio\" else",
+   "python": "test_telling.Mock.test_ea_16_a_refusal_names_the_user_s_stream_and_radio"
+ },
+ {
+   "id": "PT-8",
+   "name": "EA-16: close hides the interrupt's text",
+   "file": "python/ezsdr/session.py",
+   "old": "if self._closed and not self._connection._interrupted:",
+   "new": "if self._closed:",
+   "python": "test_telling.Mock.test_ea_16_close_after_an_interrupt_keeps_the_interrupt_s_text"
  }
 ]
