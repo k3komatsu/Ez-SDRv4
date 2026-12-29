@@ -60,19 +60,22 @@ STAGE_HINT = (
 class EzsdrWarning(UserWarning):
     """Something was done, but not as asked: the base of every warning of this package (EA-16c). Read the text for what to do.
     ``warnings.filterwarnings("error", category=ezsdr.EzsdrWarning)`` turns them into exceptions. ``artifact`` is the capture that was not yet read when a
-    ``capture``, ``result`` or ``pieces`` gave the warning (``sdr.pieces(w.artifact)`` reads it), ``result`` the ``RunResult`` of ``run``; each else ``None``.
+    ``capture``, ``result`` or ``pieces`` gave the warning (``sdr.pieces(w.artifact)`` reads it), ``result`` the ``RunResult`` of ``run``, ``samples`` what the call
+    would have returned, for the warning of samples at full scale, which only reading them shows; each else ``None``.
 
-    Turned into an exception, a warning leaves the Session usable: ``capture`` and ``result`` have not read the capture; ``pieces`` has not either; ``sleep`` and
+    Turned into an exception, a warning leaves the Session usable: ``capture``, ``result`` and ``pieces`` have not read the capture, except for the warning of
+    samples at full scale, whose ``samples`` holds what was read; ``sleep`` and
     ``wait_until`` have advanced the Run; ``wait_for`` returns the same event next time; ``set`` and assignment have taken effect; a ``CoercionWarning`` of ``start``,
     ``repeat`` or ``send`` has started nothing and set their values back; a clipping ``TransmitWarning`` of ``repeat``, ``send``, ``switch`` or ``waveform`` has sent
     nothing; a warning of an earlier event, given by a call that waited, comes after that call's effect (the signal plays or has stopped, the stream receives, and
     the values stay); ``connect`` has ended its server; ``close`` has ended the Session and a
     further ``close()`` gives the rest; ``run`` raises it with ``w.result``. Warnings still pending are given by the next such call."""
 
-    def __init__(self, message: str, artifact: Optional[dict] = None, result: Any = None):
+    def __init__(self, message: str, artifact: Optional[dict] = None, result: Any = None, samples: Any = None):
         super().__init__(message)
         self.artifact = artifact
         self.result = result
+        self.samples = samples
 
 
 class CoercionWarning(EzsdrWarning):
@@ -354,6 +357,31 @@ def _clipping(data: bytes) -> None:
         _warn(TransmitWarning(f"{over} of {len(codes)} samples are beyond full scale 1 (largest {float(np.abs(raw).max()):.6g}) and will be clipped: scale x"))
 
 
+def _full_scale(pieces: List["Piece"], given: Any) -> None:
+    """Warns when a validly received sample of the sc16 ``pieces`` is at full scale in I or Q (EA-16h). ``given`` is what the call returns: an error filter would lose it,
+    since a capture in memory is read once."""
+    rail = np.float32(32767) * SC16_STEP
+    over = total = 0
+    rows, several = set(), False
+    for piece in pieces:
+        array = np.atleast_2d(piece.samples)
+        several = several or len(array) > 1
+        for c, (row, invalid) in enumerate(zip(array, piece.invalid)):
+            total += len(row) - sum(end - begin for begin, end in invalid)
+            raw = np.ascontiguousarray(row).view(np.float32)
+            if not raw.size or (raw.max() < rail and raw.min() > -rail):  # no copy for a capture in range
+                continue
+            at_rail = (np.abs(raw.reshape(-1, 2)) >= rail).any(axis=1)
+            for begin, end in invalid:  # not received samples: the bytes there mean nothing
+                at_rail[begin:end] = False
+            if at_rail.any():
+                over += int(at_rail.sum())
+                rows.add(c)
+    if over:
+        where = f" (row {', '.join(map(str, sorted(rows)))})" if several else ""
+        _warn(EzsdrWarning(f"{over} of {total} received samples{where} are at full scale 1 in I or Q and are probably clipped: lower the receive gain or the level at the input", samples=given))
+
+
 def _violation_text(violation: dict) -> str:
     """The Kernel's own wording of a refusal (KC-7): ``<check>: <key> = <requested>: <reason>``."""
     parts = [violation["check"]]
@@ -506,6 +534,12 @@ def _front(n: int, rate: Fraction) -> int:
     return max(n, 4) + max(3, math.ceil(rate * 15 / 10**6)) if n <= 32 else n + 4
 
 
+def _is_instant(at: Any) -> None:
+    """``Error`` unless ``at`` is ``None`` or a ``TimePoint`` document: a number of seconds is the likely mistake (EA-16)."""
+    if at is not None and not (isinstance(at, dict) and "domain" in at and "ticks" in at):
+        raise Error(f"EA-16: an instant is what sdr.after(seconds) returns, e.g. at=sdr.after(0.05), not {at!r}")
+
+
 def _is_bool(wait: Any) -> None:
     """``Error`` unless ``wait`` is a ``bool``: a string or a number would be taken for one, silently (EA-16i)."""
     if not isinstance(wait, bool):
@@ -552,6 +586,8 @@ def _cf32(x: Any) -> Tuple[int, bytes]:
     array = np.asarray(x)
     if array.ndim not in (1, 2):
         raise Error("a waveform is a 1-D array or a (channels, n) array")
+    if not array.size:
+        raise Error("EA-16: the waveform is empty: it holds no sample")
     with np.errstate(over="ignore"):
         cast = np.ascontiguousarray(array.T).astype("<c8")
     if not np.isfinite(cast).all():
@@ -916,7 +952,7 @@ class _Stream(_Strict):
             _admitted(entry)
         except RunEnded:
             raise
-        except Exception:  # a refusal, or an `at` that is no TimePoint
+        except Exception:  # a refusal, or an `at` the server cannot read
             set_back()
             raise
         session._starts[entry["outcome"]["dispatched"][0]] = (session._stream_call(self._radio, self._direction, self._number), self._direction)
@@ -1252,6 +1288,8 @@ class Tx(_Stream):
 
     def _check_channels(self, channels: int) -> None:
         assigned = len(self.channels)
+        if not assigned:
+            raise Error(f"EA-16: tx stream s{self._number} holds no channel; give connect(tx=...) the channels it uses")
         if assigned != channels:
             raise Error(f"EA-16: transmit stream s{self._number} has {assigned} channels, waveform has {channels}")
 
@@ -1293,6 +1331,7 @@ class Tx(_Stream):
         _is_bool(wait)
         channels, data = _cf32(x)
         self._check_channels(channels)
+        _is_instant(at)
         values = self._channel_values(given)
         _clipping(data)
         at = at if at is not None else self._session._aligned
@@ -1359,7 +1398,13 @@ class Tx(_Stream):
             "at": self._session._aligned,
             "params": {"radio.tx.start": "switch"},
         }
-        entry, start = self._submit_after([], action, data, wait)
+        try:
+            entry, start = self._submit_after([], action, data, wait)
+        except Rejected as refused:
+            if refused.event is not None and "needs a playing repeat" in str(refused.event["payload"].get("reason")):
+                call = self._session._stream_call(self._radio, "tx", self._number)
+                _plain_first(refused, f"{call}.switch(x) replaces a repeat that is playing, and none is, or another switch is still to come: {call}.repeat(x) starts one")
+            raise
         if start:
             self._session._await_start(start)
         return entry
@@ -1457,7 +1502,10 @@ class _Readers:
         _check_length(artifact, n * channels * bps, int(artifact["size_bytes"]), bps)  # before `read`, as `_pieces` does: a capture in memory is not consumed by it
         out = None if channels == 1 and bps == CF32_BYTES else np.empty((channels, n), dtype=np.complex64)
         rows = samples(self._read_into(artifact), artifact, out)
-        return rows[0] if bare and channels == 1 else rows
+        given = rows[0] if bare and channels == 1 else rows
+        if bps == SC16_BYTES:  # the wire's own codes; a cf32 view may be a component's, which has no full scale
+            _full_scale([Piece({}, rows, [[]] * channels)], given)
+        return given
 
     def read(self, artifact: Any) -> bytes:
         """The bytes of an artifact (an ``ArtifactRef`` document or its URI) this Run produced. A ``file://`` artifact
@@ -1493,6 +1541,8 @@ class _Readers:
                 marks.append(walks[(id(m), c)].invalid(begin, end))
             rows = flat.T if out is None else out
             pieces.append(Piece({**m["first"], "ticks": begin}, rows[0] if bare and channels == 1 else rows, marks))
+        if bps == SC16_BYTES:
+            _full_scale(pieces, pieces)
         return pieces
 
 
@@ -1871,7 +1921,8 @@ class Session(_Strict, _Readers):
 
     def _refuse_passed(self, at: Any, capture: bool = False) -> None:
         """``Error`` before anything is sent when ``at`` is before the instant of the last reply (EA-17j). An instant this client cannot place on the primary root goes to the server."""
-        if not (isinstance(at, dict) and "domain" in at and type(at.get("ticks")) is int):
+        _is_instant(at)
+        if at is None or type(at["ticks"]) is not int:
             return
         tick = _placed(at, self._root, self._clock)
         if tick is None:
@@ -1932,6 +1983,7 @@ class Session(_Strict, _Readers):
     def _request(self, recorder: str, channels: Optional[int], n: int, at: Optional[dict], keep: bool) -> CaptureRequest:
         """Sends the capture request of ``n`` samples to ``recorder`` (EA-17); ``channels`` is its stream's, when known, for the memory check."""
         at = at if at is not None else self._aligned
+        _is_instant(at)
         # Only samples straight from a host radio are gone once their instant has passed: a receive Replay radio's recording and a component's output can still come (EA-17j).
         source = (((self._bindings.get(recorder) or {}).get("feed") or {}).get("port") or {}).get("component")
         if any(k.startswith("radio.") for k in self._connected_effective.get(source, {})) and ((self._envelopes.get(source) or {}).get("replay") or {}).get("rx") is None:
@@ -2162,6 +2214,7 @@ class Session(_Strict, _Readers):
         _is_bool(wait)
         if at is None:
             raise Error("EA-16: aligned takes the instant its calls share, e.g. sdr.aligned(sdr.after(0.05))")
+        _is_instant(at)
         if self._aligned is not None:
             raise Error("EA-16: aligned blocks do not nest")
         self._aligned, self._block = copy.deepcopy(at), [] if wait else None
@@ -2214,6 +2267,7 @@ class Session(_Strict, _Readers):
         it stands at (EA-16, VE-6). An exception that ends the call while it waits
         (``KeyboardInterrupt`` included) ends the Session, as ``close`` says. Refused inside ``aligned``."""
         self._refuse_waiting("wait_until")
+        _is_instant(t)
         now = self._call({"op": "advance", "to": t})[0]["now"]
         self._tell()
         return now
@@ -2284,6 +2338,7 @@ class Session(_Strict, _Readers):
         no parameter: ask for one with ``capture`` or ``request``.
         ``aligned()`` does not fill it in, and ``set`` is refused inside its block: it acts at the call."""
         self._refuse_timeless("set")
+        _is_instant(at)
         entry = self._set(target, key, value, at)
         radio = _target(target).get("resource", "radio")
         for warning in _coercion_warnings(radio, entry["outcome"].get("coercions", []), self._policies):

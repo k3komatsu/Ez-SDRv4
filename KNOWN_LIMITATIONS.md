@@ -424,11 +424,11 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Status:** Ceiling (read once and chunked accounting, owner 2026-12-03). The memory figures are INFERRED beyond the measured shape (one run, one device, 100-sample captures). If the server cannot start its memory refill thread, the recorder allocates its own memory instead; captures are unchanged but slower to write, and nothing reports it.
 
 ### KL-72 What Python does not warn of
-- **Symptom:** a script ran with no warning although: a component's transmit burst was clipped; a capture a Spec scheduled started after its instant; an underflow or late report arrived after the last wait's reply and no further call waited before `close()` ended on an exception; a pause already told began before a later capture, which is not told again; or a body past the record bound (KL-48) was only counted.
+- **Symptom:** a script ran with no warning although: a component's transmit burst was clipped; a receiver was overloaded without its samples reaching full scale (a strong signal outside the band saturates the ADC, and the filters behind it lower the level: INFERRED for the USRP), or a recorder fed from the `cf32` view held clipped samples; a capture a Spec scheduled started after its instant; an underflow or late report arrived after the last wait's reply and no further call waited before `close()` ended on an exception; a pause already told began before a later capture, which is not told again; or a body past the record bound (KL-48) was only counted.
 - **Told twice:** a late `rx.start(at=t, wait=False)` followed by a `request` at the same `t` (or the two in one `aligned` block) raises `CaptureGap`, and the next waiting call still warns of the late start.
 - **When:** every radio. A warning gives its instants and, for a capture's call, the capture's own span; it does not say that samples of that capture were lost.
-- **Workaround:** read the Manifest (`sdr.manifest`, `result.manifest`): its `events`, `counters`, the artifacts' continuity and the radio's `stats` (`tx_clipped`).
-- **Evidence:** EA-16d, EA-16f (`design/16-easy-api.md`); [note 42](plan/maintenance/42-what-python-tells.md).
+- **Workaround:** read the Manifest (`sdr.manifest`, `result.manifest`): its `events`, `counters`, the artifacts' continuity and the radio's `stats` (`tx_clipped`, and on MockRadio `rx_clipped`).
+- **Evidence:** EA-16d, EA-16f, EA-16h (`design/16-easy-api.md`); [note 42](plan/maintenance/42-what-python-tells.md).
 - **Status:** Ceiling (owner, 2026-12-27).
 
 ## Specs, BindingProfiles and records

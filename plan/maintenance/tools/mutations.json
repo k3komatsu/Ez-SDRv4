@@ -2055,6 +2055,134 @@
   "filter": "ur_26_a_start_and_a_loss_in_every_order"
  },
  {
+  "id": "LTX-1",
+  "name": "EA-16: a switch with nothing playing does not say what to do",
+  "file": "python/ezsdr/session.py",
+  "old": "if refused.event is not None and \"needs a playing repeat\" in str(refused.event[\"payload\"].get(\"reason\")):",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_transmit_call_that_has_nothing_to_act_on_says_what_to_do"
+ },
+ {
+  "id": "LTX-2",
+  "name": "EA-16: a transmit with no channel only counts channels",
+  "file": "python/ezsdr/session.py",
+  "old": "if not assigned:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_transmit_call_that_has_nothing_to_act_on_says_what_to_do"
+ },
+ {
+  "id": "LTX-3",
+  "name": "EA-16: a transmit's at that is a number goes to the server",
+  "file": "python/ezsdr/session.py",
+  "old": "_is_instant(at)\n        values = self._channel_values(given)",
+  "new": "values = self._channel_values(given)",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named"
+ },
+ {
+  "id": "LTX-4",
+  "name": "EA-17j: a capture's or start's at that is a number goes to the server",
+  "file": "python/ezsdr/session.py",
+  "old": "_is_instant(at)\n        if at is None or type(at[\"ticks\"]) is not int:",
+  "new": "if not isinstance(at, dict) or type(at[\"ticks\"]) is not int:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named"
+ },
+ {
+  "id": "LTX-5",
+  "name": "EA-16: an empty waveform goes to the server",
+  "file": "python/ezsdr/session.py",
+  "old": "if not array.size:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named"
+ },
+ {
+  "id": "LTX-6",
+  "name": "EA-16h: a capture at full scale is not warned of",
+  "file": "python/ezsdr/session.py",
+  "old": "            _full_scale([Piece({}, rows, [[]] * channels)], given)",
+  "new": "            pass",
+  "python": "test_easy_api.EasyApi.test_ea_16h_received_samples_at_full_scale_are_warned_of"
+ },
+ {
+  "id": "LTX-7",
+  "name": "EA-16h: pieces at full scale are not warned of",
+  "file": "python/ezsdr/session.py",
+  "old": "            _full_scale(pieces, pieces)",
+  "new": "            pass",
+  "python": "test_easy_api.EasyApi.test_ea_16h_received_samples_at_full_scale_are_warned_of"
+ },
+ {
+  "id": "LTX-8",
+  "name": "EA-16h: the warning of a capture in memory loses it",
+  "file": "python/ezsdr/session.py",
+  "old": "at the input\", samples=given))",
+  "new": "at the input\"))",
+  "python": "test_easy_api.EasyApi.test_ea_16h_received_samples_at_full_scale_are_warned_of"
+ },
+ {
+  "id": "LTX-9",
+  "name": "EA-16h: the negative rail is not judged",
+  "file": "python/ezsdr/session.py",
+  "old": "and raw.min() > -rail",
+  "new": "",
+  "python": "test_capture_memory.WholeCapture.test_ea_16h_full_scale_is_judged_by_code_view_and_validity"
+ },
+ {
+  "id": "LTX-10",
+  "name": "EA-16h: a code below full scale counts",
+  "file": "python/ezsdr/session.py",
+  "old": "rail = np.float32(32767) * SC16_STEP",
+  "new": "rail = np.float32(32766) * SC16_STEP",
+  "python": "test_capture_memory.WholeCapture.test_ea_16h_full_scale_is_judged_by_code_view_and_validity"
+ },
+ {
+  "id": "LTX-11",
+  "name": "EA-16h: samples a channel did not receive count",
+  "file": "python/ezsdr/session.py",
+  "old": "                at_rail[begin:end] = False",
+  "new": "                pass",
+  "python": "test_capture_memory.WholeCapture.test_ea_16h_full_scale_is_judged_by_code_view_and_validity"
+ },
+ {
+  "id": "LTX-12",
+  "name": "EA-16h: a cf32 capture is judged",
+  "file": "python/ezsdr/session.py",
+  "old": "if bps == SC16_BYTES:  # the wire's own codes",
+  "new": "if True:  # the wire's own codes",
+  "python": "test_capture_memory.WholeCapture.test_ea_16h_full_scale_is_judged_by_code_view_and_validity"
+ },
+ {
+  "id": "LTX-13",
+  "name": "EA-16: a Replay radio's request with a number for an instant goes to the server",
+  "file": "python/ezsdr/session.py",
+  "old": "        _is_instant(at)\n        # Only samples",
+  "new": "        # Only samples",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named"
+ },
+ {
+  "id": "LTX-14",
+  "name": "EA-16: wait_until with a number goes to the server",
+  "file": "python/ezsdr/session.py",
+  "old": "        _is_instant(t)\n",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named"
+ },
+ {
+  "id": "LTX-15",
+  "name": "EA-16: set with a number for an instant goes to the server",
+  "file": "python/ezsdr/session.py",
+  "old": "        self._refuse_timeless(\"set\")\n        _is_instant(at)\n",
+  "new": "        self._refuse_timeless(\"set\")\n",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named"
+ },
+ {
+  "id": "LTX-16",
+  "name": "EA-16h: a cf32 capture's pieces are judged",
+  "file": "python/ezsdr/session.py",
+  "old": "        if bps == SC16_BYTES:\n            _full_scale(pieces, pieces)",
+  "new": "        if True:\n            _full_scale(pieces, pieces)",
+  "python": "test_capture_memory.WholeCapture.test_ea_16h_full_scale_is_judged_by_code_view_and_validity"
+ },
+ {
   "id": "SPR-1",
   "name": "RunResult.capture ignores its index",
   "file": "python/ezsdr/session.py",
@@ -40508,8 +40636,8 @@
   "id": "N74S4-ONE-SC16-AXIS",
   "name": "#74 S4: one channel of the sc16 view keeps its channel axis",
   "file": "python/ezsdr/session.py",
-  "old": "return rows[0] if bare and channels == 1 else rows",
-  "new": "return rows",
+  "old": "given = rows[0] if bare and channels == 1 else rows",
+  "new": "given = rows",
   "python": "test_easy_api.ClientSays.test_ea_17_a_list_gives_rows_and_a_bare_channel_gives_one"
  },
  {
@@ -64982,7 +65110,7 @@
   "filter": "rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one"
  },
   {"id": "PY-B5", "name": "EA-10a: channels out of ascending order are taken", "file": "crates/ezsdr-server/src/initial.rs", "old": "if order.iter().enumerate().all(|(place, &i)| place == i) {", "new": "if true {", "crate": "ezsdr-server", "test_bin": "protocol", "filter": "ea_10a_channels_out_of_order_are_refused_before_a_directory_or_a_device"},
-  {"id": "PY-B10-LIST", "name": "EA-17: a stream asked for with a list loses its channel axis", "file": "python/ezsdr/session.py", "old": "return rows[0] if bare and channels == 1 else rows", "new": "return rows[0] if channels == 1 else rows", "python": "test_easy_api.ClientSays.test_ea_17_a_list_gives_rows_and_a_bare_channel_gives_one"},
+  {"id": "PY-B10-LIST", "name": "EA-17: a stream asked for with a list loses its channel axis", "file": "python/ezsdr/session.py", "old": "given = rows[0] if bare and channels == 1 else rows", "new": "given = rows[0] if channels == 1 else rows", "python": "test_easy_api.ClientSays.test_ea_17_a_list_gives_rows_and_a_bare_channel_gives_one"},
   {"id": "PY-B20", "name": "EA-16: a call after Ctrl-C does not say why", "file": "python/ezsdr/_client.py", "old": "self._interrupted = isinstance(error, KeyboardInterrupt)", "new": "self._interrupted = False", "python": "test_easy_api.ClientSays.test_ea_16_a_call_after_ctrl_c_says_so"},
   {"id": "PY-D7", "name": "EA-16: an assignment without effect is taken", "file": "python/ezsdr/session.py", "old": "        known = _SPELLINGS.get(name, name)\n", "new": "        return object.__setattr__(self, name, value)\n        known = _SPELLINGS.get(name, name)\n", "python": "test_easy_api.ClientSays.test_ea_16_an_assignment_without_effect_raises"},
   {"id": "PY-D8-COUNT", "name": "EA-16: a fraction of a sample is cut", "file": "python/ezsdr/session.py", "old": "and value == int(value))", "new": "and True)", "python": "test_easy_api.ClientSays.test_ea_16_a_sample_count_is_a_whole_number"},
@@ -65554,7 +65682,7 @@
   "id": "A11-25",
   "name": "D20: only a refusal sets the values back, not a bad `at`",
   "file": "python/ezsdr/session.py",
-  "old": "        except Exception:  # a refusal, or an `at` that is no TimePoint",
+  "old": "        except Exception:  # a refusal, or an `at` the server cannot read",
   "new": "        except Rejected:",
   "python": "test_easy_api.EasyApi.test_ea_16_a_refused_start_or_repeat_puts_the_values_back"
  },
@@ -70344,8 +70472,8 @@
    "id": "N44-4b-20",
    "name": "EA-16i/17j: the block's instant is not judged for a capture",
    "file": "python/ezsdr/session.py",
-   "old": "at = at if at is not None else self._aligned\n        # Only",
-   "new": "at = at\n        # Only",
+   "old": "at = at if at is not None else self._aligned\n        _is_instant(at)\n        # Only",
+   "new": "at = at\n        _is_instant(at)\n        # Only",
    "python": "test_easy_api.EasyApi.test_ea_17j_a_passed_instant"
  },
  {
@@ -70532,8 +70660,8 @@
    "id": "N44-4b-31",
    "name": "EA-16i: a bool is judged as ticks",
    "file": "python/ezsdr/session.py",
-   "old": "type(at.get(\"ticks\")) is int",
-   "new": "isinstance(at.get(\"ticks\"), int)",
+   "old": "type(at[\"ticks\"]) is not int",
+   "new": "not isinstance(at[\"ticks\"], int)",
    "python": "test_easy_api.EasyApi.test_ea_17j_a_passed_instant"
  },
  {

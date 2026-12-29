@@ -18,7 +18,9 @@ See [python/examples/README.md](python/examples/README.md) for runnable examples
 
 ## The first five minutes
 
-Without a profile the radio is simulated, and its default channel is a cable from transmit channel 0 to receive channel 0: 0 dB, no noise, 45 samples late at any sample rate (the default is 1 MS/s). No other receive channel hears anything. A `sim.channel` section you write yourself replaces that whole channel: one without `couplings` has no cable, only its noise. A fault's `at_ns` counts from the start of the Run (`connect` returns about 1 ms after it), and at 1 MS/s one `rx_overflow` loses about 145 ms. The gains of both ends apply (0 dB unless set), and full scale is 1.
+Without a profile the radio is simulated, and its default channel is a cable from transmit channel 0 to receive channel 0: 0 dB, no noise, 45 samples late at any sample rate (the default is 1 MS/s). No other receive channel hears anything. A `sim.channel` section you write yourself replaces that whole channel: one without `couplings` has no cable, only its noise. A fault's `at_ns` counts from the start of the Run (`connect` returns about 1 ms after it), and at 1 MS/s one `rx_overflow` loses about 145 ms. The gains of both ends apply (0 dB unless set), and full scale is 1. A capture with samples at full scale warns: lower the receive gain. No warning does not prove that a real receiver was not overloaded (KL-72).
+
+The path also turns the carrier's phase by an arbitrary angle, as on a USRP, and each receive restart changes it: estimate the phase from the data, and do not expect `y` to equal `x`. A frequency is 1 GHz unless set. Set a rate with a stream: `rx={0: ezsdr.Stream(0, sample_rate=10e6)}`.
 
 ### When a call returns
 
@@ -30,7 +32,7 @@ A call returns when what you asked for has happened and, on a short cable, has r
 | `sdr.tx.send(x)` | when the last sample is out. `x` is sent once |
 | `sdr.tx.stop()` | when nothing more comes out. It cuts inside a period and cancels what was booked |
 | `sdr.rx.start()` | when the stream receives. A running one must be stopped first |
-| `sdr.rx.start(samples=n)` | just before the first of its `n` samples. Then the stream stops by itself |
+| `sdr.rx.start(samples=n)` | just before the first of its `n` samples, of which the first 24 at most are zeros while the filters settle (KL-47). Then the stream stops by itself |
 | `sdr.rx.stop()` | at once. Nothing is received until the next start; one booked for later stays booked |
 | `sdr.rx.capture(n)` | with the next `n` samples, counted from the call. `CaptureTimeout` if the stream is stopped or stops too early |
 | `sdr.rx.request(n)` | at once. It takes the same samples; `sdr.rx.result(r)` waits for them |
@@ -58,7 +60,7 @@ Without `at`, an idle transmit stream starts about 5 ms after the call, and `rx.
 
 #### Naming an instant: `at=`
 
-`repeat`, `send`, `rx.start`, `capture` and `request` take `at=t`. A `t` that has passed is an error (except for a capture on a receive Replay radio or behind a component, whose samples can still come). `sdr.tx.repeat(x, at=t)` returns after `t`, so the next line cannot use `t` again: use a block. Name an instant ahead with `sdr.after(seconds)`, not `sdr.now`.
+`repeat`, `send`, `rx.start`, `capture` and `request` take `at=t`. A `t` that has passed is an error (except for a capture on a receive Replay radio or behind a component, whose samples can still come). `sdr.tx.repeat(x, at=t)` returns after `t`, so the next line cannot use `t` again: use a block. Name an instant ahead with `sdr.after(seconds)`, not `sdr.now`: the simulator's time stands still between calls and may still take it, a USRP does not.
 
 #### Changing a value
 
@@ -75,13 +77,47 @@ with ezsdr.connect(rx={0: 0}, tx={0: 0}) as sdr:
 ```
 For a receive gain it is `sdr.rx.stop()`, then `sdr.rx.start(gain={0: g})`.
 
+#### Noise and other channels
+
+The simulated channel is part of a **profile**, the document that says which radio, recorder and channel a Session uses. Take the one `connect` uses, change it and give it back:
+
+```python
+import ezsdr, numpy as np
+with ezsdr.connect() as sdr:
+    profile = sdr.profile
+profile["environment"]["sim.channel"] = {
+    "couplings": [{"tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": -10, "delay_ns": 0}],
+    "noise_dbfs_at_0db_gain": {"radio": -40},
+}
+with ezsdr.connect(profile, rx={0: 0}, tx={0: 0}) as sdr:
+    print(np.std(sdr.rx.capture(10000)))        # about 0.01: noise of -40 dB, no signal yet
+```
+The noise comes from a seed (`sim.seed`): two Sessions hear the same noise. [env/gaps.json](python/examples/env/gaps.json) shows a fault.
+
+#### Keeping a recording
+
+`np.save` keeps the array. `sdr.rx.capture(n, keep=True)` also leaves a SigMF file (16-bit I and Q, not `complex64`) in the Session's directory, `sdr.dir` (a profile you give names its own: one taken from an earlier Session, that Session's); the Manifest names it:
+
+```python
+import json, ezsdr
+from pathlib import Path
+with ezsdr.connect(rx={0: 0}) as sdr:
+    sdr.rx.capture(1000, keep=True)
+artifact = json.load(open(sdr.manifest_path))["artifacts"]["rec"][0]
+y = ezsdr.samples(Path(artifact["uri"].removeprefix("file://")).read_bytes(), artifact)   # (channels, n)
+```
+
+#### An experiment as a document
+
+`ezsdr.run` runs an experiment written as one document, a Spec, with everything that happens in it on a schedule: [scheduled_run.py](python/examples/scheduled_run.py).
+
 #### Receive Replay
 
 A radio connected with receive Replay (it records into its own memory and reads out afterwards) receives nothing by itself. `sdr.rx.start(samples=n)` records, and `sdr.rx.capture(n)` reads that recording. Ask before the recording begins: on the next line, or with `request` in the same block. A `capture` that comes after a call that waited (`send`, `sleep`) raises `CaptureTimeout`.
 
 ### Instants, streams and errors
 
-An instant (`sdr.now`, `sdr.after(s)`) is a dict, `{"domain": ..., "ticks": n}`. The tick rate is in the Manifest, which exists only after the `with` block (`sdr.manifest` is `None` inside it):
+An instant (`sdr.now`, `sdr.after(s)`) is a dict, `{"domain": ..., "ticks": n}`. The tick rate is in the Manifest, which exists only after the `with` block (`sdr.manifest` is `None` inside it). A piece's `start` (`sdr.pieces`) is on another clock, which counts the samples of one receive start: do not subtract one from the other.
 
 ```python
 import ezsdr

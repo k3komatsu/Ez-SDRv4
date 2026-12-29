@@ -1156,6 +1156,7 @@ class Mock(unittest.TestCase):
                                         "RM-21: the transmit stream is repeating; send Stop, then the value once the in-flight window has passed"]),
             ("has a start without radio.rx.samples", ["RM-21: stream {stream} has a start without radio.rx.samples running or booked; send Stop at or after that start's origin, then start_rx"]),
             ("overlaps an accepted booking", ["MR-16: burst overlaps an accepted booking", "UR-21: the burst overlaps an accepted booking", "UR-21: the moved start overlaps an accepted booking"]),
+            ("needs a playing repeat", ["MR-16: a repeat switch needs a playing repeat and no pending switch", "UR-21: a repeat switch needs a playing repeat and no pending switch"]),
         ):
             found = {text for source in sources for text in re.findall(rf'"((?:RM|MR|UR)-\d+: [^"]*{re.escape(phrase)}[^"]*)"', source)}
             self.assertEqual(sorted(found), refusals)

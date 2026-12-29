@@ -14,8 +14,10 @@ import shutil
 import sys
 import tempfile
 import time
+import types
 import unittest
 import unittest.mock
+import warnings
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -635,6 +637,55 @@ class WholeCapture(unittest.TestCase):
                 self.assertIn(f"EA-17: capture_1 {reason.split(' (')[0]}", str(raised.exception))
                 self.assertIn("sdr.pieces(e.artifact)", str(raised.exception))
                 self.assertIn("result.pieces(e.artifact)", str(raised.exception), "`samples` does not know which reader owns the artifact: it names both")
+
+    def test_ea_16h_full_scale_is_judged_by_code_view_and_validity(self) -> None:
+        class Held(ezsdr.session._Readers):
+            data = b""
+
+            def _read_into(self, artifact: dict) -> bytearray:
+                return bytearray(self.data)
+
+        def read(call: object, data: bytes) -> tuple:
+            held = Held()
+            held.data = data
+            with warnings.catch_warnings(record=True) as given:
+                warnings.simplefilter("always")
+                got = call(held)
+            return got, [w.message for w in given]
+
+        whole = piece_artifact([clean_map()], 20, contract="ezsdr.stream.sc16")
+        for code, warned in ((32766, False), (32767, True), (-32766, False), (-32767, True), (-32768, True)):
+            for place in (4, 5):  # I and Q of sample 2
+                codes = np.zeros(10, "<i2")
+                codes[place] = code
+                got, told = read(lambda held: held._read_capture(whole, bare=True), codes.tobytes())
+                self.assertEqual([str(m).split(" are at")[0] for m in told], ["1 of 5 received samples"] if warned else [], (code, place))
+                if warned:
+                    self.assertIs(told[0].samples, got)
+                    self.assertEqual(got.shape, (5,))
+        # A cf32 view is not judged.
+        loud = np.full(5, 2 + 0j, "<c8").tobytes()
+        self.assertEqual(read(lambda held: held._read_capture(piece_artifact([clean_map()], 40)), loud)[1], [])
+        self.assertEqual(read(lambda held: held._pieces(piece_artifact([clean_map()], 40)), loud)[1], [])
+        # A Run's result.
+        result = types.SimpleNamespace(manifest={"artifacts": {"rec": [whole]}}, _session=None)
+
+        def run_capture(held: Held) -> np.ndarray:
+            result._session = held
+            return ezsdr.RunResult.capture(result, "rec")
+
+        self.assertEqual(len(read(run_capture, np.full(10, 32767, "<i2").tobytes())[1]), 1)
+        # Two pieces, one warning; what a channel did not receive is not counted.
+        m = self.gapped(["overflow_restart"], channels=2)  # ticks 0 and 2 to 9
+        m["valid"][1] = [{"start": tick(DOMAIN_A, 0), "len": 1}, {"start": tick(DOMAIN_A, 4), "len": 6}]
+        artifact = piece_artifact([m], 9 * 2 * 4, contract="ezsdr.stream.sc16")
+        codes = np.zeros((9, 2, 2), "<i2")
+        codes[1:3, 1] = 32767  # ticks 2 and 3 of channel 1: invalid
+        self.assertEqual(read(lambda held: held._pieces(artifact), codes.tobytes())[1], [])
+        codes[0, 0] = codes[5, 0] = 32767
+        got, told = read(lambda held: held._pieces(artifact), codes.tobytes())
+        self.assertEqual([str(t).split(" are at")[0] for t in told], ["2 of 16 received samples (row 0)"])
+        self.assertIs(told[0].samples, got)
 
     @staticmethod
     def gapped(kinds: list, domain: dict = DOMAIN_A, channels: int = 1) -> dict:

@@ -1850,6 +1850,54 @@ class EasyApi(unittest.TestCase):
                     sdr.tx.send(ramp())
         self.assertNotIn("radio.TIME_ERROR", [e["kind"] for e in sdr.manifest["events"]["delivered"]])
 
+    def test_ea_16_a_transmit_call_that_has_nothing_to_act_on_says_what_to_do(self) -> None:
+        with self.connect(tx={0: 0}) as sdr:
+            with self.assertRaisesRegex(ezsdr.Rejected, r"^sdr.tx.switch\(x\) replaces a repeat that is playing, and none is, .* sdr.tx.repeat\(x\) starts one \("):
+                sdr.tx.switch(ramp())
+        with self.connect(rx={0: 0}) as sdr:
+            with self.assertRaisesRegex(ezsdr.Error, r"tx stream s0 holds no channel; give connect\(tx=...\)"):
+                sdr.tx.repeat(ramp())
+
+    def test_ea_16h_received_samples_at_full_scale_are_warned_of(self) -> None:
+        x = 0.5 * np.exp(2j * np.pi * np.arange(1000) / 100)
+        with self.connect(rx={0: [0, 1]}, tx={0: 0}) as sdr:
+            for gain, clipped in ((6, False), (7, True)):
+                sdr.rx.stop()
+                sdr.tx.stop()
+                sdr.tx.repeat(x)
+                sdr.rx.start(gain={0: gain})
+                for read in (sdr.rx.capture, lambda n: sdr.rx.pieces(sdr.rx.request(n))[0].samples):
+                    with warnings.catch_warnings(record=True) as given:
+                        warnings.simplefilter("always")
+                        y = read(1000)
+                    self.assertEqual([str(w.message) for w in given if "of 1000" in str(w.message)], [])
+                    if not clipped:
+                        self.assertEqual([str(w.message) for w in given], [])
+                        continue
+                    over = int((np.maximum(np.abs(y[0].real), np.abs(y[0].imag)) >= 0.99999).sum())
+                    self.assertGreater(over, 500)
+                    self.assertEqual([str(w.message) for w in given], [f"{over} of 2000 received samples (row 0) are at full scale 1 in I or Q and are probably clipped: lower the receive gain or the level at the input"])
+                    self.assertEqual(given[0].filename, __file__)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", ezsdr.EzsdrWarning)
+                with self.assertRaises(ezsdr.EzsdrWarning) as raised:
+                    sdr.rx.capture(1000)
+            self.assertEqual(raised.exception.samples.shape, (2, 1000), "the capture in memory is read once: the warning holds it")
+
+    def test_ea_16_a_number_for_an_instant_and_an_empty_waveform_are_named(self) -> None:
+        with self.connect(tx={0: 0}) as sdr:
+            calls = (lambda: sdr.rx.capture(10, at=1.0), lambda: sdr.rx.request(10, at=1.0), lambda: sdr.rx.start(at=1.0), lambda: sdr.tx.repeat(ramp(), at=1.0),
+                     lambda: sdr.tx.send(ramp(), at=1.0), lambda: sdr.aligned(1.0).__enter__(), lambda: sdr.wait_until(1.0),
+                     lambda: sdr.set("radio", "radio.tx.c0.gain_db", 0, at=1.0))
+            for call in calls:
+                with self.assertRaisesRegex(ezsdr.Error, r"an instant is what sdr.after\(seconds\) returns, .*, not 1.0$"):
+                    call()
+            with self.assertRaisesRegex(ezsdr.Error, "the waveform is empty"):
+                sdr.tx.repeat(ramp()[:0])
+        with self.connect(self.replay_profile()) as sdr:
+            with self.assertRaisesRegex(ezsdr.Error, r"an instant is what sdr.after"):
+                sdr.rx.request(10, at=1.0)
+
     def test_ea_16i_a_receive_start_and_the_next_line(self) -> None:
         n, x = 20_000, np.full(1000, 0.5 + 0j)
         with self.connect(tx={0: 0}) as sdr:
@@ -1935,7 +1983,7 @@ class EasyApi(unittest.TestCase):
             self.assertIn("connect(rx=", str(raised.exception))
             with self.assertRaises(ezsdr.Error) as raised:
                 sdr.tx.repeat(ramp())
-            self.assertIn("0 channels", str(raised.exception))
+            self.assertIn("holds no channel; give connect(tx=...)", str(raised.exception))
             sdr.sleep(0.1)
         self.assertEqual(sdr.manifest["action_log"], [])
         self.assertEqual(sdr.manifest["artifacts"], {})
@@ -2236,8 +2284,8 @@ class EasyApi(unittest.TestCase):
                 sdr.rx.start(at={"domain": {"node": 0, "local": 99}, "ticks": 0}, frequency={0: 2.45e9}, gain={0: 3.0})
             with self.assertRaises(ezsdr.Rejected):
                 sdr.tx.repeat(ramp(), frequency={0: 2.1e9}, antenna={0: "none"})
-            with self.assertRaises(ezsdr.Error):  # no TimePoint: found only after the values were sent
-                sdr.tx.repeat(ramp(), at=5, frequency={0: 2.1e9}, gain={0: 3.0})
+            with self.assertRaises(ezsdr.Error):  # ticks that are no number: found by the server, after the values were sent
+                sdr.tx.repeat(ramp(), at={**sdr.now, "ticks": "x"}, frequency={0: 2.1e9}, gain={0: 3.0})
             self.assertEqual((sdr.rx_channels[0].frequency, sdr.rx_channels[0].gain, sdr.tx_channels[0].frequency), (2.0e9, 0.0, 2.45e9))
 
     def test_ea_16_a_set_back_that_is_refused_hides_neither_the_first_refusal_nor_the_other_values(self) -> None:
