@@ -420,7 +420,9 @@ fn lane(seed: u64, rig: &Rig, seen: &mut Seen) {
     let (end, t0) = (s.now, s.t0);
     let manifest = s.end();
     let events = &manifest.events.delivered;
-    let refusals = refusals(events);
+    let mut refusals = refusals(events);
+    // What the Run's end cancelled (RM-16) was accepted at its receipt.
+    refusals.retain(|_, index| events[*index].payload["reason"] != ezsdr_radio::RUN_ENDED);
     let answers = start_judge::answers(events);
     let bursts = support::section(&manifest, "mock", "ezsdr.radio.mock.bursts").as_array().unwrap();
     let rows = support::section(&manifest, "mock", "ezsdr.radio.mock.segments").as_array().unwrap();

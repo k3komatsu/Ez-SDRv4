@@ -17415,7 +17415,9 @@ fn ur_42_the_runs_end_while_polling_ends_the_poll() {
     assert!(device.lo_reads(Dir::Tx, 0) > 0, "polling");
     let manifest = run.finish();
     assert!(device.lo_reads(Dir::Tx, 0) < 40, "{}", device.lo_reads(Dir::Tx, 0));
-    assert_eq!(events_of(&manifest, "radio.COMMAND_REJECTED").len(), 0);
+    let refused = events_of(&manifest, "radio.COMMAND_REJECTED");
+    assert_eq!(refused.iter().map(|event| event.payload["reason"].as_str().unwrap()).collect::<Vec<_>>(), [ezsdr_radio::RUN_ENDED], "RM-16");
+    assert!(refused[0].payload["action"].is_u64(), "{refused:?}");
 }
 
 #[test]
@@ -17500,11 +17502,13 @@ fn ur_42_a_replay_repeat_stopped_or_ended_while_polling_is_recorded_cancelled() 
         }
         let manifest = run.finish();
         let rejected = rejections(&manifest);
-        let by = if stopped { "UR-26: cancelled by Stop" } else { "UR-26: cancelled by Provider::stop" };
+        let by = if stopped { "UR-26: cancelled by Stop" } else { "RM-16: the Run ended before the burst began" };
         assert_eq!(rejected.iter().filter(|r| *r == by).count(), 1, "{rejected:?}");
         assert!(!section(&manifest, "rejected").to_string().contains("replay_owner_error"), "{}", section(&manifest, "rejected"));
         let refused = events_of(&manifest, "radio.COMMAND_REJECTED");
-        assert_eq!(refused.len(), usize::from(stopped), "only the second repeat, whose LO never locks: {refused:?}");
+        // Stopped: only the second repeat, whose LO never locks.
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].payload["reason"] == ezsdr_radio::RUN_ENDED, !stopped, "{refused:?}");
     }
 }
 

@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import warnings
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -393,6 +394,12 @@ class Real(Bounded):
 
 
 class RunReal(Real):
+    def transmitting(self, schedule: list, reference: dict) -> dict:
+        """SPEC with a transmit channel, a waveform and a schedule."""
+        spec = copy.deepcopy(SPEC)
+        spec["resources"]["radio"]["requires"]["radio.tx.c0.stream"] = {"kind": "eq", "value": 0}
+        return dict(spec, inputs=[reference], schedule=schedule)
+
     def test_ea_14a_a_profile_that_writes_no_version_runs_and_the_manifest_says_what_ran(self) -> None:
         with ezsdr.connect(runs_dir=self.runs) as sdr:
             profile = copy.deepcopy(sdr.profile)
@@ -422,6 +429,36 @@ class RunReal(Real):
         reference, data = ezsdr.waveform(np.zeros(100, np.complex64))
         with ezsdr.run(dict(SPEC, inputs=[reference]), inputs=[(reference, data)], duration=0.01, runs_dir=self.runs) as result:
             self.assertEqual(result.manifest["inputs"], [reference])
+
+    def test_rm_16_a_burst_past_the_end_raises_and_one_in_flight_is_sent(self) -> None:
+        reference, data = ezsdr.waveform(np.zeros(100, np.complex64))
+        for late, end in ((1_000_000, 0.02), (25_000, 0.02), (1_000_000, None)):
+            burst = {"kind": "tx_burst", "target": ezsdr.Target.resource("radio", "tx/s0"), "waveform": reference, "repeat": False, "late_policy": "drop_and_flag"}
+            schedule = [{"at": {"clock": "radio", "offset_ticks": late}, "action": burst}]
+            schedule += [] if end else [{"at": {"clock": "radio", "offset_ticks": 5_000}, "action": {"kind": "stop"}}]
+            with self.subTest(late=late, end=end):
+                run = lambda: ezsdr.run(self.transmitting(schedule, reference), inputs=[(reference, data)], duration=end, runs_dir=self.runs)  # noqa: E731
+                if late == 25_000:
+                    # The radio had it in flight at the end (radio.timing.tx_in_flight_ns, 10 ms).
+                    with run() as sent:
+                        self.assertEqual([len(s["content"]) for s in sent.manifest["sections"] if s["name"] == "ezsdr.radio.mock.bursts"], [1])
+                    continue
+                with self.assertRaisesRegex(ezsdr.Rejected, r"^1 scheduled operation\(s\) were refused: RM-16: the Run ended before the burst began$") as raised:
+                    run()
+                raised.exception.result.close()
+        with self.assertRaisesRegex(ezsdr.Rejected, r"^2 scheduled operation\(s\) were refused: RM-16: the Run ended before the burst began \(2 times\)$") as raised:
+            ezsdr.run(self.transmitting([dict(schedule[0], at={"clock": "radio", "offset_ticks": k}) for k in (1_000_000, 2_000_000)], reference), inputs=[(reference, data)], duration=0.02, runs_dir=self.runs)
+        raised.exception.result.close()
+
+    def test_rm_16_a_session_closed_before_its_booked_send_warns(self) -> None:
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped), warnings.catch_warnings(record=True) as given:
+                warnings.simplefilter("always")
+                with ezsdr.connect(runs_dir=self.runs, tx={0: 0}) as sdr:
+                    sdr.tx.send(np.zeros(100, np.complex64), at=sdr.after(5), wait=False)
+                    if stopped:
+                        sdr.tx.stop()
+                self.assertEqual(["the Run ended before the burst began" in str(w.message) for w in given], [] if stopped else [True])
 
     def test_the_same_spec_as_a_child_has_one_hash_and_the_same_samples(self) -> None:
         # P9

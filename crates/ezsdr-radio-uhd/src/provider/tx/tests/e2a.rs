@@ -174,7 +174,7 @@ fn e2a_loss_between_the_plan_and_the_device_call_completes_once_and_shutdown_not
     let lost = rig.events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
     assert_eq!(lost.iter().filter(|event| event.kind.as_str() == EventKind::DEVICE_LOST).count(), 1, "{lost:?}");
     let (core, _) = shutdown(rig);
-    assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop"], "H: {:?}", lock(&core.rec).rejected);
+    assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began"], "H: {:?}", lock(&core.rec).rejected);
 }
 
 // ------------------------------------------------------------------------------------------------------------ E2a-2b
@@ -366,8 +366,9 @@ fn e2a_85_provider_stop_cancels_an_unsent_open_booking_with_a_note() {
     turn(&mut rig);
     assert_eq!((rig.tx.open_next(), rig.tx.open_first()), (Some(10_000), Some(true)), "H is open with nothing issued");
     let device = rig.device.clone();
-    let (core, _) = shutdown(rig);
-    assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop"], "{:?}", lock(&core.rec).rejected);
+    let (core, events) = shutdown(rig);
+    assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began"], "{:?}", lock(&core.rec).rejected);
+    assert_eq!(super::e1::rejection_events(&events).iter().map(|event| event.payload["action"].as_u64()).collect::<Vec<_>>(), [Some(1)], "refused by name");
     assert!(sends(&device).is_empty() && lock(&core.rec).bursts.is_empty(), "{:?}", device.calls());
 }
 

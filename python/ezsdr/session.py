@@ -17,11 +17,12 @@ import sys
 import unicodedata
 import warnings
 import weakref
+from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Container, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
@@ -30,6 +31,7 @@ from ._client import Connection, Error, ProtocolError, RunEnded, ServerError, en
 CAPTURE_WRITTEN = "sink.CAPTURE_WRITTEN"
 COMMAND_REJECTED = "radio.COMMAND_REJECTED"
 # The radio's answer to a start that asked (RM-44), and what a waiting call adds after an effect: a receiver on a short cable has then heard it.
+BURST_RUN_ENDED = "RM-16: the Run ended before the burst began"
 START_RESULT, SETTLE = "radio.START_RESULT", Fraction(1, 1000)
 REQUEST_REJECTED = "sink.REQUEST_REJECTED"
 # The server holds a capture in memory in chunks of this many bytes and counts it whole (HD-17a).
@@ -220,10 +222,12 @@ def _in_doubt(call: str, direction: str) -> str:
     return f"it is not known whether any of this call went out: {call}.stop() before the next"
 
 
-def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int, omitted: bool = True, ended: bool = False, starts: Mapping = {}) -> List[EzsdrWarning]:
+def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int, omitted: bool = True, ended: bool = False, starts: Mapping = {},
+                    own: Container[int] = ()) -> List[EzsdrWarning]:
     """One warning per class, source, kind and cause of ``events`` (EA-16c), with the count and the first and last instants. ``raised`` holds the ids of the actions an exception
     already told of, ``starts`` the Session's own starts by Action id, each as
-    ``(call, direction)``, or ``None`` once an exception told what became of it; ``omitted`` is false where the totals of the record bound tell ``EVENTS_OMITTED``; ``ended`` is that the Run was ended by an event, so a fatal one is told as its end."""
+    ``(call, direction)``, or ``None`` once an exception told what became of it; ``omitted`` is false where the totals of the record bound tell ``EVENTS_OMITTED``; ``ended`` is that the Run was ended by an event, so a fatal one is told as its end;
+    ``own`` holds the ids of the Actions the caller asked for, not a component."""
     groups: Dict[tuple, list] = {}
     for event in events:
         kind, payload, severity = event["kind"], event.get("payload") or {}, event.get("severity")
@@ -266,6 +270,8 @@ def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int
             made = (EzsdrWarning, f"rx stream {number} of {radio} was asked to start at {when.seconds(requested)} and started at {when.seconds(applied)}: ask further ahead", str(requested))
         elif kind in ("radio.COMMAND_REJECTED", REQUEST_REJECTED):
             action = payload.get("action")
+            if payload.get("reason") == BURST_RUN_ENDED and (ended or action not in own):
+                continue  # the failure tells why the Run ended; and what a component books near an end nobody asked to be sent
             if action is not None and action in raised:
                 raised.discard(action)
                 continue
@@ -1587,7 +1593,7 @@ def _tell_run(result: RunResult) -> None:
     if failure is not None:
         error = RunEnded("ended", f"EA-16: {failure}", {"termination": reason})
     elif refusals:
-        error = Rejected({}, message=f"{len(refusals)} scheduled operation(s) were refused: " + "; ".join(str(e["payload"].get("reason")) for e in refusals))
+        error = Rejected({}, message=f"{len(refusals)} scheduled operation(s) were refused: " + "; ".join(f"{why} ({n} times)" if n > 1 else why for why, n in Counter(str(e["payload"].get("reason")) for e in refusals).items()))
         raised = {e["payload"]["action"] for e in refusals}
 
     coercions: List[Tuple[str, dict]] = [(name, c) for name, report in ((manifest.get("prepare") or {}).get("reports") or {}).items() for c in report.get("coercions", [])]
@@ -1599,7 +1605,7 @@ def _tell_run(result: RunResult) -> None:
     for name, coercion in coercions:
         given += _coercion_warnings(name, [coercion], policies)
     if delivered:
-        given += _event_warnings(delivered, _manifest_when(manifest), raised, bound, omitted=False, ended=failure is not None)
+        given += _event_warnings(delivered, _manifest_when(manifest), raised, bound, omitted=False, ended=failure is not None, own=range(1, timed + 1))
     given += _cleanup_warnings(manifest) + _left_out_warnings(manifest)
 
     promoted: Optional[Warning] = None
@@ -1674,6 +1680,7 @@ class Session(_Strict, _Readers):
         self._raised: set = set()
         self._ended_raised = False
         self._starts: Dict[int, Optional[Tuple[str, str]]] = {}
+        self._own: set = set()  # the ids of every Action this Session submitted
         self._closed = False
         self.manifest: Optional[dict] = None
         self.manifest_path: Optional[str] = None
@@ -1733,7 +1740,7 @@ class Session(_Strict, _Readers):
             if before is not None:
                 events = events[: before - self._cursor]
             self._cursor += len(events)
-            self._queue.extend(_event_warnings(events, when, self._raised, self._bound, starts=self._starts))
+            self._queue.extend(_event_warnings(events, when, self._raised, self._bound, starts=self._starts, own=self._own))
         self._flush(artifact, when)
 
     def _checked(self, entry: dict, refused: Sequence[dict] = ()) -> dict:
@@ -2267,6 +2274,7 @@ class Session(_Strict, _Readers):
     def _submit(self, action: dict, waveform: Optional[bytes] = None) -> Tuple[dict, List[dict]]:
         """The log entry and the ``radio.COMMAND_REJECTED`` events the Provider answered the submit with (EA-11)."""
         result = self._call({"op": "submit", "action": action}, waveform or b"")[0]
+        self._own.update(result["entry"]["outcome"].get("dispatched", ()))
         return result["entry"], result.get("refused", [])
 
     def set(self, target: Any, key: str, value: Any, at: Optional[dict] = None) -> dict:
@@ -2472,7 +2480,7 @@ class Session(_Strict, _Readers):
         told: List[EzsdrWarning] = []
         if rest:
             when = _manifest_when(manifest, self._start)
-            told = _event_warnings(rest, when, self._raised, self._bound, omitted=False, ended=failure is not None, starts=self._starts)
+            told = _event_warnings(rest, when, self._raised, self._bound, omitted=False, ended=failure is not None, starts=self._starts, own=self._own)
         early = [] if failure is None or self._ended_raised else [EzsdrWarning(f"the Session had ended before close(): {failure}")]
         return told + early + _cleanup_warnings(manifest) + _left_out_warnings(manifest)
 

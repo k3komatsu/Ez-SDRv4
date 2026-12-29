@@ -1979,6 +1979,82 @@
   "python": "test_easy_api.ChildCapture.test_run_result_capture_names_one_of_the_output_s_captures"
  },
  {
+  "id": "UEB-1",
+  "name": "RM-16: after a loss the UHD Module's Provider::stop refuses what the loss left",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "let lost = cancel_reason == ezsdr_radio::CancelReason::ProviderStop && core.is_lost();",
+  "new": "let lost = false;",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "vh_8_loss_cancels_held_bursts_without_rejection"
+ },
+ {
+  "id": "UEB-2",
+  "name": "RM-16: the UHD Module's refusal at the Run's end names no Action",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.report_cancelled_burst(held.who(), reason, cancel_reason);",
+  "new": "self.report_cancelled_burst((None, held.who().1), reason, cancel_reason);",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "vh_8_provider_stop_cancels_held_bursts"
+ },
+ {
+  "id": "UEB-3",
+  "name": "RM-16: a Replay booking the list still held is refused without its Action",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "report_cancelled(&self.core, held.who(), text, reason);",
+  "new": "report_cancelled(&self.core, (None, held.who().1), text, reason);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_s07e_a_shutdown"
+ },
+ {
+  "id": "UEB-4",
+  "name": "RM-16: a Replay booking the owner had begun is refused without its Action",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if let Some(active) = &self.active { report_cancelled(&self.core, active.held.who(), text, reason); }",
+  "new": "if let Some(active) = &self.active { report_cancelled(&self.core, (None, active.held.who().1), text, reason); }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_s07e_a_shutdown"
+ },
+ {
+  "id": "UEB-5",
+  "name": "RM-44: the UHD Module's refusal at the Run's end leaves its answer to the loss",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "Some(refusal) => core.tell_refusal(refusal, reason),",
+  "new": "Some(_) => core.command_rejected(who.0, \"tx_burst\", reason),",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_start_and_a_loss_in_every_order"
+ },
+ {
+  "id": "UEB-6",
+  "name": "EA-16c: a component's burst at the Run's end warns",
+  "file": "python/ezsdr/session.py",
+  "old": "(ended or action not in own)",
+  "new": "ended",
+  "python": "test_telling.Texts.test_rm_16_an_end_of_the_run_is_told_of_the_callers_own_burst_only"
+ },
+ {
+  "id": "UEB-7",
+  "name": "EA-16c: a burst a failed Run cancelled warns besides the failure",
+  "file": "python/ezsdr/session.py",
+  "old": "(ended or action not in own)",
+  "new": "(action not in own)",
+  "python": "test_telling.Texts.test_rm_16_an_end_of_the_run_is_told_of_the_callers_own_burst_only"
+ },
+ {
+  "id": "UEB-8",
+  "name": "RM-44: a loss the restart finds at the Run's end is told as well as the refusal",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if let Some(active) = &self.active { report_cancelled(&self.core, active.held.who(), text, reason); } self.cancel_before_issue()?;",
+  "new": "let who = self.active.as_ref().map(|active| active.held.who()); let cancelled = self.cancel_before_issue(); if cancelled.is_ok() { if let Some(who) = who { report_cancelled(&self.core, who, text, reason); } } cancelled?;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_26_a_start_and_a_loss_in_every_order"
+ },
+ {
   "id": "SPR-1",
   "name": "RunResult.capture ignores its index",
   "file": "python/ezsdr/session.py",
@@ -6359,21 +6435,21 @@
     "id": "P561",
     "name": "RM-16: Stop cancellation incorrectly emits COMMAND_REJECTED",
     "file": "crates/ezsdr-radio/src/lib.rs",
-    "old": "matches!(reason, CancelReason::ClockEnded)",
-    "new": "matches!(reason, CancelReason::Stop | CancelReason::ClockEnded)",
+    "old": "matches!(reason, CancelReason::ClockEnded | CancelReason::ProviderStop)",
+    "new": "matches!(reason, CancelReason::Stop | CancelReason::ClockEnded | CancelReason::ProviderStop)",
     "crate": "ezsdr-radio",
     "test_bin": "lib",
-    "filter": "cancellation_reports_only_clock_ended"
+    "filter": "cancellation_reports_what_the_run_or_its_clock_ended"
   },
   {
     "id": "P562",
     "name": "RM-16: cold-change cancellation fails to emit COMMAND_REJECTED",
     "file": "crates/ezsdr-radio/src/lib.rs",
-    "old": "matches!(reason, CancelReason::ClockEnded)",
-    "new": "matches!(reason, CancelReason::Stop)",
+    "old": "matches!(reason, CancelReason::ClockEnded | CancelReason::ProviderStop)",
+    "new": "matches!(reason, CancelReason::ProviderStop)",
     "crate": "ezsdr-radio",
     "test_bin": "lib",
-    "filter": "cancellation_reports_only_clock_ended"
+    "filter": "cancellation_reports_what_the_run_or_its_clock_ended"
   },
   {
     "id": "P563",
@@ -6387,10 +6463,10 @@
   },
   {
     "id": "P565",
-    "name": "Mock Provider::stop uses the cold-change report policy",
+    "name": "RM-16: the Mock's Provider::stop does not refuse what it cancels",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "self.stop_at(mode, now, \"MR-25: cancelled by stop\", seq, ezsdr_radio::CancelReason::ProviderStop)",
-    "new": "self.stop_at(mode, now, \"MR-25: cancelled by stop\", seq, ezsdr_radio::CancelReason::ClockEnded)",
+    "old": "self.stop_at(mode, now, ezsdr_radio::RUN_ENDED, seq, ezsdr_radio::CancelReason::ProviderStop)",
+    "new": "self.stop_at(mode, now, ezsdr_radio::RUN_ENDED, seq, ezsdr_radio::CancelReason::Stop)",
     "crate": "ezsdr-acceptance",
     "test_bin": "parity",
     "filter": "vh_8_provider_stop_cancels_held_bursts"
@@ -10249,7 +10325,7 @@
        "id": "P1208",
        "name": "a failed reopen settles the open burst's reservation and cancellation (D9b-1a fix 4)",
        "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-       "old": "if begun {\n            self.report_cancelled_burst(REASON, ezsdr_radio::CancelReason::ClockEnded);\n        }",
+       "old": "if begun {\n            self.report_cancelled_burst((None, false), REASON, ezsdr_radio::CancelReason::ClockEnded);\n        }",
        "new": "let _ = begun;",
        "crate": "ezsdr-radio-uhd",
        "test_bin": "lib",
@@ -51992,8 +52068,8 @@
   "id": "RP2C-14",
   "name": "8c-2c S7: a Stop does not cancel the UHD Module's Replay repeat that is still uploading",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "Phase::Uploading | Phase::Held => { let cancelled = self.cancel_before_issue();",
-  "new": "Phase::Uploading => Ok(false), Phase::Held => { let cancelled = self.cancel_before_issue();",
+  "old": "Phase::Uploading | Phase::Held => { // Before the restarts, which may find a loss: the burst is refused or the loss's, never both (RM-44).",
+  "new": "Phase::Uploading => Ok(false), Phase::Held => { // Before the restarts, which may find a loss: the burst is refused or the loss's, never both (RM-44).",
   "crate": "ezsdr-acceptance",
   "test_bin": "parity",
   "filter": "rp_s7_parity"
@@ -53688,8 +53764,8 @@
   "id": "I148-3",
   "name": "UR-26: a booking a halt cancels at a loss keeps its link-queue entry",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.leave_queue(held.order); report_cancelled(&self.core, text, reason);",
-  "new": "let _ = held.order; report_cancelled(&self.core, text, reason);",
+  "old": "self.leave_queue(held.order); report_cancelled(&self.core, held.who(), text, reason);",
+  "new": "let _ = held.order; report_cancelled(&self.core, held.who(), text, reason);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_r4_a_pending_booking"
@@ -53708,8 +53784,8 @@
   "id": "I148-5",
   "name": "UR-26: a begun booking a Stop cancelled at a loss has end rows `lost`",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
-  "new": "self.cancelled_rows(Cause::Lost); self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
+  "old": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order)); report_cancelled(&self.core, active.held.who(), text, reason);",
+  "new": "self.cancelled_rows(Cause::Lost); self.leave_queue(Some(active.order)); report_cancelled(&self.core, active.held.who(), text, reason);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_r1_r2_a_stop"
@@ -53718,8 +53794,8 @@
   "id": "I148-6",
   "name": "UR-26: a begun booking a halt cancelled at a loss keeps its link-queue entry",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
-  "new": "report_cancelled(&self.core, text, reason);",
+  "old": "self.leave_queue(Some(active.order)); report_cancelled(&self.core, active.held.who(), text, reason);",
+  "new": "report_cancelled(&self.core, active.held.who(), text, reason);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_r1_r2_a_stop"
@@ -53728,7 +53804,7 @@
   "id": "I148-7",
   "name": "UR-26: a begun booking a halt cancelled at a loss is not reported",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order)); report_cancelled(&self.core, text, reason);",
+  "old": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order)); report_cancelled(&self.core, active.held.who(), text, reason);",
   "new": "self.cancelled_rows(Cause::Cancelled); self.leave_queue(Some(active.order));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -53798,8 +53874,8 @@
   "id": "I148-15",
   "name": "UR-26: a Stop whose rollback answers lost is not reported",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "report_cancelled(&self.core, text, reason); cancelled?;",
-  "new": "cancelled?; report_cancelled(&self.core, text, reason);",
+  "old": "if let Some(active) = &self.active { report_cancelled(&self.core, active.held.who(), text, reason); } self.cancel_before_issue()?;",
+  "new": "let who = self.active.as_ref().map(|active| active.held.who()); self.cancel_before_issue()?; if let Some(who) = who { report_cancelled(&self.core, who, text, reason); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "i148_r7_a_stop_read"
@@ -66798,8 +66874,8 @@
   "id": "TL13",
   "name": "EA-16: a fatal event that ended the Session is told twice",
   "file": "python/ezsdr/session.py",
-  "old": "self._bound, omitted=False, ended=failure is not None, starts=self._starts)",
-  "new": "self._bound, omitted=False, starts=self._starts)",
+  "old": "self._bound, omitted=False, ended=failure is not None, starts=self._starts, own=self._own)",
+  "new": "self._bound, omitted=False, starts=self._starts, own=self._own)",
   "python": "test_telling.Cursor.test_ea_16c_close_tells_the_rest_and_nothing_while_an_exception_is_in_flight"
  },
  {
@@ -70552,8 +70628,8 @@
    "id": "N44-4b-45",
    "name": "EA-16i: close() does not tell an answer in doubt",
    "file": "python/ezsdr/session.py",
-   "old": "ended=failure is not None, starts=self._starts)",
-   "new": "ended=failure is not None)",
+   "old": "ended=failure is not None, starts=self._starts, own=self._own)",
+   "new": "ended=failure is not None, own=self._own)",
    "python": "test_telling.Answers.test_ea_16c_a_refused_start_claims_no_more_than_its_answer"
  },
  {

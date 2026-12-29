@@ -830,8 +830,8 @@
   "id": "R07",
   "name": "a cold transmit switch emits no COMMAND_REJECTED for the cancelled bursts (L11)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "if ezsdr_radio::cancellation_reports(cancel_reason) {\n            core.command_rejected(None, \"tx_burst\", reason);\n        } else {\n            core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": reason }));\n        }",
-  "new": "if false {\n            core.command_rejected(None, \"tx_burst\", reason);\n        } else {\n            core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": reason }));\n        }",
+  "old": "(ezsdr_radio::cancellation_reports(cancel_reason) && !lost).then(",
+  "new": "false.then(",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_44_a_begun_repeat_of_a_failed_reopen_is_a_note"

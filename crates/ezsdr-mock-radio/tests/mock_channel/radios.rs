@@ -1303,7 +1303,7 @@ fn s1a_b5b_a_failed_receive_never_calls_the_stage_again() {
     let (origin, ratio) = clock_of(&world, "mock", "rx");
     assert_eq!(rows[0]["ended_at"], serde_json::to_value(TimePoint::new(ROOT, origin + first_failed * 1_000)).unwrap(), "the row ends at the failed block's first sample (ratio {ratio:?}): {rows:?}");
     assert!(
-        radio.section("rejected").as_array().unwrap().iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.starts_with("MR-25"))),
+        radio.section("rejected").as_array().unwrap().iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason == ezsdr_radio::RUN_ENDED)),
         "the held transmit burst was cancelled by the Abort: {}",
         radio.section("rejected")
     );
@@ -1554,7 +1554,7 @@ fn s1a_b5b_a_failing_abort_cancels_what_is_held_and_ends_at_the_failed_block() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["ended_at"], serde_json::to_value(TimePoint::new(ROOT, t0 + 2_000_000)).unwrap(), "the failed block's first sample: {rows:?}");
     assert!(
-        radio.section("rejected").as_array().unwrap().iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason.starts_with("MR-25"))),
+        radio.section("rejected").as_array().unwrap().iter().any(|row| row["reason"].as_str().is_some_and(|reason| reason == ezsdr_radio::RUN_ENDED)),
         "the held transmit burst was cancelled: {}",
         radio.section("rejected")
     );

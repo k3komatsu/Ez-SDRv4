@@ -374,7 +374,8 @@ fn rm_44_a_stop_before_the_first_sample() {
         let time = events[answers[&ActionId(id)].index].time;
         assert_eq!(time.ticks_in(time.domain()).unwrap(), at, "Action {id}");
     }
-    assert!(refusals(&events).is_empty(), "{events:#?}");
+    // RM-16: the end of the Run refuses the burst it cancelled; a Stop its caller sent refuses nothing.
+    assert_eq!(refusals(&events).into_keys().collect::<Vec<_>>(), [ActionId(12)], "{events:#?}");
     assert!(h.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.bursts").unwrap()].as_array().unwrap().is_empty());
     let clocks = h.clocks.sample_clock_records();
     let t0 = clocks.iter().find(|record| record.stream() == Some(&rid("mock/rx/s0"))).unwrap().domain;

@@ -4660,7 +4660,7 @@ fn mr_25_rx_stop_leaves_transmit_running_and_stop_records_an_unstarted_burst() {
     unstarted.mock.stop(StopMode::Abort).unwrap();
     let rejected = &unstarted.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.rejected").unwrap()];
     assert_eq!(rejected.as_array().unwrap().len(), 1);
-    assert!(rejected[0]["reason"].as_str().unwrap().contains("cancelled by stop"));
+    assert_eq!(rejected[0]["reason"], ezsdr_radio::RUN_ENDED);
     assert_eq!(unstarted.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.bursts").unwrap()].as_array().unwrap().len(), 0);
     assert_eq!(
         unstarted
@@ -4669,7 +4669,7 @@ fn mr_25_rx_stop_leaves_transmit_running_and_stop_records_an_unstarted_burst() {
             .iter()
             .filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED)
             .count(),
-        0
+        1
     );
 }
 

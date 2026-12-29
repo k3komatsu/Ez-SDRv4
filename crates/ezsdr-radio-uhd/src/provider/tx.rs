@@ -27,12 +27,17 @@ use crate::profile::DEVICE_LEAD_NS;
 use ezsdr_radio::timeline::{Channels, StreamKey};
 use ezsdr_radio::x3xx::PACKETS;
 
-/// A booking cancelled by a Stop or `Provider::stop` is a rejected command when the cancel reason reports one, else a note (UR-26); the host owner and the Replay owner say it the same way.
-pub(super) fn report_cancelled(core: &Core, reason: &str, cancel_reason: ezsdr_radio::CancelReason) {
-    if ezsdr_radio::cancellation_reports(cancel_reason) {
-        core.command_rejected(None, "tx_burst", reason);
-    } else {
-        core.reject_note(json!({ "kind": "tx_burst", "reason": reason }));
+/// A cancelled booking is a rejected command when the cancel reason reports one, else a note (UR-26); the host owner and the Replay owner say it the same way. After a loss,
+/// `Provider::stop` cancels what the loss left: a note, as the loss is told. Which of the two came first is one section of the `streams` lock (RM-44).
+pub(super) fn report_cancelled(core: &Core, who: (Option<ezsdr_kernel::event::ActionId>, bool), reason: &str, cancel_reason: ezsdr_radio::CancelReason) {
+    let refusal = {
+        let mut streams = lock(&core.streams);
+        let lost = cancel_reason == ezsdr_radio::CancelReason::ProviderStop && core.is_lost();
+        (ezsdr_radio::cancellation_reports(cancel_reason) && !lost).then(|| streams.take_refusal(who))
+    };
+    match refusal {
+        Some(refusal) => core.tell_refusal(refusal, reason),
+        None => core.reject_note(json!({ "kind": "tx_burst", "reason": reason })),
     }
 }
 
@@ -1181,7 +1186,7 @@ impl Tx {
         drop((held, open));
         self.sync_streamer();
         if begun {
-            self.report_cancelled_burst(REASON, ezsdr_radio::CancelReason::ClockEnded);
+            self.report_cancelled_burst((None, false), REASON, ezsdr_radio::CancelReason::ClockEnded);
         }
         for refusal in refused {
             self.core.tell_refusal(refusal, REASON);
@@ -1491,7 +1496,7 @@ impl Tx {
                 self.core.tell_refusal(refusal, reason);
             }
             for _ in 0..notes {
-                self.report_cancelled_burst(CANCELLED, ezsdr_radio::CancelReason::Stop);
+                self.report_cancelled_burst((None, false), CANCELLED, ezsdr_radio::CancelReason::Stop);
             }
         }
         let mut end = if eob_failed { DeviceEnd::Uncertain } else { DeviceEnd::Closed };
@@ -1739,8 +1744,8 @@ impl Tx {
         }
     }
 
-    fn report_cancelled_burst(&self, reason: &str, cancel_reason: ezsdr_radio::CancelReason) {
-        report_cancelled(&self.core, reason, cancel_reason);
+    fn report_cancelled_burst(&self, who: (Option<ezsdr_kernel::event::ActionId>, bool), reason: &str, cancel_reason: ezsdr_radio::CancelReason) {
+        report_cancelled(&self.core, who, reason, cancel_reason);
     }
 
     /// A halt read from the list (UR-23, UR-26): ends the open burst and cancels `cancelled`, the bookings read before it.
@@ -1748,10 +1753,10 @@ impl Tx {
         self.end_open(true);
         let reason = match cancel_reason {
             ezsdr_radio::CancelReason::Stop => "UR-26: cancelled by Stop",
-            _ => "UR-26: cancelled by Provider::stop",
+            _ => ezsdr_radio::RUN_ENDED,
         };
-        for _ in cancelled.into_values() {
-            self.report_cancelled_burst(reason, cancel_reason);
+        for held in cancelled.into_values() {
+            self.report_cancelled_burst(held.who(), reason, cancel_reason);
         }
     }
 
@@ -3072,10 +3077,10 @@ mod tests {
         assert!(tx.cut.is_none(), "the cut goes with the clock it ended");
         assert!(tx.clock.is_none());
         let rejected = lock(&core.rec).rejected.clone();
-        assert_eq!(rejected.iter().filter(|row| row["reason"] == "UR-26: cancelled by Provider::stop").count(), 1, "{rejected:?}");
+        assert_eq!(rejected.iter().filter(|row| row["reason"] == "RM-16: the Run ended before the burst began").count(), 1, "{rejected:?}");
         let rejected_events: Vec<_> =
             events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
-        assert!(rejected_events.is_empty(), "{rejected_events:?}");
+        assert_eq!(rejected_events.iter().map(|event| event.payload["reason"].as_str()).collect::<Vec<_>>(), [Some(ezsdr_radio::RUN_ENDED)], "RM-16: told as a refusal");
         assert!(!device.calls().iter().any(|call| call.starts_with("tx_send ")));
     }
 
@@ -5832,7 +5837,7 @@ mod tests {
         assert!(held_keys(&tx).is_empty());
         let rejected = lock(&core.rec).rejected.clone();
         assert_eq!(rejected.len(), 1, "{rejected:?}");
-        assert!(rejected.iter().all(|row| row["reason"] == "UR-26: cancelled by Provider::stop"), "{rejected:?}");
+        assert!(rejected.iter().all(|row| row["reason"] == "RM-16: the Run ended before the burst began"), "{rejected:?}");
         let events = events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
         assert!(events.iter().any(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST));
         assert!(!events.iter().any(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED));
@@ -7835,7 +7840,7 @@ mod tests {
         assert!(!traffic(&device, 2).iter().any(|call| call.starts_with("tx_send ")), "no payload after Provider::stop: {:?}", traffic(&device, 2));
         assert!(held_keys(&tx).is_empty(), "the burst is cancelled");
         let reasons: Vec<_> = lock(&core.rec).rejected.iter().map(|row| row["reason"].clone()).collect();
-        assert_eq!(reasons, [serde_json::json!("UR-26: cancelled by Provider::stop")], "{:?}", rejected(&events));
+        assert_eq!(reasons, [serde_json::json!("RM-16: the Run ended before the burst began")], "{:?}", rejected(&events));
     }
 
     #[test]

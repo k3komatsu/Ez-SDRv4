@@ -2557,11 +2557,15 @@ fn vh_8_provider_stop_cancels_held_bursts() {
     let uhd_rejected = tx_rejected_rows(&uhd, "ezsdr.radio.uhd.rejected");
     assert_eq!(mock_rejected.len(), 2, "{mock_rejected:?}");
     assert_eq!(uhd_rejected.len(), 2, "{uhd_rejected:?}");
-    assert!(mock_rejected.iter().all(|row| row["reason"] == "MR-25: cancelled by stop"), "{mock_rejected:?}");
-    assert!(uhd_rejected.iter().all(|row| row["reason"] == "UR-26: cancelled by Provider::stop"), "{uhd_rejected:?}");
-    assert!(tx_cancel_events(&mock_events).is_empty());
+    // RM-16: a burst the Run's end cancelled is refused by name, on both radios.
+    for (name, rows, events) in [("mock", &mock_rejected, &mock_events), ("uhd", &uhd_rejected, &uhd_events)] {
+        assert!(rows.iter().all(|row| row["reason"] == ezsdr_radio::RUN_ENDED), "{name}: {rows:?}");
+        let told = tx_cancel_events(events);
+        assert_eq!(told.iter().map(|event| event.payload["reason"].as_str()).collect::<Vec<_>>(), [Some(ezsdr_radio::RUN_ENDED); 2], "{name}");
+        let named: std::collections::BTreeSet<_> = told.iter().map(|event| event.payload["action"].as_u64().expect("the burst's Action")).collect();
+        assert_eq!(named.len(), 2, "{name}: {told:?}");
+    }
     assert_mock_barriers(&mock_events, 1);
-    assert!(tx_cancel_events(&uhd_events).is_empty());
     assert!(manifest_rows(&mock, "ezsdr.radio.mock.bursts").is_empty());
     assert_eq!(mock_tx_blocks(&mock), 0);
     assert!(manifest_rows(&uhd, "ezsdr.radio.uhd.bursts").is_empty());
@@ -2594,7 +2598,7 @@ fn vh_8_loss_cancels_held_bursts_without_rejection() {
     assert_eq!(mock_rejected.len(), 1, "{mock_rejected:?}");
     assert_eq!(uhd_rejected.len(), 1, "{uhd_rejected:?}");
     assert_eq!(mock_rejected[0]["reason"], "MR-20: device lost");
-    assert_eq!(uhd_rejected[0]["reason"], "UR-26: cancelled by Provider::stop");
+    assert_eq!(uhd_rejected[0]["reason"], "RM-16: the Run ended before the burst began");
     assert_mock_barriers(&mock_events, 1);
     assert!(mock_events.iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::COMMAND_REJECTED || event.payload["kind"] != "tx_burst"));
     assert!(uhd_events.iter().any(|event| event.kind.as_str() == ezsdr_kernel::event::EventKind::DEVICE_LOST));

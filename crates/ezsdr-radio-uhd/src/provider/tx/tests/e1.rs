@@ -31,7 +31,12 @@ pub(super) fn stop_receipt(rig: &mut SwitchRig) {
 
 /// The `rejected` notes of cancelled bookings, in order.
 pub(super) fn notes(core: &Core) -> Vec<String> {
-    lock(&core.rec).rejected.iter().filter(|row| row["kind"] == "tx_burst").filter_map(|row| row["reason"].as_str().filter(|reason| reason.starts_with("UR-26")).map(str::to_owned)).collect()
+    lock(&core.rec)
+        .rejected
+        .iter()
+        .filter(|row| row["kind"] == "tx_burst")
+        .filter_map(|row| row["reason"].as_str().filter(|reason| reason.starts_with("UR-26") || *reason == ezsdr_radio::RUN_ENDED).map(str::to_owned))
+        .collect()
 }
 
 pub(super) fn rejection_events(events: &EventCollector) -> Vec<ezsdr_kernel::event::Event> {
@@ -189,8 +194,8 @@ fn e1_q3_a_pre_origin_provider_stop_cancels_a_booking_with_its_own_note() {
             assert!(sends(&rig.device).is_empty(), "{order}: nothing was sent");
             (rig.core.clone(), rig.events.clone())
         };
-        assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop"], "{order}: {:?}", lock(&core.rec).rejected);
-        assert!(rejection_events(&events).is_empty(), "{order}");
+        assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began"], "{order}: {:?}", lock(&core.rec).rejected);
+        assert_eq!(rejection_events(&events).iter().map(|event| event.payload["action"].as_u64()).collect::<Vec<_>>(), [Some(1)], "{order}: refused by name (RM-16)");
     }
 }
 
@@ -237,11 +242,11 @@ fn e1_q6_a_stop_a_booking_and_the_run_end_all_unread() {
     let t = rig.core.now();
     crate::provider::test_support::end_streams(&rig.core, t, false, false);
     rig.tx.read_list();
-    assert_eq!(notes(&rig.core), ["UR-26: cancelled by Stop", "UR-26: cancelled by Provider::stop"]);
+    assert_eq!(notes(&rig.core), ["UR-26: cancelled by Stop", "RM-16: the Run ended before the burst began"]);
     assert!(held_keys(&rig.tx).is_empty());
     let (core, events) = shutdown(rig);
     assert_eq!(notes(&core).len(), 2, "the shutdown finds nothing left");
-    assert!(rejection_events(&events).is_empty());
+    assert_eq!(rejection_events(&events).iter().map(|event| event.payload["action"].as_u64()).collect::<Vec<_>>(), [Some(2)], "RM-16: the end refuses, the Stop does not");
 }
 
 #[test]
@@ -295,7 +300,7 @@ fn e1_q8_provider_stop_closes_the_open_burst_at_the_next_turn() {
     assert!(handed_end(&rig) <= bound, "{:?}", rig.device.calls());
     assert!(last_send_eob(&rig), "{:?}", rig.device.calls());
     assert_eq!(rows(&rig)[0]["end"], "stop");
-    assert_eq!(notes(&rig.core), ["UR-26: cancelled by Provider::stop"]);
+    assert_eq!(notes(&rig.core), ["RM-16: the Run ended before the burst began"]);
 }
 
 #[test]

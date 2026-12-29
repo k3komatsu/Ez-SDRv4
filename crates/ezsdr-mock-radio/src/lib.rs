@@ -1061,7 +1061,7 @@ impl MockRadio {
             return told;
         }
         let seq = self.arrival();
-        let stopped = self.stop_at(mode, now, "MR-25: cancelled by stop", seq, ezsdr_radio::CancelReason::ProviderStop);
+        let stopped = self.stop_at(mode, now, ezsdr_radio::RUN_ENDED, seq, ezsdr_radio::CancelReason::ProviderStop);
         if let Some(payload) = panicked {
             std::panic::resume_unwind(payload);
         }

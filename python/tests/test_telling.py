@@ -104,6 +104,12 @@ class Texts(unittest.TestCase):
         kw.setdefault("raised", set())
         return [(type(w), str(w)) for w in S._event_warnings(events, when, kw.pop("raised"), 1000, **kw)]
 
+    def test_rm_16_an_end_of_the_run_is_told_of_the_callers_own_burst_only(self) -> None:
+        refused = event("radio.COMMAND_REJECTED", severity="error", kind="tx_burst", action=7, reason="RM-16: the Run ended before the burst began")
+        self.assertEqual(len(self.told(refused, own={7})), 1)
+        self.assertEqual(self.told(refused, own={6}), [], "a component's")
+        self.assertEqual(self.told(refused, own={7}, ended=True), [], "the failure tells it")
+
     def test_ea_16c_each_row_of_the_table(self) -> None:
         T, E, R = ezsdr.TransmitWarning, ezsdr.EzsdrWarning, ezsdr.RecordBoundWarning
         late = dict(cause="late", late_by_ns=2_000_000, target=point(1))

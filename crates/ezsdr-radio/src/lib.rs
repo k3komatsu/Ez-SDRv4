@@ -192,8 +192,11 @@ pub enum CancelReason {
 
 /// Whether cancelling a held burst for `reason` emits `radio.COMMAND_REJECTED` (RM-16).
 pub const fn cancellation_reports(reason: CancelReason) -> bool {
-    matches!(reason, CancelReason::ClockEnded)
+    matches!(reason, CancelReason::ClockEnded | CancelReason::ProviderStop)
 }
+
+/// The reason of a held burst that `Provider::stop` cancelled (RM-16), which `ezsdr.run` shows its caller.
+pub const RUN_ENDED: &str = "RM-16: the Run ended before the burst began";
 
 static RADIO_NAMESPACE: OnceLock<Namespace> = OnceLock::new();
 static RF_ENVELOPE_NAMESPACE: OnceLock<Namespace> = OnceLock::new();
@@ -1081,8 +1084,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn cancellation_reports_only_clock_ended() {
-        for (reason, reports) in [(CancelReason::Stop, false), (CancelReason::ProviderStop, false), (CancelReason::Loss, false), (CancelReason::ClockEnded, true)] {
+    fn cancellation_reports_what_the_run_or_its_clock_ended() {
+        for (reason, reports) in [(CancelReason::Stop, false), (CancelReason::ProviderStop, true), (CancelReason::Loss, false), (CancelReason::ClockEnded, true)] {
             assert_eq!(cancellation_reports(reason), reports, "{reason:?}");
         }
     }

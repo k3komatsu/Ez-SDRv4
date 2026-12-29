@@ -329,7 +329,7 @@ fn e2b_c4_a_loss_around_the_configure() {
         assert_eq!(read.iter().filter(|event| event["kind"] == EventKind::DEVICE_LOST).count(), 1, "{case}: {read:?}");
         assert_eq!(held_keys(&tx), [20_000], "{case}: the booking stays held");
         shutdown_owner(&mut tx, guard);
-        assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop"], "{case}");
+        assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began"], "{case}");
         let expected = match case {
             "C4(i)" => C4_I,
             "C4(ii)" => C4_II,
@@ -401,7 +401,7 @@ fn lost_run(how: Loss, stop: bool) -> (ezsdr_radio::staging::Bookings, Vec<i64>,
 #[test]
 fn n98_a_lost_configure_keeps_its_booking_as_a_held_one_is_kept() {
     for stop in [false, true] {
-        let reason = if stop { "UR-26: cancelled by Stop" } else { "UR-26: cancelled by Provider::stop" };
+        let reason = if stop { "UR-26: cancelled by Stop" } else { "RM-16: the Run ended before the burst began" };
         let (held_record, held, read, notes, configures) = lost_run(Loss::AtTheMark, stop);
         let held_keys_expected: Vec<i64> = if stop { Vec::new() } else { vec![20_000] };
         assert_eq!((&held, &notes, configures), (&held_keys_expected, &vec![reason.to_owned()], 1), "stop={stop}: the baseline");
@@ -437,7 +437,7 @@ fn n98_a_loss_in_the_first_bookings_configure_gives_both_held_bookings_the_note(
     let read = read_events(&events, &mut log);
     assert!(refusals_in(&read).is_empty(), "{read:?}");
     shutdown_owner(&mut tx, guard);
-    assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop", "UR-26: cancelled by Provider::stop"]);
+    assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began", "RM-16: the Run ended before the burst began"]);
     assert_eq!(device.calls().iter().filter(|call| call.starts_with("apply tx 0 rate=- ")).count(), 0, "{:?}", device.calls());
     assert!(!sent(&device));
 }
@@ -593,7 +593,7 @@ fn e2b_c9b_a_loss_just_before_the_configure_s_mark_section_leaves_the_mark_clear
     assert_eq!(mark(&core), None, "(b): the loss's clear stands");
     assert!(!sent(&device), "{:?}", device.calls());
     shutdown_owner(&mut tx, guard);
-    assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop"], "(b)");
+    assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began"], "(b)");
     check("C9(b)", snapshot(&core, &device, &events, Vec::new()), C9_B);
 }
 
@@ -908,7 +908,7 @@ const C4_I: &str = r#"{
   {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost before the configure's mark"}}
 ],
 "rejected": [
-  {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
+  {"kind":"tx_burst","reason":"RM-16: the Run ended before the burst began"}
 ],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
@@ -935,7 +935,7 @@ const C4_II: &str = r#"{
   {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost between the configure's channels"}}
 ],
 "rejected": [
-  {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
+  {"kind":"tx_burst","reason":"RM-16: the Run ended before the burst began"}
 ],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
@@ -961,7 +961,7 @@ const C4_III: &str = r#"{
   {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost after the configure's result"}}
 ],
 "rejected": [
-  {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
+  {"kind":"tx_burst","reason":"RM-16: the Run ended before the burst began"}
 ],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
@@ -1129,7 +1129,7 @@ const C9_B: &str = r#"{
   {"kind":"ezsdr.DEVICE_LOST","payload":{"message":"device 0: test: lost before the result's section"}}
 ],
 "rejected": [
-  {"kind":"tx_burst","reason":"UR-26: cancelled by Provider::stop"}
+  {"kind":"tx_burst","reason":"RM-16: the Run ended before the burst began"}
 ],
 "stats": {"link_drops_seen":0,"rx_before_origin":0,"rx_blocks":0,"rx_errors":0,"rx_first_blocks":0,"rx_link_discarded_samples":0,"rx_off_lattice":0,"rx_overflows":0,"rx_overlapping":0,"rx_samples":0,"rx_segments":0,"rx_stops_applied":0,"rx_stops_late":0,"rx_stops_untimed":0,"tx_bursts":0,"tx_errors":0,"tx_gap_samples":0,"tx_late_unnamed":0,"tx_resumes":0,"tx_samples":0,"tx_stops_applied":0,"tx_switches_applied":0,"tx_switches_cancelled":0,"tx_switches_uncertain":0},
 "switches": [],
@@ -1188,7 +1188,7 @@ fn n98_a_provider_stop_before_a_lost_configure_completes_cancels_the_booking_onc
     let read = read_events(&events, &mut log);
     assert!(refusals_in(&read).is_empty(), "{read:?}");
     assert_eq!(read.iter().filter(|event| event["kind"] == EventKind::DEVICE_LOST).count(), 1, "{read:?}");
-    assert_eq!(notes(&core), ["UR-26: cancelled by Provider::stop"], "cancelled once: {:?}", lock(&core.rec).rejected);
+    assert_eq!(notes(&core), ["RM-16: the Run ended before the burst began"], "cancelled once: {:?}", lock(&core.rec).rejected);
     assert_eq!(held_keys(&tx), Vec::<i64>::new());
     assert!(!sent(&device), "{:?}", device.calls());
 }

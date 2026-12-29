@@ -451,10 +451,10 @@ impl ReplayTx {
 
     /// The bookings a read halt cancelled leave the link queue and are reported (UR-26); the halt's text.
     fn report_cancelled(&self, reason: ezsdr_radio::CancelReason, cancelled: BTreeMap<i64, Held>) -> &'static str {
-        let text = if reason == ezsdr_radio::CancelReason::Stop { "UR-26: cancelled by Stop" } else { "UR-26: cancelled by Provider::stop" };
+        let text = if reason == ezsdr_radio::CancelReason::Stop { "UR-26: cancelled by Stop" } else { ezsdr_radio::RUN_ENDED };
         for held in cancelled.into_values() {
             self.leave_queue(held.order);
-            report_cancelled(&self.core, text, reason);
+            report_cancelled(&self.core, held.who(), text, reason);
         }
         text
     }
@@ -486,7 +486,7 @@ impl ReplayTx {
         self.phase = Phase::Idle;
         self.cancelled_rows(Cause::Cancelled);
         self.leave_queue(Some(active.order));
-        report_cancelled(&self.core, text, reason);
+        report_cancelled(&self.core, active.held.who(), text, reason);
     }
 
     fn leave_queue(&self, order: Option<u64>) {
@@ -506,9 +506,11 @@ impl ReplayTx {
         }
         match self.phase {
             Phase::Uploading | Phase::Held => {
-                let cancelled = self.cancel_before_issue();
-                report_cancelled(&self.core, text, reason);
-                cancelled?;
+                // Before the restarts, which may find a loss: the burst is refused or the loss's, never both (RM-44).
+                if let Some(active) = &self.active {
+                    report_cancelled(&self.core, active.held.who(), text, reason);
+                }
+                self.cancel_before_issue()?;
                 Ok(true)
             }
             Phase::Issuing | Phase::Issued | Phase::Live => {

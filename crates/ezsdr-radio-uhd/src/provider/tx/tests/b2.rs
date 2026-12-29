@@ -144,7 +144,7 @@ fn assert_halt_won(raced: &Raced, what: &str) {
     assert!(!raced.sent, "{what}: a booking the halt cancels is not sent");
     assert!(raced.record_unchanged, "{what}: the record is as the halt left it");
     assert_eq!(raced.notes.len(), 1, "{what}: one cancel note: {:?}", raced.notes);
-    assert!(raced.notes[0].starts_with("UR-26: cancelled by"), "{what}: {:?}", raced.notes);
+    assert!(["UR-26: cancelled by Stop", ezsdr_radio::RUN_ENDED].contains(&raced.notes[0].as_str()), "{what}: {:?}", raced.notes);
     assert!(raced.time_errors.is_empty(), "{what}: no late-policy event for a cancelled booking: {:?}", raced.time_errors);
 }
 
@@ -594,7 +594,7 @@ fn ur_26_provider_stop_cancels_one_sharer_and_the_one_handed_over_plays_whole() 
     crate::provider::test_support::end_streams(&rig.core, t, false, false);
     rig.tx.read_list();
     run(&mut rig, 4, 12);
-    assert_eq!(notes(&rig.core), ["UR-26: cancelled by Provider::stop"]);
+    assert_eq!(notes(&rig.core), ["RM-16: the Run ended before the burst began"]);
     assert_eq!(rig.device.transmitted(rig.clock.instant(5_000), 200), ramp(5, 200).into_iter().map(Some).collect::<Vec<_>>(), "A plays whole");
     assert!(!alive(&weak));
 }

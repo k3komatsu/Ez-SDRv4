@@ -2085,13 +2085,26 @@ fn rp2b_f7d_a_shutdown_that_runs_out_of_its_bound_still_writes_the_end_and_close
 #[test]
 fn rp2b_s07e_a_shutdown_of_an_idle_owner_cancels_what_the_list_still_holds() {
     // UR-26: a booking and the Provider's stop that the idle owner has not read yet: the shutdown reads them, so the booking is a cancelled command (a rejected row) and leaves the ledger and the queue.
+    // RM-16: it is refused by name, also when the owner had begun it.
+    for begun in [false, true] {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
+        if begun {
+            o.pass_all();
+        }
+        lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.halt(ezsdr_radio::CancelReason::ProviderStop);
+        assert_eq!(o.phase(0), if begun { Phase::Uploading } else { Phase::Idle });
+        o.owners.remove(0).shutdown();
+        let told: Vec<_> = o.events(kinds::COMMAND_REJECTED).iter().map(|event| (event.payload["action"].clone(), event.payload["reason"].clone())).collect();
+        assert_eq!(told, [(serde_json::json!(1), serde_json::json!(ezsdr_radio::RUN_ENDED))], "begun {begun}");
+    }
     let mut o = own(small(380_000_000), &[1], &[LEN]);
     o.book(1, 0, LEN, ahead(&o, 0, 10_000), LatePolicy::DropAndFlag);
     lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.halt(ezsdr_radio::CancelReason::ProviderStop);
     assert_eq!(o.phase(0), Phase::Idle);
     let owner = o.owners.remove(0);
     owner.shutdown();
-    assert!(o.rejected_rows().iter().any(|row| row["reason"].as_str().is_some_and(|r| r.contains("Provider::stop"))), "{:?}", o.rejected_rows());
+    assert!(o.rejected_rows().iter().any(|row| row["reason"].as_str().is_some_and(|r| r == ezsdr_radio::RUN_ENDED)), "{:?}", o.rejected_rows());
     assert!(!lock(o.core.replay_block(0)).unconfirmed());
 }
 
@@ -4744,7 +4757,7 @@ fn rp2b_b2_h6c_a_loss_after_a_stop_still_reports_the_released_booking_and_frees_
 fn cancel_notes(o: &Own) -> (usize, usize) {
     let rows = o.rejected_rows();
     let count = |text: &str| rows.iter().filter(|row| row["reason"].as_str().is_some_and(|r| r.contains(text))).count();
-    (count("cancelled by Stop"), count("cancelled by Provider::stop"))
+    (count("cancelled by Stop"), count(ezsdr_radio::RUN_ENDED))
 }
 
 /// The `replay` end rows so far: (cause, radiated).

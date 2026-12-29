@@ -761,6 +761,34 @@ fn ur_26_a_start_and_a_loss_in_every_order() {
         assert_eq!(story(&o), ["lost", answer]);
         let _ = o.fake.take_replay_unconfirmed();
     }
+    // (c) The loss as the Run's end refuses a booking, held or begun: that refusal and its answer, no `uncertain`.
+    for begun in [false, true] {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let at = ahead(&o, 0, 30);
+        book(&o, 1, Burst::at(at));
+        if begun {
+            o.pass_all();
+        }
+        lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.halt(ezsdr_radio::CancelReason::ProviderStop);
+        let reached = once(&o.core, "answer_unsent", lose(&o.core));
+        o.owners.remove(0).shutdown();
+        assert!(reached.load(Ordering::SeqCst), "begun {begun}");
+        assert_eq!(story(&o), ["lost", "refusal:1", "not_started:1"], "begun {begun}");
+        let _ = o.fake.take_replay_unconfirmed();
+    }
+    // (c) The loss found by the restart of what the Run's end gives up: the same.
+    let mut o = own(small(1_000_000), &[1], &[LEN]);
+    let at = ahead(&o, 0, 10_000);
+    book(&o, 1, Burst::at(at));
+    o.pass_all();
+    o.pass_all();
+    assert_eq!(o.phase(0), Phase::Uploading);
+    o.spy.lose_after("replay_record_restart", 0);
+    lock(&o.core.streams).stream_mut(stream_key(Dir::Tx, 0)).book.list.halt(ezsdr_radio::CancelReason::ProviderStop);
+    o.pass_all();
+    assert_eq!((o.phase(0), o.spy.count("replay_record_restart")), (Phase::Lost, 1));
+    assert_eq!(story(&o), ["refusal:1", "not_started:1", "lost"]);
+    let _ = o.fake.take_replay_unconfirmed();
     // (d) The loss just before the booking section: refused by name, nothing booked.
     let mut o = own(small(380_000_000), &[1], &[LEN]);
     let at = ahead(&o, 0, 30);
