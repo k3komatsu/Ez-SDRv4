@@ -18,7 +18,7 @@ See [python/examples/README.md](python/examples/README.md) for runnable examples
 
 ## The first five minutes
 
-Without a profile the radio is simulated, and its default channel is a cable from transmit channel 0 to receive channel 0: 0 dB, no noise, 45 samples late at any sample rate (the default is 1 MS/s). No other receive channel hears anything. The gains of both ends apply (0 dB unless set), and full scale is 1.
+Without a profile the radio is simulated, and its default channel is a cable from transmit channel 0 to receive channel 0: 0 dB, no noise, 45 samples late at any sample rate (the default is 1 MS/s). No other receive channel hears anything. A `sim.channel` section you write yourself replaces that whole channel: one without `couplings` has no cable, only its noise. A fault's `at_ns` counts from the start of the Run (`connect` returns about 1 ms after it), and at 1 MS/s one `rx_overflow` loses about 145 ms. The gains of both ends apply (0 dB unless set), and full scale is 1.
 
 ### When a call returns
 

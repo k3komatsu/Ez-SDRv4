@@ -98,6 +98,11 @@ class Examples(unittest.TestCase):
         # #143: every Run's capture file is in the runs directory's `captures`, not in the Session directory of the connection that read the profile.
         self.assertEqual({os.path.basename(os.path.dirname(p["uri"])) for p in r["points"]}, {"captures"}, [p["uri"] for p in r["points"]])
 
+    def test_scheduled_run_finds_its_burst_at_the_sample_the_document_names(self) -> None:
+        r = example("scheduled_run")
+        self.assertEqual(r["found"], 70)
+        self.assertGreater(r["drop_db"], 20)
+
     def test_the_receiver_estimates_what_the_channel_was_set_to_and_the_software_radio_refuses_what_an_x310_refuses(self) -> None:
         r = example("simulation_then_hardware")
         self.assertEqual(len(r["rows"]), 2)

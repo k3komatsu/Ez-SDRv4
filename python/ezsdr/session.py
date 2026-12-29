@@ -1537,15 +1537,20 @@ class RunResult(_Strict):
             raise Error(f"EA-17: {artifact.get('id')} is not an artifact this Run wrote; read it with the result of the Run that wrote it")
         return self._session._pieces(artifact)
 
-    def capture(self, output: str) -> np.ndarray:
-        """The artifact the Run's output ``output`` wrote, always ``(channels, n)``, one channel included:
-        the output's own capture, whose id is the output's (HD-10)."""
-        for artifact in self.manifest["artifacts"].get(output, []):
-            if artifact["id"] == output:
-                _width(artifact)
-                _whole_capture(artifact, "result.pieces(e.artifact)")
-                return self._session._read_capture(artifact)
-        raise Error(f"the Run wrote no artifact {output}")
+    def capture(self, output: str, index: Optional[int] = None) -> np.ndarray:
+        """The capture the Run's output ``output`` wrote, always ``(channels, n)``, one channel included. With several captures (a schedule or a component can ask for more), ``index`` names one,
+        in the order they finished; without it several are an ``Error``."""
+        written = self.manifest["artifacts"].get(output, [])
+        if not written:
+            raise Error(f"output {output} of this Run wrote no capture: none was asked for (sink.capture_samples in its params, or a scheduled sink.capture), or none began")
+        if index is None and len(written) > 1:
+            raise Error(f"output {output} of this Run wrote {len(written)} captures: name one, from result.capture({output!r}, 0) to result.capture({output!r}, {len(written) - 1}), in the order they finished")
+        if index is not None and (isinstance(index, (bool, np.timedelta64)) or not isinstance(index, (int, np.integer)) or not 0 <= index < len(written)):
+            raise Error(f"output {output} of this Run wrote {len(written)} capture(s), counted from 0: there is no capture {index!r}")
+        artifact = written[index or 0]
+        _width(artifact)
+        _whole_capture(artifact, "result.pieces(e.artifact)")
+        return self._session._read_capture(artifact)
 
     def close(self) -> None:
         """Ends the server of a Spec Run and waits for it to exit (``kill`` after 30 s); raises nothing but an interrupt of the wait,

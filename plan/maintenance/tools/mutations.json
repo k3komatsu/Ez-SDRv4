@@ -1972,11 +1972,27 @@
  },
  {
   "id": "J199",
-  "name": "HD-10 (spec 27 §3): RunResult.capture returns any artifact under the output, not its own capture",
+  "name": "HD-10: RunResult.capture returns the first of several captures without a word",
   "file": "python/ezsdr/session.py",
-  "old": "            if artifact[\"id\"] == output:\n                _width(artifact)",
-  "new": "            if True:\n                _width(artifact)",
-  "python": "test_easy_api.ChildCapture.test_run_result_capture_is_the_output_s_own_capture"
+  "old": "if index is None and len(written) > 1:",
+  "new": "if False:",
+  "python": "test_easy_api.ChildCapture.test_run_result_capture_names_one_of_the_output_s_captures"
+ },
+ {
+  "id": "SPR-1",
+  "name": "RunResult.capture ignores its index",
+  "file": "python/ezsdr/session.py",
+  "old": "artifact = written[index or 0]",
+  "new": "artifact = written[0]",
+  "python": "test_easy_api.ChildCapture.test_run_result_capture_names_one_of_the_output_s_captures"
+ },
+ {
+  "id": "SPR-2",
+  "name": "RunResult.capture counts a negative index from the end",
+  "file": "python/ezsdr/session.py",
+  "old": "or not 0 <= index < len(written)):",
+  "new": "or not index < len(written)):",
+  "python": "test_easy_api.ChildCapture.test_run_result_capture_names_one_of_the_output_s_captures"
  },
  {
   "id": "J200",
@@ -38135,8 +38151,8 @@
   "id": "N73S4-6",
   "name": "S4 RunResult.capture reads before it judges the capture whole",
   "file": "python/ezsdr/session.py",
-  "old": "                _whole_capture(artifact, \"result.pieces(e.artifact)\")\n                return self._session._read_capture(",
-  "new": "                return self._session._read_capture(",
+  "old": "        _whole_capture(artifact, \"result.pieces(e.artifact)\")\n        return self._session._read_capture(",
+  "new": "        return self._session._read_capture(",
   "python": "test_capture_memory.WholeCapture.test_ea_17_a_partial_run_result_capture_is_refused_before_its_read"
  },
  {
@@ -64497,7 +64513,7 @@
   "id": "CTR-18",
   "name": "EA-17c: RunResult.capture raises CaptureGap for a contract nobody decodes",
   "file": "python/ezsdr/session.py",
-  "old": "_width(artifact)\n                _whole_capture(artifact, \"result.pieces(e.artifact)\")",
+  "old": "_width(artifact)\n        _whole_capture(artifact, \"result.pieces(e.artifact)\")",
   "new": "_whole_capture(artifact, \"result.pieces(e.artifact)\")",
   "python": "test_cancel.ArtifactContract.test_ea_17_a_partial_capture_of_another_contract_is_an_error_not_a_capture_gap"
  },

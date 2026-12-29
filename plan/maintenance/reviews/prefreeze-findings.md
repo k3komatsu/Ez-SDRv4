@@ -108,4 +108,4 @@ Order (owner, 12-27): table A first, then this table with B, the most harmful fi
 
 RF-6, RF-8, RA R07, R13, SA SIM-10, X-08 (X3x0 terms in the Radio Vocabulary: the plan of 12-24 for after the freeze); RF-11; RA R11 (with #168); SA SIM-04, SIM-05, SIM-07, SIM-12; SF SIM-8, SIM-10, SIM-11;
 DA DP-02, DP-03, DP-12; DF DP-8 (its wording before the freeze), DP-10, DP-12, DP-14; X-06 (the Executor drops an action's id), X-11 (3, 4).
-SA SIM-07 (an extreme path delay can exhaust memory) and DA DP-12 (a component's bad parameter is not refused) are defects of rare inputs: Issues, not freeze work.
+SA SIM-07 (an extreme path delay can exhaust memory) and DA DP-12 (a component's bad parameter is not refused) are defects of rare inputs: Issues #177 and #178 (2026-12-29; an update for a stopped component is refused since), not freeze work.

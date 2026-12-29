@@ -36,6 +36,14 @@ the Manifest identifies it by: the Spec hash, the gain the radio ran with and th
 Mock the capture hash is the same (the Run is deterministic), on an X310 the Spec hash is and the capture hash is not (the noise is
 real). Saves `sweep.png`.
 
+**`scheduled_run.py`: an experiment as a document.** Start from it to write a `schedule`: one burst and two captures at instants counted in
+samples from the start of the Run, run by `ezsdr.run`. On the Mock the burst is at sample 70 of the first capture, and the second capture hears only noise. What to know when you write your own:
+
+- `duration` (seconds from the start) ends the Run, or a scheduled `{"kind": "stop"}` action does. What does not fit before the end is cut or not done, so leave room for the last capture: a capture that has not begun by then raises `ezsdr.Rejected`, a burst is dropped without a word (a known gap).
+- `result.capture("rec")` returns the one capture of the output `rec`. With several, name one: `result.capture("rec", 0)`, in the order they finished. A capture the end cut short raises `CaptureGap`.
+- A value, a verb or a key the radio or the recorder refuses raises at `ezsdr.run`; a refused stop of one stream only warns.
+- `reference, data = ezsdr.waveform(x)`: the burst holds `reference`, and the samples are passed beside the document, `inputs=[(reference, data)]`.
+
 **`simulation_then_hardware.py`: try it on the Mock channel, then on hardware.** A receiver (delay, gain and SNR of a known chirp) is tried
 on the Mock channel (`env/receiver.json`: a coupling 3 dB down, a delay of 40 us, receive noise of -40 dBFS) while the transmit gain
 sweeps 0 to 18 dB, and each estimate is printed beside the value that was set: the delay exact, the gain and SNR within a fraction of a

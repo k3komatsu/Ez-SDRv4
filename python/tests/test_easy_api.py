@@ -3296,17 +3296,30 @@ class RecorderChoice(unittest.TestCase):
 
 
 class ChildCapture(unittest.TestCase):
-    def test_run_result_capture_is_the_output_s_own_capture(self) -> None:
-        # HD-10: the output's own capture has the output's id; a component's request under
-        # the same output (`capture_<n>`) is not it, so the call raises without reading.
+    def test_run_result_capture_names_one_of_the_output_s_captures(self) -> None:
+        # HD-10: whoever asked for it. One is returned as it is; several need an index, and nothing is read before one is named.
         session = Mock()
         domain = {"node": 0, "local": 7}
         t = lambda k: {"domain": domain, "ticks": k}  # noqa: E731
         whole = {"domain": domain, "channels": 1, "first": t(0), "end": t(5), "valid": [[{"start": t(0), "len": 5}]], "gaps": [], "channel_gaps": []}
-        manifest = {"artifacts": {"rec": [{"id": "capture_7", "kind": "sink.capture", "continuity": [whole]}]}}  # a whole capture: only its id says it is not the output's own
-        with self.assertRaises(ezsdr.Error) as raised:
-            ezsdr.session.RunResult(session, {}, manifest, None).capture("rec")
-        self.assertEqual(str(raised.exception), "the Run wrote no artifact rec", "the refusal of the id, not of a missing feed")
+        rows = [{"id": name, "kind": "sink.capture", "contract": "ezsdr.stream.cf32", "continuity": [whole]} for name in ("rec", "capture_7", "capture_2")]
+        result = lambda *of: ezsdr.session.RunResult(session, {}, {"artifacts": {"rec": list(of)}}, None)  # noqa: E731
+        for one in rows:
+            result(one).capture("rec")
+            session._read_capture.assert_called_once_with(one)
+            session.reset_mock()
+        for index, one in enumerate(rows):
+            for named in (index, np.int64(index)):
+                result(*rows).capture("rec", named)
+                session._read_capture.assert_called_once_with(one)
+                session.reset_mock()
+        for of, args, text in (
+            (rows, ("rec",), r"wrote 3 captures: name one, from result\.capture\('rec', 0\) to result\.capture\('rec', 2\)"),
+            (rows, ("rec", 3), "there is no capture 3"), (rows, ("rec", -1), "there is no capture -1"), (rows, ("rec", True), "there is no capture True"), (rows, ("rec", np.timedelta64(0)), "there is no capture"), (rows, ("rec", "capture_2"), "there is no capture 'capture_2'"),
+            ([], ("rec",), "wrote no capture: none was asked for"), (rows, ("other", 0), "output other of this Run wrote no capture"),
+        ):
+            with self.subTest(args=args), self.assertRaisesRegex(ezsdr.Error, text):
+                result(*of).capture(*args)
         session._read_capture.assert_not_called()
 
 

@@ -327,7 +327,7 @@ class RunReadersSc16(unittest.TestCase):
             result = ezsdr.run(SPEC)
             np.testing.assert_array_equal(result.pieces(a16)[0].samples, [d])
             np.testing.assert_array_equal(result.pieces(a32)[0].samples, [cf32])
-            np.testing.assert_array_equal(result.capture("x_rec"), [cf32])
+            np.testing.assert_array_equal(result.capture("x_rec", 1), [cf32])
 
     def test_an_artifact_the_run_did_not_write_is_refused_before_a_read(self) -> None:
         sent: list = []
