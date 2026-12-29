@@ -846,6 +846,23 @@ fn sc_23a_requested_target_reaches_the_record() {
 }
 
 #[test]
+fn sc_29a_a_time_jump_takes_the_requested_target_of_its_own_open_only() {
+    let asked = |at| Some(BurstOpen { requested_target: Some(t(at)), ..BurstOpen::default() });
+    let ended = |tr: &mut BurstTracker| match tr.on_block(&tx(1400, 100, BlockFlags::END_OF_BURST), None).expect("ends") {
+        BurstStep::Ended { record } => record,
+        other => panic!("expected Ended, got {other:?}"),
+    };
+    for (flags, open, requested) in [(BlockFlags::NONE, None, None), (BlockFlags::START_OF_BURST, asked(1299), Some(t(1299)))] {
+        let mut tr = BurstTracker::new(dom());
+        tr.on_block(&tx(1000, 100, BlockFlags::START_OF_BURST), asked(999)).expect("start");
+        let BurstStep::Discontinuity { closed, .. } = tr.on_block(&tx(1300, 100, flags), open).expect("recovers") else { panic!("expected a discontinuity") };
+        assert_eq!(closed.requested_target, Some(t(999)));
+        let record = ended(&mut tr);
+        assert_eq!((record.target, record.requested_target), (t(1300), requested));
+    }
+}
+
+#[test]
 fn sc_24_burst_domain_mismatch() {
     let mut tr = BurstTracker::new(dom());
     tr.on_block(&tx(1000, 100, BlockFlags::START_OF_BURST), open()).expect("start");

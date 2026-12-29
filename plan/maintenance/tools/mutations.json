@@ -2183,6 +2183,26 @@
   "python": "test_capture_memory.WholeCapture.test_ea_16h_full_scale_is_judged_by_code_view_and_validity"
  },
  {
+  "id": "FZ-1",
+  "name": "SC-29a: a burst a time jump opened keeps the closed burst's requested target",
+  "file": "crates/ezsdr-kernel/src/stream/burst.rs",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_29a_a_time_jump_takes_the_requested_target_of_its_own_open_only",
+  "old": "self.begin(t, end, h.len, open.unwrap_or_default());\n                let then_ended",
+  "new": "self.begin(t, end, h.len, open.unwrap_or(BurstOpen { requested_target: closed.requested_target, ..BurstOpen::default() }));\n                let then_ended"
+ },
+ {
+  "id": "FZ-2",
+  "name": "SC-29a: a start of burst after a jump loses its requested target",
+  "file": "crates/ezsdr-kernel/src/stream/burst.rs",
+  "crate": "ezsdr-kernel",
+  "test_bin": "stream_contract",
+  "filter": "sc_29a_a_time_jump_takes_the_requested_target_of_its_own_open_only",
+  "old": "self.begin(t, end, h.len, open.unwrap_or_default());\n                let then_ended",
+  "new": "self.begin(t, end, h.len, BurstOpen::default());\n                let then_ended"
+ },
+ {
   "id": "SPR-1",
   "name": "RunResult.capture ignores its index",
   "file": "python/ezsdr/session.py",

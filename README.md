@@ -189,3 +189,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=python \
     EZSDR_EXAMPLE_SERVER="$TARGET_DIR/debug/ezsdr-example-server" \
     python3 -m unittest discover -s python/tests
 ```
+
+## License
+
+[MIT](LICENSE). UHD's host library is under GPLv3: a binary or container image that links it (the `uhd` feature) is distributed under GPLv3's terms as a whole.
