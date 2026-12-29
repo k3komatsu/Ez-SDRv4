@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration as Wall, Instant};
 
 use ezsdr_hostmem::{HOST_MEMORY, HostPool, dequantize, write_cf32, write_sc16};
-use ezsdr_kernel::event::{EventKind, Severity};
+use ezsdr_kernel::event::{ActionId, EventKind, Severity};
 use ezsdr_kernel::module_api::StopMode;
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, Direction, PublishOutcome, SampleBlock};
 use ezsdr_kernel::time::{Rational, SampleClockHandle, TimePoint};
@@ -63,6 +63,17 @@ struct Carry {
     alignment: Option<(i64, u64)>,
 }
 
+#[derive(Clone, Copy)]
+enum Progress {
+    Nothing,
+    /// A usable sample came; `answered` when that answered a `started` (RM-44).
+    Delivered {
+        answered: bool,
+    },
+    /// A refused restart is the segment's last: a later late command is a row only.
+    RestartRefused,
+}
+
 struct Stream {
     clock: Clock,
     /// Its clock's handle until the clock is registered, at its first block (RM-25).
@@ -89,6 +100,12 @@ struct Stream {
     late: Option<i64>,
     /// The streamer's packet in samples as this segment's open reported it, 0 when unknown (UR-17): the receive wait reads it, and a reopen reads the new streamer's.
     packet: usize,
+    /// UR-29: the host-clock instant of the first result without a usable sample, at or after the origin, since the last usable block.
+    silent_since: Option<Wall>,
+    /// The `start_rx` that began the segment; none for the Run's own.
+    action: Option<ActionId>,
+    /// What the segment has come to, for a restart after a missed start.
+    progress: Progress,
     /// Blocks before this root tick are the previous stream's, still in flight after its
     /// untimed stop, whatever this stream's origin (Review N, B1).
     not_before: i64,
@@ -111,6 +128,9 @@ impl Stream {
             start: clock.origin,
             late: None,
             packet,
+            silent_since: None,
+            action: None,
+            progress: Progress::Nothing,
             not_before: not_before.unwrap_or(i64::MIN),
         }
     }
@@ -142,6 +162,8 @@ pub(crate) struct Rx {
     host: HostClock,
     started: Instant,
     last_samples: Wall,
+    /// The newest `first_tick` a receive has given.
+    newest_tick: i64,
     stall: Option<(Wall, Wall)>,
     first: bool,
     /// The host-clock instant of the first block, the stall's origin (plan 30 §4.3).
@@ -183,7 +205,25 @@ impl Rx {
         let host = core.device.host();
         let now = host.now();
         let from = stream.as_ref().map_or(i64::MIN, |stream| stream.clock.origin + 1);
-        Rx { from, from_before: from, stream, core, k, cmds, pool, pool16, host, started: Instant::now(), last_samples: now, stall, first: true, stall_at: None, last_stop: None, successor: false }
+        Rx {
+            from,
+            from_before: from,
+            stream,
+            core,
+            k,
+            cmds,
+            pool,
+            pool16,
+            host,
+            started: Instant::now(),
+            last_samples: now,
+            newest_tick: i64::MIN,
+            stall,
+            first: true,
+            stall_at: None,
+            last_stop: None,
+            successor: false,
+        }
     }
 
     /// Carries out every command that has arrived, and follows the plan.
@@ -443,7 +483,14 @@ impl Rx {
     /// refusal, and the plan it then reads keeps the next segment where it was (RM-25).
     pub(super) fn begin(&mut self) -> bool {
         let key = stream_key(Dir::Rx, self.k);
-        let next = lock(&self.core.streams).next_segment(&self.core, key, self.from);
+        let (next, ended) = {
+            let mut streams = lock(&self.core.streams);
+            let next = streams.next_segment(&self.core, key, self.from);
+            (next, streams.sweep_starts(key, self.from))
+        };
+        for (action, outcome) in ended {
+            self.core.tell(None, action, outcome, None);
+        }
         let Some(next) = next else { return false };
         let origin = next.segment.origin;
         // The record decides what is opened and configured (UR-13, UR-36).
@@ -500,6 +547,7 @@ impl Rx {
                 self.pool = HostPool::new(self.core.block_len * channels.count().max(1) as usize * 8);
                 self.pool16 = HostPool::new(self.core.block_len * channels.count().max(1) as usize * RxView::Sc16.bytes_per_sample() as usize);
                 let mut begun = Stream::new(clock, handle, channels, self.core.device.rx_packet_samples(self.k), self.last_stop.take());
+                begun.action = next.settings.as_ref().and_then(|settings| settings.action());
                 begun.late = ezsdr_radio::timeline::late_start(next.settings.as_ref().and_then(|settings| settings.asked), origin, next.segment.config.ratio);
                 self.stream = Some(begun);
                 let mut streams = lock(&self.core.streams);
@@ -528,12 +576,20 @@ impl Rx {
         true
     }
 
-    /// The refusal names the `start_rx` Action whose configuration the device refused, as kind `command` (RM-22).
+    /// The refusal names the `start_rx` Action whose configuration the device refused, as kind `command` (RM-22), and this exit takes a start that asked out in its own section (RM-44).
     fn refuse_segment(&mut self, next: &Planned, claim: Option<super::core::Claim>, error: crate::device::DeviceError) {
         let key = stream_key(Dir::Rx, self.k);
         let mut streams = lock(&self.core.streams);
         self.core.probe("refused_booking", Some(&streams));
-        let refused = next.segment.by.is_some_and(|by| streams.refuse(&self.core, key, by));
+        let Some(refused) = streams.refuse(&self.core, key, next, &error) else {
+            if let Some(claim) = claim {
+                streams.give_back(claim);
+            }
+            return self.core.release_streams(streams);
+        };
+        // The loss answers its own, and an abandoned wait refuses nothing: uhd-rx's sweep answers that one.
+        let asking = next.segment.by.filter(|_| !error.lost && !error.abandoned()).and_then(|by| streams.stream_mut(key).asking.remove(&by));
+        let asked = asking.map(|action| (action, streams.asked.end(action)));
         if let Some(claim) = claim {
             streams.give_back(claim);
         }
@@ -541,7 +597,32 @@ impl Rx {
         if !refused {
             self.from = next.segment.origin.saturating_add(1);
         }
-        self.core.device_failed(next.settings.as_ref().and_then(|settings| settings.action()), "command", &error);
+        match asked {
+            Some((action, Some(outcome))) => self.core.tell(Some(("command", &error.message)), action, Some(outcome), None),
+            // The loss took it: no refusal event later, only a row (RM-44).
+            Some((_, None)) => self.core.refusal_row("command", &error.message),
+            None => self.core.device_failed(next.settings.as_ref().and_then(|settings| settings.action()), "command", &error),
+        }
+    }
+
+    /// UR-17, RM-44: the device refused the restart after a missed start: a named refusal of the segment's `start_rx`; the stream stays on and is lost after 1 s (UR-29).
+    fn refuse_restart(&mut self, reason: &str) {
+        let by = self.core.rx_chain[self.k].lock().segment().and_then(|segment| segment.by);
+        let Some(stream) = self.stream.as_mut() else { return };
+        let progress = std::mem::replace(&mut stream.progress, Progress::RestartRefused);
+        // After samples the refusal is no start's: nameless, or a row where `started` was said.
+        let action = stream.action.filter(|_| !matches!(progress, Progress::Delivered { answered: false }));
+        let Some(action) = action else { return self.core.command_rejected(None, "start", reason) };
+        let mut streams = lock(&self.core.streams);
+        let asking = by.and_then(|by| streams.stream_mut(stream_key(Dir::Rx, self.k)).asking.remove(&by));
+        let asked = asking.map(|action| streams.asked.end(action));
+        drop(streams);
+        match asked {
+            Some(Some(outcome)) => self.core.tell(Some(("command", reason)), action, Some(outcome), None),
+            None if matches!(progress, Progress::Nothing) => self.core.command_rejected(Some(action), "command", reason),
+            // The loss took it, or it was told `started`: no refusal follows an answer.
+            _ => self.core.refusal_row("command", reason),
+        }
     }
 
     /// How many samples to ask `rx_recv` for: while a cut is pending, no more than up to
@@ -577,14 +658,25 @@ impl Rx {
         Wall::from_nanos(ns.min(u64::MAX as i128) as u64)
     }
 
+    /// One `rx_recv` result, then the 1 s rule, which every result passes (UR-29).
     pub(super) fn receive(&mut self, result: RxRecv) {
+        // Read before the result is handled: a restart made in it is not ended by the old cut.
+        let now = self.core.now();
+        let usable = self.carry_result(result);
+        if !usable {
+            self.end_quiet(now);
+        }
+        self.watch_silence(usable);
+    }
+
+    /// Carries out one result; `true` when it gave a usable sample.
+    fn carry_result(&mut self, result: RxRecv) -> bool {
         // The device's clock is an extrapolation: samples stamped at or after the origin say the segment has begun, before their block is published.
         let begun = matches!(&result, RxRecv::Samples { first_tick, .. } if self.stream.as_ref().is_some_and(|stream| *first_tick >= stream.clock.origin && *first_tick >= stream.not_before));
         self.tell_late(begun);
         let now = self.core.now();
         if matches!(&result, RxRecv::Timeout) {
-            self.timeout(now);
-            return;
+            return false;
         }
         // UR-17: a late command with a cut pending is a stop that came late, unless the cut is the segment's own bound and no Run end is booked: then the start is missed, and the instant of the bound is `own_bound`.
         let mut own_bound = None;
@@ -610,12 +702,12 @@ impl Rx {
                     self.core.timing(json!({ "what": "rx_stop_late", "cut": cut, "at": now }));
                     self.core.rx_chain[self.k].lock().request_end_now();
                     self.try_end();
-                    return;
+                    return false;
                 }
                 _ => own_bound = bound_at,
             }
         }
-        let Some(stream) = self.stream.as_mut() else { return };
+        let Some(stream) = self.stream.as_mut() else { return false };
         // UR-18: a device report that reaches a successor before its origin is the previous stream's: counted, noted, not attached.
         let before_origin = self.successor && now < stream.clock.origin;
         match result {
@@ -630,8 +722,11 @@ impl Rx {
             }
             RxRecv::Samples { first_tick, samples } => {
                 stream.one_packet = false;
-                self.last_samples = self.host.now();
-                self.samples(first_tick, samples);
+                // A block no newer than one already seen is no sign that more is on its way.
+                if first_tick > self.newest_tick {
+                    (self.newest_tick, self.last_samples) = (first_tick, self.host.now());
+                }
+                return self.samples(first_tick, samples);
             }
             RxRecv::Overflow { out_of_sequence: false } => {
                 stream.report(Pending::Overrun);
@@ -647,12 +742,20 @@ impl Rx {
                 // waits the profile's start lead from now (spec 20, VF-6).
                 let restart = match ezsdr_radio::timeline::lattice(now.saturating_add(self.core.ticks(ezsdr_radio::timeline::start_lead_ns(&self.core.description.timing))), stream.config.ratio) {
                     Ok(restart) => restart,
-                    Err(error) => return self.core.command_rejected(None, "start", &format!("UR-17: {error}")),
+                    Err(error) => {
+                        self.refuse_restart(&format!("UR-17: {error}"));
+                        return false;
+                    }
                 };
                 let payload = serde_json::to_value(LateCommandPayload { requested: self.core.at(stream.start), applied: self.core.at(restart) }).expect("a payload");
                 // UR-17: a restart at or past the segment's own bound would deliver nothing: no command, the segment ends at its bound.
                 let past_bound = own_bound.filter(|bound| restart >= *bound);
                 if past_bound.is_none() {
+                    // UR-17: after a refused restart nothing more is commanded, so no `LATE_COMMAND` tells a new start.
+                    if matches!(stream.progress, Progress::RestartRefused) {
+                        self.core.refusal_row("command", "UR-17: a late command after a refused restart");
+                        return false;
+                    }
                     stream.report(Pending::MissedStart);
                 }
                 self.core.emit_at(
@@ -667,7 +770,7 @@ impl Rx {
                     self.core.timing(json!({ "what": "rx_stop_late", "cut": bound, "at": now }));
                     self.core.rx_chain[self.k].lock().request_end_now();
                     self.try_end();
-                    return;
+                    return false;
                 }
                 self.core.timing(json!({ "what": "rx_restart", "requested": stream.start, "at": restart }));
                 let result = {
@@ -681,7 +784,8 @@ impl Rx {
                 };
                 match result {
                     None => self.try_end(),
-                    Some(Err(error)) => self.core.device_failed(None, "start", &error),
+                    Some(Err(error)) if error.lost => self.core.device_failed(None, "start", &error),
+                    Some(Err(error)) => self.refuse_restart(&error.message),
                     Some(Ok(())) => {}
                 }
             }
@@ -692,26 +796,53 @@ impl Rx {
                 self.core.stat("rx_errors", 1);
                 self.core.timing(json!({ "what": "rx_error", "error": error.message }));
             }
-            RxRecv::Timeout => unreachable!("timeouts are handled before borrowing the stream"),
+            RxRecv::Timeout => unreachable!("a timeout returned above"),
+        }
+        false
+    }
+
+    /// UR-29: the device is lost when a segment yields no usable sample for 1 s of the host's clock, counted from the first result without one at or after the origin; a cut that has passed, or an origin
+    /// less than 1 s ago, is no loss.
+    fn watch_silence(&mut self, usable: bool) {
+        let Some(stream) = self.stream.as_mut() else { return };
+        if usable {
+            stream.silent_since = None;
+            return;
+        }
+        let now = self.core.now();
+        if now < stream.start {
+            return;
+        }
+        let since = *stream.silent_since.get_or_insert(self.host.now());
+        if self.host.now().saturating_sub(since) <= Wall::from_secs(1) || i128::from(now) <= i128::from(stream.start) + i128::from(self.core.mcr) {
+            return;
+        }
+        // The intent is read again, as `follow` reads it: a cut booked while `rx_recv` ran is no loss.
+        let cut = {
+            let chain = &mut *self.core.rx_chain[self.k].lock();
+            refresh_intent(chain, &lock(&self.core.streams), stream_key(Dir::Rx, self.k), stream);
+            chain.cut()
+        };
+        if cut.is_none_or(|cut| now < cut) {
+            self.core.device_lost(self.core.device.stream_device(Dir::Rx, self.k), "UR-29: the receive stream yielded nothing for 1 s");
         }
     }
 
-    fn timeout(&mut self, now: i64) {
+    /// UR-17: a stream past its cut that has been quiet for the quiet span is ended.
+    fn end_quiet(&mut self, now: i64) {
         let Some(stream) = self.stream.as_ref() else { return };
         let span = quiet_span(&self.core, stream);
         let quiet = self.host.now().saturating_sub(self.last_samples) >= Wall::from_nanos(self.core.ns(span).max(0) as u64);
         let cut = self.core.rx_chain[self.k].lock().cut();
         let ended = cut.is_some_and(|cut| quiet && i128::from(now) >= i128::from(cut) + i128::from(span));
-        let lost = cut.is_none_or(|cut| now < cut) && i128::from(now) > i128::from(stream.start) + i128::from(self.core.mcr) && self.host.now().saturating_sub(self.last_samples) > Wall::from_secs(1);
         if ended {
             self.core.rx_chain[self.k].lock().request_end_now();
             self.try_end();
-        } else if lost {
-            self.core.device_lost(self.core.device.stream_device(Dir::Rx, self.k), "UR-29: the receive stream yielded nothing for 1 s");
         }
     }
 
-    fn samples(&mut self, first_tick: i64, mut samples: Vec<Vec<Iq>>) {
+    /// `true` when the block held a sample not delivered before.
+    fn samples(&mut self, first_tick: i64, mut samples: Vec<Vec<Iq>>) -> bool {
         let clock = self.stream.as_ref().map(|stream| stream.clock).expect("a stream");
         let mut chain = self.core.rx_chain[self.k].lock();
         let segment = chain.segment().expect("an active RX stream has a chain segment");
@@ -727,7 +858,7 @@ impl Rx {
             self.core.stat("rx_before_origin", 1);
             drop(streams);
             drop(chain);
-            return;
+            return false;
         }
         let offset = first_tick - clock.origin;
         if offset.rem_euclid(clock.n) != 0 {
@@ -743,6 +874,17 @@ impl Rx {
             ended = true;
         }
         // RM-38: a block wholly behind what the device has returned is dropped below, so it writes no floor.
+        let usable = len > 0;
+        let mut started = None;
+        // RM-44: the segment's first usable block starts it, also one a full link then discards.
+        if usable {
+            if matches!(stream.progress, Progress::Nothing) {
+                stream.progress = Progress::Delivered { answered: false };
+            }
+            if let Some(action) = segment.by.and_then(|by| streams.stream_mut(key).asking.remove(&by)) {
+                started = Some((action, streams.asked.begin(action), clock.instant(k.max(stream.read))));
+            }
+        }
         if k + len > stream.read {
             let delivered = cut.map_or(k + len, |cut| (k + len).min(clock.at_or_after(cut)));
             streams.delivered(stream_key(Dir::Rx, self.k), clock.origin, stream.config, delivered);
@@ -756,7 +898,7 @@ impl Rx {
                 if ended {
                     self.try_end();
                 }
-                return;
+                return false;
             }
             self.core.stat("rx_overlapping", 1);
             for channel in &mut samples {
@@ -852,9 +994,14 @@ impl Rx {
                 }));
             }
         }
+        if let Some((action, outcome, at)) = started {
+            stream.progress = Progress::Delivered { answered: true };
+            self.core.tell(None, action, outcome, Some(at));
+        }
         if ended {
             self.try_end();
         }
+        usable
     }
 }
 
@@ -7328,7 +7475,9 @@ mod tests {
         let _drive = core.device.host().drive();
         time.advance_to(core.at(core.mcr as i64 * 2)).unwrap();
         core.device.host().sleep(Wall::from_millis(1_500));
-        assert!(!core.is_lost());
+        rx.receive(RxRecv::Timeout);
+        assert!(!core.is_lost(), "the second begins at the first result without a sample");
+        core.device.host().sleep(Wall::from_millis(1_500));
         rx.receive(RxRecv::Timeout);
         assert!(core.is_lost(), "a second of silence is a loss");
         assert_eq!(*core.lost_device.lock().unwrap(), Some(Some(1)), "the loss names the stream's device");
@@ -7337,10 +7486,10 @@ mod tests {
     #[test]
     fn ur_29_a_silent_stream_on_device_1_names_device_1_through_both_guards() {
         // UR-29, UR-2: a stream silent on device 1 is a loss naming device 1 only when both strict guards of `timeout` hold: the device's time is more than 1 s past the stream's start, and more than 1 s of the host clock has passed since
-        // its last samples. At the boundary of either (time exactly 1 s past; silence exactly 1 s) no loss; one tick or 1 ms past both, the loss. One-line wrong change: either `>` made `>=` or dropped, or the device left unnamed.
+        // the first result without a sample. At the boundary of either (time exactly 1 s past; silence exactly 1 s) no loss; one tick or 1 ms past both, the loss. One-line wrong change: either `>` made `>=` or dropped, or the device left unnamed.
         use crate::bundle::test_leaf::RecSpy;
         use ezsdr_kernel::module_api::Fidelity;
-        // `time_past` ticks of root time past the start, `silence` of the host clock since the stream's samples last arrived: the Core after the receive's timeout.
+        // `time_past` ticks of root time past the start, `silence` of the host clock since the first timeout: the Core after the next one.
         let silent = |time_past: i64, silence: Wall| {
             let clock = crate::host::HostClock::manual();
             let _drive = clock.drive();
@@ -7351,6 +7500,7 @@ mod tests {
             let (mut rx, _) = rx_with_plan_on(&core, 0, &[segment]);
             assert_eq!(core.device.stream_device(Dir::Rx, 0), Some(1), "stream 0's channel is on leaf 1");
             time.advance_to(core.at(core.mcr as i64 + time_past)).unwrap();
+            rx.receive(RxRecv::Timeout);
             core.device.host().sleep(silence);
             rx.receive(RxRecv::Timeout);
             (core.is_lost(), *core.lost_device.lock().unwrap())

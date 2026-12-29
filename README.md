@@ -20,19 +20,66 @@ See [python/examples/README.md](python/examples/README.md) for runnable examples
 
 Without a profile the radio is simulated, and its default channel is a cable from transmit channel 0 to receive channel 0: 0 dB, no noise, 45 samples late at any sample rate (the default is 1 MS/s). No other receive channel hears anything. The gains of both ends apply (0 dB unless set), and full scale is 1.
 
-A value (gain, frequency, antenna) does not change while its stream is in use, and `connect` starts every receive stream that has a recorder (except on a receive Replay radio). A transmit gain sweep:
+### When a call returns
+
+A call returns when what you asked for has happened and, on a short cable, has reached the receiver:
+
+| Call | It returns |
+|---|---|
+| `sdr.tx.repeat(x)`, `sdr.tx.switch(x)` | when the first sample of `x` is out. `x` repeats until `sdr.tx.stop()` |
+| `sdr.tx.send(x)` | when the last sample is out. `x` is sent once |
+| `sdr.tx.stop()` | when nothing more comes out. It cuts inside a period and cancels what was booked |
+| `sdr.rx.start()` | when the stream receives. A running one must be stopped first |
+| `sdr.rx.start(samples=n)` | just before the first of its `n` samples. Then the stream stops by itself |
+| `sdr.rx.stop()` | at once. Nothing is received until the next start; one booked for later stays booked |
+| `sdr.rx.capture(n)` | with the next `n` samples, counted from the call. `CaptureTimeout` if the stream is stopped or stops too early |
+| `sdr.rx.request(n)` | at once. It takes the same samples; `sdr.rx.result(r)` waits for them |
+
+So `repeat` and then `capture` hears the signal, and `stop` and then `capture` hears silence. No `sleep` is needed. Stopping an idle stream does nothing. The `tx` calls, `rx.start` and `aligned` return at once with `wait=False`.
+
+After `stop` returns, nothing sent before it is on the air. One exception: a `tx_replay` radio whose port did not confirm the stop may still be transmitting. A warning then says so (KL-58 in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)).
+
+A call that the radio refuses, or whose start fails, raises `ezsdr.Rejected`. Then nothing was sent, except when its text says that this is not known: call `stop()` on that stream before you try again. A refusal sets back the frequency, gain or antenna the call had set. A start that was booked and then failed keeps them.
+
+**What must happen at the same time goes into one block.** Here a burst and the capture that records it:
+
+```python
+with sdr.aligned(sdr.after(0.05)):           # an instant 50 ms from now
+    sdr.tx.send(x)
+    r = sdr.rx.request(len(x) + 100)         # 100 more samples for the delay of the path
+y = sdr.rx.result(r)
+```
+
+The calls in the block only book, and what they book begins at that instant, also on several radios (`sdr.radio(name)`), which share one clock. (A `switch` takes the first end of a period after it.) Leaving the block waits for its starts and sends, not for its requests. So a `capture` after the block begins too late for them: `request` inside the block what you need from the first sample on.
+
+#### How soon
+
+Without `at`, an idle transmit stream starts about 5 ms after the call, and `rx.start` 10 to 15 ms after it. `switch` takes 12 ms or more, until a period of the old waveform ends. These are the simulator's times, which follow what is declared for the X310.
+
+#### Naming an instant: `at=`
+
+`repeat`, `send`, `rx.start`, `capture` and `request` take `at=t`. A `t` that has passed is an error (except for a capture on a receive Replay radio or behind a component, whose samples can still come). `sdr.tx.repeat(x, at=t)` returns after `t`, so the next line cannot use `t` again: use a block. Name an instant ahead with `sdr.after(seconds)`, not `sdr.now`.
+
+#### Changing a value
+
+Gain (in dB), frequency and antenna change only while the stream is at rest, else the change is refused. A receive stream runs from `connect` until `sdr.rx.stop()`. A transmit stream runs from `repeat` or `send` until `sdr.tx.stop()` or the end of the `send`; what is booked counts too. During `rx.start(samples=n)` a new receive value is accepted, but it is for the next start. A transmit gain sweep:
 
 ```python
 import ezsdr, numpy as np
 x = 0.25 * np.exp(2j * np.pi * np.arange(1000) / 100)
 with ezsdr.connect(rx={0: 0}, tx={0: 0}) as sdr:
     for g in (0, 6, 12):
-        sdr.tx.stop(); sdr.sleep(0.1)           # nothing left to send: the value can change
-        sdr.tx.repeat(x, gain={0: g})
-        sdr.sleep(0.1)                          # let the repeat start before capturing
+        sdr.tx.stop()                           # nothing left to send: the value can change
+        sdr.tx.repeat(x, gain={0: g})           # returns when the repeat is out
         print(g, np.abs(sdr.rx.capture(1000)).max())
 ```
 For a receive gain it is `sdr.rx.stop()`, then `sdr.rx.start(gain={0: g})`.
+
+#### Receive Replay
+
+A radio connected with receive Replay (it records into its own memory and reads out afterwards) receives nothing by itself. `sdr.rx.start(samples=n)` records, and `sdr.rx.capture(n)` reads that recording. Ask before the recording begins: on the next line, or with `request` in the same block. A `capture` that comes after a call that waited (`send`, `sleep`) raises `CaptureTimeout`.
+
+### Instants, streams and errors
 
 An instant (`sdr.now`, `sdr.after(s)`) is a dict, `{"domain": ..., "ticks": n}`. The tick rate is in the Manifest, which exists only after the `with` block (`sdr.manifest` is `None` inside it):
 

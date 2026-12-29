@@ -31,10 +31,11 @@ def main(quick=False, runs_dir=None, figures=True):
     rx = {0: ezsdr.Stream([0, 1], sample_rate=RATE, gain={0: rx_gain_db(), 1: rx_gain_db()})}
     tx = {0: ezsdr.Stream(0, sample_rate=RATE, gain={0: tx_gain_db()})}
     with ezsdr.connect(prof, runs_dir=runs_dir, rx=rx, tx=tx) as sdr:
-        t = sdr.after(0.1)
-        sdr.tx.repeat(x, at=t)
-        sdr.rx.start(at=t, samples=n)
-        y = sdr.rx.capture(n, at=t)
+        with sdr.aligned(sdr.after(0.1)):
+            sdr.tx.repeat(x)
+            sdr.rx.start(samples=n)
+            asked = sdr.rx.request(n)
+        y = sdr.rx.result(asked)
         sdr.tx.stop()
     peak = int(np.argmax(np.abs(np.correlate(y[0, : 2 * L - 1], x, mode="valid"))))
     print(f"marker at sample {peak} of channel 0, in {n} samples a channel")

@@ -33,7 +33,6 @@ def main(quick=False, runs_dir=None, figures=True):
     with ezsdr.connect(prof, runs_dir=runs_dir, rx=rx, tx=tx) as sdr:
         rate = float(sdr.rx.sample_rate)
         sdr.tx.repeat(x)
-        sdr.sleep(0.05)  # the repeat is radiating before the first capture starts (an untimed start waits for the command lead)
         for i, delta in enumerate(deltas):
             if i:
                 sdr.rx.stop()

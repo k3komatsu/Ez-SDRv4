@@ -3188,7 +3188,11 @@ fn kc_23_an_output_target_cannot_address_a_provider() {
 
 /// The reply of a submit: the entry and the Provider's refusals.
 fn submitted(server: &mut Server, action: SessionAction) -> (ezsdr_kernel::session::LogEntry, Vec<ezsdr_kernel::event::Event>) {
-    match ok(handle(server, Request::Submit { action }, Vec::new())) {
+    submitted_with(server, action, Vec::new())
+}
+
+fn submitted_with(server: &mut Server, action: SessionAction, body: Vec<u8>) -> (ezsdr_kernel::session::LogEntry, Vec<ezsdr_kernel::event::Event>) {
+    match ok(handle(server, Request::Submit { action }, body)) {
         Response::Submitted { entry, refused, .. } => (entry, refused),
         other => panic!("{other:?}"),
     }
@@ -3229,6 +3233,46 @@ fn ea_11_a_provider_refusal_is_in_the_submit_reply_on_a_stepped_run() {
     let (second, refused) = submitted(&mut server, set("radio.rx.c0.frequency_hz", Value::num(1.3e9).unwrap()));
     assert_eq!(refused.len(), 1, "the stream streams again: {refused:?}");
     assert_eq!(serde_json::from_value::<ezsdr_radio::payloads::CommandRejectedPayload>(refused[0].payload.clone()).unwrap().action, Some(dispatched_of(&second)[0]));
+    finish(&mut server);
+}
+
+#[test]
+fn ea_11_a_start_is_answered_over_the_protocol() {
+    // RM-44 on a device-paced Run: a submit's reply carries at most the refusals already sent, never the answer; the history carries the refusal, then the answer.
+    let temp = TempDir::new("start-answered");
+    let (mut server, _) = fake_session_with(&temp.0, loopback());
+    let (now, _, events) = status(&mut server);
+    let asking = || SessionAction::Vocabulary {
+        ns: Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("start_repeat").unwrap(),
+        target: resource("radio", "tx/s0"),
+        at: None,
+        params: BTreeMap::from([(Key::parse("radio.report_start").unwrap(), Value::from(true))]),
+    };
+    let (taken, refused) = submitted_with(&mut server, asking(), ramp(1_000));
+    assert!(refused.is_empty(), "{refused:?}");
+    // A second repeat over the first: refused as uhd-control books it.
+    let (second, refused) = submitted_with(&mut server, asking(), ramp(1_000));
+    let ids = [dispatched_of(&taken)[0], dispatched_of(&second)[0]];
+    assert_eq!(refused.iter().map(|event| (event.kind.as_str(), event.payload["action"].as_u64())).collect::<Vec<_>>(), [(ezsdr_radio::kinds::COMMAND_REJECTED, Some(ids[1].0))]);
+    let kind = EventKind::parse(ezsdr_radio::kinds::START_RESULT).unwrap();
+    // The refused one is answered at its receipt; the taken one's answer is waited for from there.
+    let Response::Events { events: history, .. } = ok(handle(&mut server, Request::Events { from: events }, Vec::new())) else { panic!() };
+    let refused_at = history.iter().position(|event| event.kind == kind).expect("`refused`");
+    if !history[refused_at + 1..].iter().any(|event| event.kind == kind) {
+        let within = seconds(now, status(&mut server).1, 3);
+        let from = events + refused_at + 1;
+        let Response::Waited { event: Some(_), .. } = ok(handle(&mut server, Request::WaitFor { kinds: vec![kind], from, within: Some(within), until: None }, Vec::new())) else { panic!("`started`") };
+    }
+    let Response::Events { events: history, .. } = ok(handle(&mut server, Request::Events { from: events }, Vec::new())) else { panic!() };
+    let of = |id: u64| -> Vec<String> {
+        history
+            .iter()
+            .filter(|event| event.payload.get("action").and_then(serde_json::Value::as_u64) == Some(id))
+            .map(|event| event.payload.get("outcome").map_or_else(|| event.kind.as_str().to_owned(), |outcome| outcome.as_str().unwrap().to_owned()))
+            .collect()
+    };
+    assert_eq!((of(ids[0].0), of(ids[1].0)), (vec!["started".to_owned()], vec![ezsdr_radio::kinds::COMMAND_REJECTED.to_owned(), "refused".to_owned()]), "{history:?}");
     finish(&mut server);
 }
 

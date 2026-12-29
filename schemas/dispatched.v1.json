@@ -19,7 +19,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "One transmit burst. Carries no channel list: which channels a burst uses is\nthe Radio Model's (RS-49, RM-13), and deciding it here would put a radio\nfield in a frozen Kernel document. A radio burst's `metadata` is empty or\none mark of the repeat (RM-13, RM-14, RM-37).",
+          "description": "One transmit burst. Carries no channel list: which channels a burst uses is\nthe Radio Model's (RS-49, RM-13), and deciding it here would put a radio\nfield in a frozen Kernel document. A radio burst's `metadata` is empty or\nholds only parameters the Radio Model defines (RM-13, RM-14, RM-37, RM-44).",
           "properties": {
             "at": {
               "$ref": "#/$defs/AbsoluteDeadline",

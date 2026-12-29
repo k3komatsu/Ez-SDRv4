@@ -1101,11 +1101,11 @@ impl FakeDevice {
 
     pub(crate) fn rp_play(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
         let (mut st, info, now) = self.rp_enter("replay_play")?;
-        let config = self.config.replay.clone().ok_or_else(no_replay)?;
-        Self::rp_port(&st, &info, play.port)?;
-        check_play(&info, play)?;
+        let config = self.config.replay.clone().ok_or_else(|| no_replay().unsent())?;
+        Self::rp_port(&st, &info, play.port).map_err(DeviceError::unsent)?;
+        check_play(&info, play).map_err(DeviceError::unsent)?;
         let of_port = Self::rp_role(&st, play.port);
-        check_connected(play.port, of_port != ReplayRole::Unused)?;
+        check_connected(play.port, of_port != ReplayRole::Unused).map_err(DeviceError::unsent)?;
         let nth = st.replay.plays;
         st.replay.plays += 1;
         st.replay.line.advance(now);
@@ -1164,6 +1164,9 @@ impl FakeDevice {
             time_ignored: false,
             dropped_first: false,
         });
+        if self.config.faults.contains(&FakeFault::ReplayPlayUnanswered(nth)) {
+            return Err(DeviceError::failed("fake: replay_play: the control response failed (UHD error 47, op_failed)"));
+        }
         Ok(PlayOutcome::Queued)
     }
 

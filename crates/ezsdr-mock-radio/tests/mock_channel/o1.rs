@@ -99,7 +99,7 @@ impl M {
     }
 
     fn action(&self, wave: usize, at: i64, repeat: bool, policy: LatePolicy, switch: bool) -> Action {
-        let metadata = if switch { BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() };
+        let metadata = if switch { BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() };
         Action::TxBurst {
             target: tgt(&format!("{}/tx/s0", self.radio.id)),
             waveform: self.waves[wave].clone().into(),

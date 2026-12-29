@@ -621,7 +621,7 @@ pub(super) fn clock_of(world: &World, id: &str, direction: &str) -> (i64, Ration
 pub(super) fn switch_burst(radio: &Radio, world: &World, waveform: InputRef, at: i64) -> Action {
     let mut action = burst(radio, world, waveform, at, true);
     if let Action::TxBurst { metadata, .. } = &mut action {
-        metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+        metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")));
     }
     action
 }
@@ -1570,6 +1570,28 @@ fn s1a_b5b_a_transmit_action_after_a_receive_failure_calls_no_stage() {
     assert_eq!(trace("b5b-tx").makes, 1, "only the prepare trial made a stage; none for the burst");
     assert_eq!(radio.section("rejected")[0]["reason"], "MR-44: a stage or front end failed earlier in this Run; the radio takes no more Actions");
     assert_eq!(radio.mock.retained().segments, 0);
+}
+
+#[test]
+fn rm_44_after_a_failed_stage_a_planned_receive_start_is_not_started() {
+    let t0 = s4a::T0;
+    let (world, mut radio) = x3_rig(vec![bad_stage("rm44-failed", 0, "nan", 1, 0)], vec![], json!([]), None);
+    radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    try_step(&world, &mut radio, t0 + 5_000_000).unwrap();
+    let mut start = s4a::start_rx(Some(t0 + 20_000_000));
+    let Action::Command { params, .. } = &mut start else { unreachable!() };
+    params.insert(key("radio.report_start"), Value::Scalar(Scalar::Bool(true)));
+    radio.push(start);
+    try_step(&world, &mut radio, t0 + 10_000_000).unwrap();
+    radio.drain_events();
+    // The burst's stage fails before the step begins the segment, whose origin is past by then.
+    radio.push(burst(&radio, &world, world.waveform(&ramp(16)), 2_050_000, false));
+    failed_with(try_step(&world, &mut radio, t0 + 30_000_000), &tx_text(0, "test.bad"));
+    let answered = |events: Vec<Event>| events.into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::START_RESULT).map(|event| event.payload["outcome"].clone()).collect::<Vec<_>>();
+    assert_eq!(answered(radio.drain_events()), [json!("not_started")]);
+    radio.mock.stop(StopMode::Orderly).unwrap();
+    assert!(answered(radio.drain_events()).is_empty());
+    assert!(!radio.mock.retained().starts_open);
 }
 
 #[test]

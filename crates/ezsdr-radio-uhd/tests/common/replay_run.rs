@@ -387,7 +387,7 @@ pub fn verdict_served(refused: &[String], lost: bool, issues: &[Json], targets: 
 
 /// `verdict_served` on a Run's Manifest: the rejected and lost events (read with the delivery-cut check), the `issue` rows and each BurstRecord's target sample.
 fn served(manifest: &Manifest, ports: usize, booked: &[Booked]) -> Check {
-    let refused: Vec<String> = events_of(manifest, "radio.COMMAND_REJECTED").into_iter().map(|e| e.payload["reason"].to_string()).collect();
+    let refused: Vec<String> = super::refusals_not_after_loss(super::delivered(manifest)?).map(|e| e.payload["reason"].to_string()).collect();
     let lost = !events_of(manifest, "ezsdr.DEVICE_LOST").is_empty();
     let targets: Vec<Option<i64>> = super::bursts(manifest).iter().map(|record| record.target.ticks_in(record.target.domain()).ok()).collect();
     verdict_served(&refused, lost, &rows(manifest, "issue"), &targets, ports, booked)

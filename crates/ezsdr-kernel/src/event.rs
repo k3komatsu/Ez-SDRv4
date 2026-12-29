@@ -1312,7 +1312,7 @@ pub enum Action {
     /// One transmit burst. Carries no channel list: which channels a burst uses is
     /// the Radio Model's (RS-49, RM-13), and deciding it here would put a radio
     /// field in a frozen Kernel document. A radio burst's `metadata` is empty or
-    /// one mark of the repeat (RM-13, RM-14, RM-37).
+    /// holds only parameters the Radio Model defines (RM-13, RM-14, RM-37, RM-44).
     TxBurst {
         /// The transmit stream (RS-49).
         target: Target,

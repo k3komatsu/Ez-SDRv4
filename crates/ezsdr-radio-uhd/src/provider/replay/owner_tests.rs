@@ -37,6 +37,8 @@ use serde_json::json;
 /// The production loop's idle wait (`ReplayTx::run`): the owner wakes this long after its last turn.
 const IDLE_NS: i64 = 200_000;
 
+mod rm44;
+
 struct Own {
     core: Arc<Core>,
     control: Arc<std::sync::Mutex<Control>>,
@@ -1374,7 +1376,8 @@ fn rp2b_s14b_a_refused_issue_call_settles_every_accepted_port() {
     for (name, faults, spy_fail, accepted, refused_port) in cases {
         let mut o = own(FakeConfig { faults, ..small(380_000_000) }, &[2], &[LEN]);
         if let Some(n) = spy_fail {
-            o.spy.fail_nth("replay_play", n);
+            let made = o.spy.seen_counts().get("replay_play").copied().unwrap_or(0);
+            o.spy.fail_unreached_after("replay_play", n - made);
         }
         let from = o.spy.log().len();
         let drain0 = lock(o.core.replay_block(0)).drains();
@@ -1425,11 +1428,12 @@ fn rp2b_s14b_a_refused_issue_call_settles_every_accepted_port() {
 
 #[test]
 fn rp2b_s16_a_refused_first_play_starts_nothing() {
-    // Q13: a first play refused (queue full or an error) on a one-port stream: nothing was accepted, nothing radiates and no port is stopped; the booking is a rejected command with its id and a later one proceeds.
+    // Q13: a first play refused (queue full, or an error before the call reached the device) on a one-port stream: nothing was accepted, nothing radiates and no port is stopped; the booking is a rejected command with its id and a later one proceeds.
     for (name, faults, spy_fail) in [("op failed", vec![FakeFault::ReplayOpFailed(1)], None), ("error", vec![], Some(1))] {
         let mut o = own(FakeConfig { faults, ..small(380_000_000) }, &[1], &[LEN]);
         if let Some(n) = spy_fail {
-            o.spy.fail_nth("replay_play", n);
+            let made = o.spy.seen_counts().get("replay_play").copied().unwrap_or(0);
+            o.spy.fail_unreached_after("replay_play", n - made);
         }
         let at = ahead(&o, 0, 10_000);
         o.book(1, 0, LEN, at, LatePolicy::DropAndFlag);
@@ -6619,7 +6623,7 @@ fn q10d_16_a_halt_the_owner_read_before_the_stop_keeps_its_precedence() {
 fn book_on_time(o: &mut Own, id: u64, len: usize, at: i64) {
     let mut dispatched = o.dispatch(id, 0, len, at, LatePolicy::SendAsapAndFlag);
     let Action::TxBurst { metadata, .. } = &mut dispatched.action else { unreachable!() };
-    metadata.insert(ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("on_time")));
+    metadata.insert(ezsdr_kernel::spec::Key::parse("radio.tx.start").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("on_time")));
     o.control.lock().unwrap().book(dispatched);
 }
 

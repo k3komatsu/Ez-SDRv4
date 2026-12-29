@@ -22,6 +22,7 @@ pub mod replay;
 pub mod rx_link;
 pub mod segment;
 pub mod staging;
+pub mod start_result;
 pub mod timeline;
 pub mod x3xx;
 
@@ -172,6 +173,8 @@ pub mod kinds {
     pub const START_LEAD_SHORT: &str = "radio.START_LEAD_SHORT";
     /// Recorded receive samples left unread at the end of a Run (RM-10, RM-40).
     pub const RX_UNREAD: &str = "radio.RX_UNREAD";
+    /// What became of a start that asked (RM-10, RM-44).
+    pub const START_RESULT: &str = "radio.START_RESULT";
 }
 
 /// Why a Provider cancelled an accepted held transmit burst (RM-16).
@@ -283,6 +286,7 @@ fn radio_event_kinds() -> Vec<EventKindDecl> {
         (COMMAND_REJECTED, Severity::Error, Reaction::MarkArtifact),
         (START_LEAD_SHORT, Severity::Warning, Reaction::Continue),
         (RX_UNREAD, Severity::Warning, Reaction::MarkArtifact),
+        (START_RESULT, Severity::Info, Reaction::Continue),
     ]
     .into_iter()
     .map(|(name, severity, default)| EventKindDecl::new(EventKind::parse(name).expect("a declared radio event kind is valid"), default, severity))
@@ -527,11 +531,53 @@ fn check_numbered_configuration(
         }
     }
     for ((is_rx, number), values) in &channels {
-        let Some(stream) = values.get("stream").and_then(|value| value.as_scalar()).and_then(integer) else {
+        let (direction, side) = if *is_rx { ("receive", "rx") } else { ("transmit", "tx") };
+        let ports = envelope.antenna_ports.is_some();
+        // RM-33: what a limit needs and the configuration lacks is not judged as allowed; at `validate` an unwritten key waits for `prepare`.
+        let lacks = |leaf: &str, unknown: &str, violations: &mut Vec<Violation>| {
+            if !tolerant && !values.contains_key(leaf) {
+                push_numbered_violation(
+                    violations,
+                    check,
+                    fragment,
+                    &channel_key(*is_rx, *number, leaf),
+                    asked,
+                    format!("{direction} channel {number}: radio.{side}.c{number}.{leaf} is not in the configuration, so {unknown} is unknown"),
+                );
+            }
+        };
+        // A receive channel is limited only by its antenna.
+        let limited = !*is_rx || ports;
+        let Some(value) = values.get("stream") else {
+            if limited {
+                lacks("stream", "whether it is in use", violations);
+            }
+            continue;
+        };
+        let Some(stream) = value.as_scalar().and_then(integer) else {
+            if limited {
+                push_numbered_violation(
+                    violations,
+                    check,
+                    fragment,
+                    &channel_key(*is_rx, *number, "stream"),
+                    asked,
+                    format!("{direction} channel {number}: radio.{side}.c{number}.stream is not an integer: {value}"),
+                );
+            }
             continue;
         };
         if stream < 0 {
             continue;
+        }
+        if !*is_rx {
+            lacks("frequency_hz", "the range it radiates", violations);
+            if envelope.max_gain_db.is_some() {
+                lacks("gain_db", "its gain", violations);
+            }
+        }
+        if ports {
+            lacks("antenna", "its antenna", violations);
         }
         if !*is_rx {
             if let Some(value) = values.get("frequency_hz") {
@@ -958,6 +1004,35 @@ pub mod payloads {
         pub min_lead_ns: i64,
     }
 
+    /// What became of a start that asked (RM-44).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StartOutcome {
+        /// The first samples were taken, or delivered (RM-44).
+        Started,
+        /// A receive start answered at its receipt; no other answer follows (RM-44).
+        Planned,
+        /// Refused before it was booked (RM-44).
+        Refused,
+        /// Booked, and ended with nothing handed over (RM-44).
+        NotStarted,
+        /// Ended by a failure after which nobody knows whether anything went out (RM-44).
+        Uncertain,
+    }
+
+    /// `radio.START_RESULT` data (RM-22, RM-44).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    pub struct StartResultPayload {
+        /// The start that asked (RM-44).
+        pub action: ezsdr_kernel::event::ActionId,
+        /// What became of it (RM-44).
+        pub outcome: StartOutcome,
+        /// The first sample's instant on the primary root, or the planned one; absent when there is none (RM-44).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub at: Option<TimePoint>,
+    }
+
     /// Data for an admitted Action the Provider could not perform (RM-22).
     #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -973,10 +1048,11 @@ pub mod payloads {
     }
 }
 
-/// Generates the eleven committed Radio Model schemas (RM-20, RM-22).
+/// Generates the twelve committed Radio Model schemas (RM-20, RM-22).
 pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     use payloads::{
-        AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorPayload, TxUnderflowPayload,
+        AlignmentErrorPayload, ClockLostPayload, CommandRejectedPayload, LateCommandPayload, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, StartResultPayload, TimeErrorPayload,
+        TxUnderflowPayload,
     };
 
     fn of<T: JsonSchema>() -> serde_json::Value {
@@ -994,6 +1070,7 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
         ("tx_underflow_payload", of::<TxUnderflowPayload>()),
         ("alignment_error_payload", of::<AlignmentErrorPayload>()),
         ("clock_lost_payload", of::<ClockLostPayload>()),
+        ("start_result_payload", of::<StartResultPayload>()),
     ])
 }
 

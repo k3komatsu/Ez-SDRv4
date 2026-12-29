@@ -1,10 +1,9 @@
 """Sample-exact timing: a transmit burst and a capture booked for the same device instant, over and over.
 
-Ez-SDR books both at a ``TimePoint`` (``at=``), so the radio starts the burst and the recorder starts the capture on the same
-device instant (v3's ``onTime`` and ``alignSize``), provided the booking is made ahead: a capture starts at ``at`` when its request
-reaches the recorder before those samples do, so the example books 50 ms ahead. The transmitted chirp then sits at the same place
-in every capture, and a correlation finds it at the same sample index every time (modulo the chirp's period of 1024 samples,
-which the delay must stay below).
+The calls in ``with sdr.aligned(t):`` only book, all for the instant ``t``, so the radio starts the burst and the recorder starts the
+capture on the same device instant (v3's ``onTime`` and ``alignSize``), provided ``t`` is far enough ahead: the example takes 50 ms.
+The transmitted chirp then sits at the same place in every capture, and a correlation finds it at the same sample index every time
+(modulo the chirp's period of 1024 samples, which the delay must stay below).
 
     python3 python/examples/timed_loopback.py                    # in simulation: the channel delays the chirp by 25 samples
     EZSDR_SERVER=<built with --features uhd> EZSDR_PROFILE=<a USRP profile> python3 python/examples/timed_loopback.py
@@ -32,14 +31,14 @@ def main(quick=False, runs_dir=None, figures=True):
     with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream(0, gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream(0, gain={0: tx_gain_db()})}) as sdr:
         rate = float(sdr.rx.sample_rate)
         for _ in range(reps):
-            t = sdr.after(0.05)  # an instant ahead of the Run's clock: the same TimePoint books the burst and the capture
-            sdr.tx.repeat(x, at=t)
-            y = sdr.rx.capture(3 * L, at=t)
+            with sdr.aligned(sdr.after(0.05)):  # what is in the block begins at one instant, 50 ms ahead of the Run's clock
+                sdr.tx.repeat(x)
+                asked = sdr.rx.request(3 * L)
+            y = sdr.rx.result(asked)
             # np.correlate(y, x) is sum y[n + j] conj(x[j]); the first period holds exactly one peak.
             peaks.append(int(np.argmax(np.abs(np.correlate(y, x, mode="valid"))[:L])))
             captures.append(y)
             sdr.tx.stop()
-            sdr.sleep(0.05)  # the stop takes effect before the next burst is booked
     print(f"peak sample index over {reps} repetitions: {peaks}")
     expected = None
     if expect:

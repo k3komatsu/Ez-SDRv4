@@ -755,11 +755,12 @@ pub struct Trial {
 }
 
 /// R2's faults of a Run, as text: the transmit events (each with its stream) and the async section's reports that are not a flush's. The events and rows the Run left out are `rows_problem`'s.
-fn fault_reasons(manifest: &Manifest, async_rows: &Json) -> Vec<String> {
+pub fn fault_reasons(manifest: &Manifest, async_rows: &Json) -> Vec<String> {
     let mut out = Vec::new();
-    for name in ["radio.TIME_ERROR", "radio.TX_UNDERFLOW", "radio.LATE_COMMAND", "radio.COMMAND_REJECTED"] {
+    for name in ["radio.TIME_ERROR", "radio.TX_UNDERFLOW", "radio.LATE_COMMAND"] {
         out.extend(events_of_unchecked(manifest, name).iter().map(|event| format!("{name} on {}", event.source)));
     }
+    out.extend(super::refusals_not_after_loss(&manifest.events.delivered).map(|event| format!("radio.COMMAND_REJECTED on {}", event.source)));
     out.extend(async_rows.as_array().into_iter().flatten().filter(|row| is_async_fault(row)).map(|row| format!("{} on stream {}", row["code"].as_str().unwrap_or("?"), row["stream"])));
     out
 }

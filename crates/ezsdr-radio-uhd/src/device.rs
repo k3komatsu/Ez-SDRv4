@@ -132,6 +132,11 @@ impl DeviceError {
     pub fn failed(message: impl Into<String>) -> DeviceError {
         DeviceError { lost: false, message: message.into(), device: None, reached: true }
     }
+
+    /// The same error, of a call refused before it was handed to the device.
+    pub fn unsent(self) -> DeviceError {
+        DeviceError { reached: false, ..self }
+    }
 }
 
 impl fmt::Display for DeviceError {
@@ -511,6 +516,8 @@ pub enum FakeFault {
     ReplayUploadShort(usize),
     /// The `n`th (0-based) `replay_play` is answered `QueueFull` though the FIFO has room, and queues nothing: UHD's full-queue `op_failed` (U3).
     ReplayOpFailed(usize),
+    /// The `n`th (0-based) `replay_play` is queued and then answered with a failed control response: UHD's `op_failed` that is no full queue (not a loss).
+    ReplayPlayUnanswered(usize),
     /// The EOB ACK of the `n`th (0-based) `replay_play` the device accepted is never reported: a port whose Stop cannot be confirmed (R5).
     ReplayDropAckOfPlay(usize),
     /// The `n`th (0-based) `replay_send` lands half its words and returns the short count: not an error, the caller sends the rest (UR-3b).

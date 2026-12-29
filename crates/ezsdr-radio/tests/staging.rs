@@ -2411,11 +2411,11 @@ fn txbook_cancel_switch_removes_its_payload_from_held_and_unread_and_clears_play
         book.list.halt(CancelReason::Stop);
         book.list.book(pl(7));
         assert!(book.record.cancel_switch(), "unread {unread}: the record settles it");
-        assert!(book.cancel_switch(ActionId(2)), "unread {unread}");
+        assert!(book.cancel_switch(ActionId(2), &mut Vec::new()), "unread {unread}");
         assert_eq!(settled(&mut book.record), [(ActionId(2), SwitchOutcome::Cancelled)], "unread {unread}");
         assert_eq!(book.playing, None, "unread {unread}");
         assert_eq!(book.list.held, [(50, pl(5))].into(), "unread {unread}");
-        assert!(!book.cancel_switch(ActionId(2)), "unread {unread}: nothing left to cancel");
+        assert!(!book.cancel_switch(ActionId(2), &mut Vec::new()), "unread {unread}: nothing left to cancel");
         assert_eq!(settled(&mut book.record), [], "unread {unread}");
         let read: Vec<String> = std::iter::from_fn(|| book.list.read())
             .map(|read| match read {
@@ -3311,7 +3311,7 @@ fn txbook_a_paused_repeat_keeps_its_handed_cursor_and_its_plan_when_its_resume_p
 fn txbook_a_switch_replaces_a_paused_repeat_and_its_boundary_moves_with_the_resume_point() {
     let mut book = paused_repeat();
     book.move_switch(ActionId(2), 50);
-    book.replace_paused(switch_pl(1, 2));
+    let _ = book.replace_paused(switch_pl(1, 2));
     let open = book.open.as_ref().expect("the switch is the open booking");
     assert_eq!((open.booking, open.next, open.first, open.paused), (switch_pl(1, 2), 50, true, Some(Paused { handed: 20, planned: 50, lattice: (0, 10) })), "nothing of it is sent yet");
     assert_eq!(book.playing.map(|playing| (playing.id, playing.origin)), Some((ActionId(2), 50)), "its lattice starts at the moved boundary");
@@ -3329,17 +3329,17 @@ fn txbook_a_switch_replaces_a_paused_repeat_and_its_boundary_moves_with_the_resu
 fn txbook_the_abandon_of_a_repeat_a_switch_replaced_cancels_it_with_one_report() {
     let mut book = paused_repeat();
     book.move_switch(ActionId(2), 50);
-    book.replace_paused(switch_pl(1, 2));
-    assert_eq!(book.abandon(true, Some(ActionId(2)), 20, 0, 20 * 200, None), 1, "the switch, nothing of which was sent, is cancelled and told");
+    let _ = book.replace_paused(switch_pl(1, 2));
+    assert_eq!(book.abandon(true, Some(ActionId(2)), 20, 0, 20 * 200, None).0, [ActionId(2)], "the switch, nothing of which was sent, is cancelled and told");
     assert_eq!(book.playing, None);
     assert_eq!(book.record.take_settled().iter().map(|settled| (settled.id, settled.outcome, settled.boundary)).collect::<Vec<_>>(), [(ActionId(2), SwitchOutcome::Cancelled, 50)]);
     // A switch whose first send went (the pause ended) is not counted: the device failed it and said so.
     let mut sent = paused_repeat();
     sent.move_switch(ActionId(2), 50);
-    sent.replace_paused(switch_pl(1, 2));
+    let _ = sent.replace_paused(switch_pl(1, 2));
     let id = sent.issue(TxSend { count: 7, device_count: 7, ends: false });
     assert_eq!(sent.complete(id, Outcome::Accepted(7), None), Settle::Sent);
-    assert_eq!(sent.abandon(true, Some(ActionId(2)), 57, 0, 57 * 200, None), 0);
+    assert_eq!(sent.abandon(true, Some(ActionId(2)), 57, 0, 57 * 200, None).0, []);
 }
 
 #[test]
@@ -3699,7 +3699,7 @@ fn rm_15_the_hand_over_horizon_is_the_sample_at_now_plus_the_window() {
 
 #[test]
 fn rm_13_only_the_exact_marked_repeat_is_a_switch() {
-    let mark = |value: &str| (ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), Value::from(value));
+    let mark = |value: &str| (ezsdr_kernel::spec::Key::parse("radio.tx.start").unwrap(), Value::from(value));
     let marked = BTreeMap::from([mark("switch")]);
     let mut extra = marked.clone();
     extra.insert(key("radio.tx.c0.gain_db"), num(0.0));
@@ -3749,12 +3749,12 @@ fn rm_37_cancelling_a_switch_removes_only_its_own_payload() {
     let mut book = new_book();
     book.list.held.insert(100, switch_pl(1, 2));
     book.list.held.insert(200, switch_pl(2, 3));
-    assert!(!book.cancel_switch(ActionId(9)));
-    assert!(book.cancel_switch(ActionId(3)));
+    assert!(!book.cancel_switch(ActionId(9), &mut Vec::new()));
+    assert!(book.cancel_switch(ActionId(3), &mut Vec::new()));
     assert_eq!(book.list.held.keys().copied().collect::<Vec<_>>(), [100]);
     // An open switch that is not paused by a gap has started: it is not cancelled with the record's switch.
     book.take(switch_pl(3, 4), 300);
-    assert!(!book.cancel_switch(ActionId(4)));
+    assert!(!book.cancel_switch(ActionId(4), &mut Vec::new()));
 }
 
 #[test]

@@ -1687,7 +1687,7 @@ fn mr_16_timed_send_asap_in_the_stop_region_moves_with_time_error() {
 fn marked(domain: ClockDomainId, target: i64, repeat: bool, late_policy: LatePolicy, extra: bool) -> Action {
     let mut action = tx_action(domain, target, 2_000, repeat, late_policy);
     let Action::TxBurst { metadata, .. } = &mut action else { unreachable!() };
-    metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("on_time")));
+    metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("on_time")));
     if extra {
         metadata.insert(key("radio.other"), Value::Scalar(Scalar::from("x")));
     }
@@ -1701,7 +1701,7 @@ fn verdicts(harness: &mut Harness) -> (Vec<String>, usize) {
     (reasons, events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).count())
 }
 
-/// RM-13, RM-14: the on-time mark is the sole metadata of a timed repeat under `send_asap_and_flag`; anywhere else the burst is refused.
+/// RM-13, RM-14: the on-time mark is the sole metadata of a timed repeat under `send_asap_and_flag` or a timed finite burst under `drop_and_flag`; anywhere else the burst is refused.
 #[test]
 fn mr_16_the_on_time_mark_is_for_a_timed_send_asap_repeat_only() {
     let t0 = 2_000_000_000;
@@ -1722,6 +1722,9 @@ fn mr_16_the_on_time_mark_is_for_a_timed_send_asap_repeat_only() {
     harness.step(t0).unwrap();
     let (reasons, _) = verdicts(&mut harness);
     assert!(reasons.len() == 1 && reasons[0].starts_with("MR-16: target, clock"), "untimed: {reasons:?}");
+    harness.actions.push(marked(domain, 2_010_000, false, LatePolicy::DropAndFlag, false));
+    harness.step(t0).unwrap();
+    assert_eq!(verdicts(&mut harness), (Vec::new(), 0), "a finite burst under `send`'s policy takes the mark");
 }
 
 /// RM-14: a timed repeat with the mark is taken when it can start at its instant; one sample late it is refused with no `TIME_ERROR`, and nothing is booked.
@@ -1739,7 +1742,7 @@ fn rm_14_an_on_time_repeat_that_cannot_start_at_its_instant_is_refused() {
     harness.step(t0 + 10_000_000).unwrap();
     assert_eq!(
         verdicts(&mut harness),
-        (vec!["RM-14: the repeat cannot start at its instant: the radio is 0.001 ms too late for it; give a later at, or none to start as soon as possible".to_owned()], 0)
+        (vec!["RM-14: the transmission cannot start at its instant: the radio is 0.001 ms too late for it; give a later at, or none to start as soon as possible".to_owned()], 0)
     );
     harness.actions.push(marked(domain, now + 2_000, true, LatePolicy::SendAsapAndFlag, false));
     harness.step(t0 + 10_000_000).unwrap();
@@ -2085,7 +2088,7 @@ fn mr_16_repeat_is_contiguous_across_wraps() {
 fn switch_action(domain: ClockDomainId, target: i64, samples: usize) -> Action {
     let mut action = tx_action(domain, target, samples, true, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { metadata, .. } = &mut action {
-        metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+        metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")));
     }
     action
 }
@@ -2555,9 +2558,9 @@ fn mr_16_metadata_is_empty_or_the_mark_only() {
     // RM-13, MR-16 (note 47): a repeat on a busy stream is a switch only with the mark alone; empty metadata is
     // refused by the overlap rule, and any other metadata is refused as invalid.
     let other_key = BTreeMap::from([(key("radio.note"), Value::Scalar(Scalar::from("x")))]);
-    let mark_and_other = BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch"))), (key("radio.note"), Value::Scalar(Scalar::from("x")))]);
-    let other_value = BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("stop")))]);
-    let mark = BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]);
+    let mark_and_other = BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch"))), (key("radio.note"), Value::Scalar(Scalar::from("x")))]);
+    let other_value = BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("stop")))]);
+    let mark = BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")))]);
     for (metadata, accepted) in [(BTreeMap::new(), false), (other_key, false), (mark_and_other, false), (other_value, false), (mark, true)] {
         let (mut harness, domain) = playing_x3xx();
         let mut action = tx_action(domain, 2_005_000, 2_000, true, LatePolicy::SendAsapAndFlag);
@@ -2574,7 +2577,7 @@ fn mr_16_metadata_is_empty_or_the_mark_only() {
         let (mut harness, domain) = playing_x3xx();
         let mut action = tx_action(domain, 2_005_000, 2_000, true, policy);
         if let Action::TxBurst { metadata: slot, .. } = &mut action {
-            *slot = BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]);
+            *slot = BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")))]);
         }
         harness.actions.push(action);
         harness.step(2_005_000_000).unwrap();
@@ -2588,7 +2591,7 @@ fn mr_16_metadata_is_empty_or_the_mark_only() {
     for (metadata, refused) in [
         (BTreeMap::new(), false),
         (BTreeMap::from([(key("radio.note"), Value::Scalar(Scalar::from("x")))]), true),
-        (BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]), true),
+        (BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")))]), true),
     ] {
         let mut harness = tx_harness("x3xx");
         harness.arm_start(2_000_000_000).unwrap();
@@ -6802,3 +6805,6 @@ fn rm_25_an_unlinked_stream_keeps_no_asked_instant() {
     h.step(2_000_000).unwrap();
     assert_eq!(h.mock.retained().asked, 0);
 }
+
+#[path = "mock_radio/start_results.rs"]
+mod start_results;

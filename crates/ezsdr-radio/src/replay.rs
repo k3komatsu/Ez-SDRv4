@@ -467,7 +467,7 @@ pub struct Queued {
 /// RM-40: what a radio's readout queue keeps beyond the segments its Provider still plans: the settled segments, the readouts begun and finished, the floor a `Stop` leaves and each stream's last end.
 /// Declared times only: nothing measured enters. `planned` is, each time, the segments the Provider's plan holds with a cut above sample 0, as `(stream, booking)`; a finished or settled order may
 /// still be among them (a plan keeps a segment until it is pruned) and every order is counted once.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct ReadoutLedger {
     /// The end of the last finished readout.
     free_at: Option<i64>,

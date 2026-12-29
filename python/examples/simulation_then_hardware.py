@@ -49,9 +49,10 @@ def measure(prof, tx_gain, runs_dir):
     """One Run: the chirp at one instant booked for transmit and capture, and the receiver's estimates."""
     x = chirp()
     with ezsdr.connect(prof, runs_dir=runs_dir, rx={0: ezsdr.Stream(0, gain={0: rx_gain_db()})}, tx={0: ezsdr.Stream(0, gain={0: tx_gain})}) as sdr:
-        t = sdr.after(0.05)
-        sdr.tx.repeat(x, at=t)
-        y = sdr.rx.capture(3 * L, at=t)
+        with sdr.aligned(sdr.after(0.05)):
+            sdr.tx.repeat(x)
+            asked = sdr.rx.request(3 * L)
+        y = sdr.rx.result(asked)
         rate = float(sdr.rx.sample_rate)
     return receive(y, x), rate
 

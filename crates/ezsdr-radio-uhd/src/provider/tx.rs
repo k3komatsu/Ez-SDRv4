@@ -14,13 +14,13 @@ use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, BurstOpen, BurstStep, BurstTracker, Direction, LateOutcome, LatePolicy};
 use ezsdr_kernel::time::{Duration, TimePoint};
 use ezsdr_radio::kinds;
-use ezsdr_radio::payloads::{TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload};
+use ezsdr_radio::payloads::{StartOutcome, TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload};
 use ezsdr_radio::segment::{self, CLOSE_SAMPLES, SEND_CAP_MAX, Waveform, close_front, plan_send, send_cap};
-use ezsdr_radio::staging::{CLOSE_GAP, DeviceChain, DeviceEnd, DeviceSend, MoveRefusal, OpId, Outcome, Read, Reopen, Settle, TxBook, TxSend, handover_horizon, repeat_boundary};
+use ezsdr_radio::staging::{CLOSE_GAP, Carried, DeviceChain, DeviceEnd, DeviceSend, MoveRefusal, OpId, Outcome, Read, Reopen, Settle, TxBook, TxSend, handover_horizon, repeat_boundary};
 use serde_json::json;
 
 use super::control::ColdConfig;
-use super::core::{Clock, Core, Locked, Streams, burst_key, lock, rejected_key, stream_key};
+use super::core::{Clock, Core, Locked, Refusal, StartMark, Streams, burst_key, lock, rejected_key, stream_key};
 use crate::device::{Device, Dir, Iq, TxCode, TxReport};
 use crate::host::HostClock;
 use crate::profile::DEVICE_LEAD_NS;
@@ -49,7 +49,7 @@ pub(crate) struct Held {
     pub switch: bool,
     /// The burst has no requested instant (RS-19, RM-15): a late one moves at dispatch, silently, and no late policy applies.
     pub untimed: bool,
-    /// A repeat with the on-time mark (RM-14): found late at dispatch, it starts at a later period counted from its instant, and each such move is told.
+    /// The on-time mark (RM-14). Found late at dispatch, a repeat starts at a later period counted from its instant, and each such move is told; a finite burst is refused.
     pub on_time: bool,
     pub open: BurstOpen,
     pub policy: LatePolicy,
@@ -62,6 +62,8 @@ pub(crate) struct Held {
     pub order: Option<u64>,
     /// RM-41: the bytes of one sample when the booking is a generated waveform (the receipt's weight); the ledger charges it again when a dispatch move finds its piece pruned.
     pub generated: Option<u64>,
+    /// RM-44: the booking asked what became of its start. It stays when a halt releases the settings.
+    pub asked: Option<StartMark>,
 }
 
 impl ezsdr_radio::staging::Booked for Held {
@@ -72,6 +74,11 @@ impl ezsdr_radio::staging::Booked for Held {
     fn is_switch(&self) -> bool {
         self.switch
     }
+}
+
+/// A booking taken out of the list whose owner drops it after the streams lock: its waveform may be large.
+fn free(mut held: Held) {
+    drop(held.release());
 }
 
 /// What a halt took out of a booking before the owner read it (RM-41, UR-26): the decoded waveform and the booking's configuration snapshot. It only waits to be dropped, after the streams lock.
@@ -98,6 +105,11 @@ impl Drop for Released {
 }
 
 impl Held {
+    /// RM-44: its Action and whether it asked, as [`Streams::take_refusal`] takes them.
+    pub(super) fn who(&self) -> (Option<ezsdr_kernel::event::ActionId>, bool) {
+        (self.settings.action(), self.asked.is_some())
+    }
+
     /// The length the booking record holds for this burst: `None` for a repeat, which never ends.
     pub(super) fn record_len(&self) -> Option<i64> {
         (!self.repeat).then_some(self.waveform_len as i64)
@@ -180,6 +192,15 @@ struct Reached {
     tell: bool,
     resumes_at: Option<i64>,
     ended: bool,
+}
+
+/// What a booking's first send says of its start (RM-44).
+enum FirstSend {
+    /// Not a first send, or nothing to tell.
+    Silent,
+    /// The answer of a start the device took, with its first sample.
+    Started(ezsdr_kernel::event::ActionId, Option<StartOutcome>, i64),
+    Refused(Refusal),
 }
 
 /// What a report that reached the device burst did to its burst (UR-22).
@@ -401,28 +422,39 @@ impl Tx {
         self.with_held(|held| held.remove(&k))
     }
 
-    fn take_all_held(&self) -> BTreeMap<i64, Held> {
-        self.with_held(std::mem::take)
-    }
-
     /// Reads the stream's list in receipt order, one entry per critical section (UR-21, UR-26): a booking is held, a halt cancels what was read before it.
     pub(super) fn read_list(&mut self) {
         loop {
-            // Bound first: a `while let` on the lock keeps the guard through the body, which locks again.
-            let read = lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, self.k)).book.read();
-            match read {
-                None => break,
-                Some(Read::Booking(held)) => self.receive(held),
-                Some(Read::Halt { reason, cancelled, .. }) => self.stop_now(reason, cancelled),
+            let mut streams = lock(&self.core.streams);
+            match streams.stream_mut(stream_key(Dir::Tx, self.k)).book.read() {
+                None => {
+                    // RM-44: where the list is found empty, all that can still be sent is held, open or a repeat's, so what was dropped never is.
+                    let dropped = streams.sweep_dropped(self.k);
+                    drop(streams);
+                    for (action, outcome) in dropped {
+                        self.core.tell(None, action, outcome, None);
+                    }
+                    break;
+                }
+                Some(Read::Booking(held)) => {
+                    let unclocked = self.clock.is_none().then(|| streams.take_refusal(held.who()));
+                    drop(streams);
+                    self.receive(held, unclocked);
+                }
+                Some(Read::Halt { reason, cancelled, .. }) => {
+                    drop(streams);
+                    self.stop_now(reason, cancelled);
+                }
             }
         }
     }
 
-    fn receive(&mut self, mut held: Held) {
+    /// `unclocked`: the refusal taken with a booking read while the stream has no clock.
+    fn receive(&mut self, mut held: Held, unclocked: Option<Refusal>) {
         held.tile_repeat();
         let Some(clock) = self.clock else {
             // The stream has no clock after a failed streamer reopen (UR-22, UR-25).
-            return self.cancel_unstarted();
+            return self.core.tell_refusal(unclocked.expect("taken with the booking"), "UR-25: its transmit clock ended before the burst could start");
         };
         debug_assert_eq!(clock.domain, held.domain, "receipt refuses another SampleClock");
         self.hold(held);
@@ -433,11 +465,6 @@ impl Tx {
     pub(super) fn read_cut(&mut self, streams: &Streams, key: StreamKey) {
         // fits (#155): a transmit segment is cut only at sample 0, whose tick is the clock's origin.
         self.cut = self.clock.and_then(|clock| streams.line(key).and_then(|line| line.plan.first()).and_then(|segment| segment.cut).map(|cut| clock.instant(cut)));
-    }
-
-    /// UR-25: a burst booked while the stream has no clock (a failed streamer reopen ended it) is cancelled.
-    fn cancel_unstarted(&self) {
-        self.report_cancelled_burst("UR-25: its transmit clock ended before the burst could start", ezsdr_radio::CancelReason::ClockEnded);
     }
 
     #[cfg(test)]
@@ -582,8 +609,8 @@ impl Tx {
             debug_assert!(stale.is_none(), "a held burst starts before the open burst's next sample (RM-15)");
             if let Some(h) = stale {
                 let held = self.take_held(h).expect("the first key");
-                let Ok(held) = self.drop_unless_halted(held) else { return true };
-                self.refuse(&held, Duration::new(ClockDomainId::HOST_MONOTONIC, 0), "UR-21: the burst starts before the open burst's next sample; it is refused");
+                let Ok((held, refusal)) = self.refuse_unless_halted(held) else { return true };
+                self.refuse(&held, refusal, Duration::new(ClockDomainId::HOST_MONOTONIC, 0), "UR-21: the burst starts before the open burst's next sample; it is refused");
                 return true;
             }
             let held_cut = self.held_first();
@@ -701,12 +728,13 @@ impl Tx {
         let refused = {
             let mut streams = lock(&core.streams);
             let lost = core.is_lost();
-            streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost) || abandoned, lost)
+            let held = streams.stream_mut(key).book.complete_configure(id, !matches!(&result, Err(error) if !error.lost) || abandoned, lost);
+            held.map(|held| (streams.take_refusal(held.who()), held))
         };
         // `refused` is the booking a failed configure leaves in the owner's hand. With a Stop queued or the device lost (`lost`, read in the completing section) the record is left to the halt, but the booking is
         // still reported below as `device_failed`, as before B2: the halt's `cancelled` does not take it, because it is no longer held.
         match (refused, result) {
-            (Some(held), Err(error)) => core.device_failed(held.settings.action(), "tx_burst", &error),
+            (Some((refusal, _held)), Err(error)) => core.tell_refusal(refusal, &error.message),
             (None, Err(error)) => core.device_failed(None, "tx_burst", &error),
             _ => {}
         }
@@ -760,7 +788,7 @@ impl Tx {
         let (count, eob, hold, device_eob) = (plan.count, plan.eob, plan.hold, plan.device_eob);
         let (sending, pad, device_count) = (plan.sending as usize, plan.pad as usize, plan.device_count as usize);
         let (samples, burst_open, target) = (open.booking.waveform().clone(), open.booking.open, open.booking.target);
-        let (burst_id, switch) = (open.booking.settings.action(), open.booking.switch);
+        let switch = open.booking.switch;
         let planned = if first { open.booking.moved_from } else { None }.or(paused.map(|paused| paused.planned));
         // fits (#155): a send's samples lie below the hand-over horizon, the first sample whose tick reaches now plus the in-flight window, so their ticks are below that sum.
         let mut busy = (clock.instant(next), device_count as i64);
@@ -791,6 +819,7 @@ impl Tx {
                 // fits (#155): at most a finite booking's end, whose tick receipt and the dispatch move checked (UR-21).
                 let at = Some(clock.instant(next.saturating_sub(1)));
                 let mut short = false;
+                let mut failed = None;
                 let tail_sent = match self.core.device.tx_send(self.k, &buffers[..tail.channels], at, false, false, SEND_TIMEOUT) {
                     Ok(1) => {
                         busy = (clock.instant(next.saturating_sub(1)), busy.1 + 1);
@@ -801,15 +830,27 @@ impl Tx {
                         false
                     }
                     Err(error) => {
-                        self.core.device_failed(None, "tx_burst", &error);
+                        // A loss is published at once and answers what it takes; any other error is told with the start's answer.
+                        if error.lost {
+                            self.core.device_failed(None, "tx_burst", &error);
+                        } else {
+                            failed = Some(error);
+                        }
                         false
                     }
                 };
                 if !tail_sent {
-                    let (Settle::Abandon { cursor }, halted) = self.complete_send(op, Outcome::TailShort, None, (0, 0)) else { unreachable!("a failed tail abandons the burst") };
+                    let (Settle::Abandon { cursor }, halted, answer) = self.complete_send(op, Outcome::TailShort, device_count as i64, None, (0, 0), false) else {
+                        unreachable!("a failed tail abandons the burst")
+                    };
                     if short {
                         // The held sample of the burst before is lost with it, so that burst was cut short too (RM-11).
-                        self.short_send(burst_id, true, true, halted, device_first);
+                        self.short_send(answer, true, true, halted, device_first);
+                    } else if let Some(error) = failed {
+                        match answer {
+                            FirstSend::Refused(refusal) => self.core.tell_refusal(refusal, &error.message),
+                            _ => self.core.device_failed(None, "tx_burst", &error),
+                        }
                     }
                     return self.abandon(true, Some(cursor), false);
                 }
@@ -848,7 +889,12 @@ impl Tx {
         let end = next + count;
         let effect = DeviceSend { sob: device_sob, eob: device_eob, first: clock.instant(next), next: end, tail, front: plan.front(next, self.short_gap(clock)).map(|front| (clock.domain, front)) };
         // fits (#155): n is an X3xx decimation (at most 2040) and busy counts at most 20 001 samples.
-        let (settle, halted) = self.complete_send(op, result.as_ref().map_or(Outcome::Failed, |accepted| Outcome::Accepted(*accepted as i64)), Some(effect), (busy.0, busy.1 * clock.n));
+        let outcome = result.as_ref().map_or(Outcome::Failed, |accepted| Outcome::Accepted(*accepted as i64));
+        let lost = result.as_ref().is_err_and(|error| error.lost);
+        let (settle, halted, answer) = self.complete_send(op, outcome, device_count as i64, Some(effect), (busy.0, busy.1 * clock.n), lost);
+        if let FirstSend::Started(action, outcome, at) = answer {
+            self.core.tell(None, action, outcome, Some(clock.instant(at)));
+        }
         // The device burst is open when it was before this send, or this one's start went.
         let was_open = device_open;
         // A joiner is named with the last correlation: after a resume that is still the open device burst's, or none (UR-28).
@@ -873,7 +919,7 @@ impl Tx {
                     }
                     // After the correlation above: the last one is this device burst's.
                     let open = if accepted > 0 && device_sob { Some(clock.instant(next)) } else { device_first };
-                    self.short_send(burst_id, first && accepted == 0, switch, halted, open);
+                    self.short_send(answer, first && accepted == 0, switch, halted, open);
                     let result = self.abandon(was_open || accepted > 0, Some(cursor), device_eob);
                     if device_eob {
                         self.core.reject_note(json!({ "call": "tx_close", "stream": self.k,
@@ -884,7 +930,11 @@ impl Tx {
                 Err(error) => {
                     // Whether UHD sent packets before the error is unknown: a start that may have
                     // gone is counted for its report, then closed by the two-sample EOB below.
-                    self.core.device_failed(None, "tx_burst", &error);
+                    match answer {
+                        FirstSend::Refused(refusal) => self.core.tell_refusal(refusal, &error.message),
+                        // A loss answers what it takes; a later send's failure names nothing.
+                        _ => self.core.device_failed(None, "tx_burst", &error),
+                    }
                     if device_sob {
                         self.remember_part(TimePoint::new(clock.domain, next), resume_part);
                     } else if continuing {
@@ -948,16 +998,34 @@ impl Tx {
     /// A send's device outcome, in its own section under the streams lock: the book settles it, and a whole send's `effect` on the device burst
     /// with it (UR-22).
     /// A whole send also moves the stream's `busy` (UR-22): `busy` is the send's first sample's instant and the root ticks it carries.
-    fn complete_send(&self, op: OpId, outcome: Outcome, effect: Option<DeviceSend<Tail>>, busy: (i64, i64)) -> (Settle, bool) {
+    /// A booking's first send decides its start by what it carried (RM-44), in this section; the caller sends what is decided. `device_count` is the send's; `lost`: its error is the loss.
+    fn complete_send(&self, op: OpId, outcome: Outcome, device_count: i64, effect: Option<DeviceSend<Tail>>, busy: (i64, i64), lost: bool) -> (Settle, bool, FirstSend) {
         let mut streams = self.lock_for_send();
         let book = &mut streams.stream_mut(stream_key(Dir::Tx, self.k)).book;
+        let first = book.open.as_ref().filter(|open| open.first).map(|open| (open.next, open.booking.who()));
         let settle = book.complete(op, outcome, effect);
         if settle == Settle::Sent {
             book.note_sent(self.core.now(), Some(busy.0), busy.1);
         }
         // Whether a Stop, a halt or a loss queued by now tells the end of a burst this send abandons (RM-16, UR-26): read in this section.
         let halted = self.halt_wins(&streams);
-        (settle, halted)
+        let answer = first.map_or(FirstSend::Silent, |(next, who)| match Carried::of(outcome, device_count) {
+            Carried::Sent => match who {
+                (Some(action), true) => FirstSend::Started(action, streams.asked.begin(action), next),
+                _ => FirstSend::Silent,
+            },
+            // A Stop queued by now tells the end itself.
+            Carried::Unissued if !halted => FirstSend::Refused(streams.take_refusal(who)),
+            Carried::Unknown => {
+                if let Some(action) = who.0 {
+                    streams.asked.doubt(action);
+                }
+                // The loss answers what it leaves in doubt.
+                if lost { FirstSend::Silent } else { FirstSend::Refused(streams.take_refusal(who)) }
+            }
+            _ => FirstSend::Silent,
+        });
+        (settle, halted, answer)
     }
 
     fn record(&self, step: Result<BurstStep, ezsdr_kernel::stream::StreamError>) {
@@ -1078,8 +1146,12 @@ impl Tx {
             (Ok(confirmed), Some(clock)) => Some((clock.domain, close_front(clock.at_or_after(confirmed.ack_tick.saturating_sub(1)), 0, self.short_gap(clock)))),
             _ => None,
         };
-        let mut halted = false;
-        let mut open_cancelled = false;
+        const REASON: &str = "UR-22: cancelled because the TX streamer could not be reopened";
+        let mut begun = false;
+        let mut refused = Vec::new();
+        // Outlive the section: waveforms are not freed under the lock.
+        let mut held = BTreeMap::new();
+        let open;
         {
             let mut streams = lock(&core.streams);
             let outcome = if result.is_ok() {
@@ -1090,22 +1162,29 @@ impl Tx {
             } else {
                 Reopen::Interrupted { lost: core.is_lost() }
             };
-            let open = streams.stream_mut(key).book.complete_reopen(id, outcome);
+            let book = &mut streams.stream_mut(key).book;
+            let unsent = book.open.as_ref().is_some_and(|open| open.first);
+            open = book.complete_reopen(id, outcome);
             if outcome == Reopen::Failed {
-                open_cancelled = open.is_some();
+                // RM-44: what had not begun is refused by name, each taken here with its answer.
+                match &open {
+                    Some(held) if unsent => refused.push(streams.take_refusal(held.who())),
+                    Some(_) => begun = true,
+                    None => {}
+                }
+                held = std::mem::take(&mut streams.stream_mut(key).book.list.held);
+                refused.extend(held.values().map(|held| streams.take_refusal(held.who())));
                 self.halt_failed_reopen(&mut streams, key);
-                halted = true;
             }
             streams.give_back(claim);
         }
+        drop((held, open));
         self.sync_streamer();
-        if open_cancelled {
-            self.report_cancelled_burst("UR-22: cancelled because the TX streamer could not be reopened", ezsdr_radio::CancelReason::ClockEnded);
+        if begun {
+            self.report_cancelled_burst(REASON, ezsdr_radio::CancelReason::ClockEnded);
         }
-        if halted {
-            for _ in self.take_all_held().into_values() {
-                self.report_cancelled_burst("UR-22: cancelled because the TX streamer could not be reopened", ezsdr_radio::CancelReason::ClockEnded);
-            }
+        for refusal in refused {
+            self.core.tell_refusal(refusal, REASON);
         }
         if let Err(error) = &result {
             // UR-29: a loss is published whether or not a stop is booked; the stop only suppresses a refusal's report.
@@ -1169,8 +1248,15 @@ impl Tx {
         if !self.core.is_lost() && self.with_book(|book| !book.list.halted() && (book.open.is_some() || book.switch_at_cursor().is_some() || book.device.tail().is_some())) {
             self.burst_ended(TxUnderflowCause::Starved, open, None);
         }
-        self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the transmit timeline expired; burst not resumed" }));
-        self.abandon(self.with_device(|device| device.burst_is_open()), self.cursor(), false);
+        // RM-44: a burst joined to the one that expires, of which nothing was sent, is held again and judged alone, by its mark or its late policy.
+        self.with_book(|book| {
+            if book.open.as_ref().is_some_and(|open| open.first && open.paused.is_none() && !open.booking.switch) {
+                book.untake();
+            }
+        });
+        const REASON: &str = "UR-22: the transmit timeline expired; burst not resumed";
+        self.core.reject_note(json!({ "kind": "tx_burst", "reason": REASON }));
+        self.abandon_for(Some(REASON), self.with_device(|device| device.burst_is_open()), self.cursor(), false);
         true
     }
 
@@ -1192,8 +1278,7 @@ impl Tx {
                 Some(tick) => Some(tick),
                 None => {
                     // A device front past the clock's range leaves no resume point that fits (UR-22).
-                    self.end_unfit("UR-22: the resume point does not fit the clock; burst not resumed");
-                    return self.abandon(false, self.cursor(), false);
+                    return self.end_unfit("UR-22: the resume point does not fit the clock; burst not resumed");
                 }
             },
             None => None,
@@ -1202,8 +1287,7 @@ impl Tx {
         // fits (#155): a paused booking's next is a resume point checked against the clock, or its handed cursor, within one sample of a hand-over horizon.
         if clock.instant(next) < decided.max(front.unwrap_or(i64::MIN)) {
             let Some(at) = resume_boundary(clock, lattice.0, lattice.1, clock.instant(next), decided, front) else {
-                self.end_unfit("UR-22: the resume point does not fit the clock; burst not resumed");
-                return self.abandon(false, self.cursor(), false);
+                return self.end_unfit("UR-22: the resume point does not fit the clock; burst not resumed");
             };
             self.with_book(|book| {
                 book.move_resume_point(at);
@@ -1227,28 +1311,32 @@ impl Tx {
         let to = if h <= next { Some(next) } else { repeat_boundary(lattice.0, lattice.1, next.saturating_add(shortest)).filter(|to| clock.try_instant(*to).is_some()) };
         let Some(to) = to else {
             self.hold(held);
-            self.end_unfit("UR-22: the switch's boundary does not fit the clock; burst not resumed");
-            return self.abandon(false, self.cursor(), false);
+            return self.end_unfit("UR-22: the switch's boundary does not fit the clock; burst not resumed");
         };
         held.k = to;
-        self.with_book(|book| {
+        let displaced = self.with_book(|book| {
             if let Some(id) = id {
                 book.move_switch(id, to);
             }
             // At the resume point the switch replaces the repeat there; past it, it waits for its own boundary, where the repeat's part joins it.
             if h <= next {
-                book.replace_paused(held);
+                Some(book.replace_paused(held))
             } else {
                 book.list.held.insert(to, held);
+                None
             }
         });
+        if let Some(displaced) = displaced {
+            free(displaced);
+        }
         true
     }
 
     /// UR-22: a repeat paused in the gap that can never resume ends for good: the note, and a `TX_UNDERFLOW` without `resumes_at`, since its pause was told with one.
-    fn end_unfit(&self, reason: &str) {
+    fn end_unfit(&mut self, reason: &str) -> bool {
         self.underflow(TxUnderflowCause::Starved, None, self.core.event_time(self.sample_clock, self.core.now()));
         self.core.reject_note(json!({ "kind": "tx_burst", "reason": reason }));
+        self.abandon_for(Some(reason), false, self.cursor(), false)
     }
 
     /// UR-22: the open repeat's device burst was dropped or starved (`cause`, the `timing` row's): closes it at the handed cursor `H` and pauses the
@@ -1318,12 +1406,11 @@ impl Tx {
     /// that took nothing is both: it is refused, and the repeat it replaces ends.
     /// `halted`: a Stop, a halt or a loss was queued by the send's completion, and tells this end itself (RM-16, UR-26).
     /// `open`: the first instant of the device burst open now.
-    fn short_send(&mut self, id: Option<ezsdr_kernel::event::ActionId>, nothing: bool, cut: bool, halted: bool, open: Option<i64>) {
+    fn short_send(&mut self, answer: FirstSend, nothing: bool, cut: bool, halted: bool, open: Option<i64>) {
         const REASON: &str = "UR-22: a send did not complete within 1 s";
-        if halted || !nothing {
-            self.core.reject_note(json!({ "kind": "tx_burst", "reason": REASON }));
-        } else {
-            self.core.command_rejected(id, "tx_burst", REASON);
+        match answer {
+            FirstSend::Refused(refusal) => self.core.tell_refusal(refusal, REASON),
+            _ => self.core.reject_note(json!({ "kind": "tx_burst", "reason": REASON })),
         }
         if !halted && (!nothing || cut) {
             self.burst_ended(TxUnderflowCause::Lost, open, None);
@@ -1349,6 +1436,11 @@ impl Tx {
     /// Always true: abandoning a burst at `cursor`, the first sample the device has nothing past, is work, which `send`'s callers return.
     /// `eob_failed`: the send that failed was the device burst's own end-of-burst, so no close is sent and the device burst waits for the reopen.
     fn abandon(&mut self, device_open: bool, cursor: Option<i64>, eob_failed: bool) -> bool {
+        self.abandon_for(None, device_open, cursor, eob_failed)
+    }
+
+    /// [`Tx::abandon`]. `unsent`: the reason an open booking of which nothing was sent is refused with, by name (RM-44); none after that booking's own send, which decided it.
+    fn abandon_for(&mut self, unsent: Option<&str>, device_open: bool, cursor: Option<i64>, eob_failed: bool) -> bool {
         // A send that failed or came up short: end the device burst if one is open, so
         // that none is left without end-of-burst (Review N, N7), with an empty buffer —
         // the burst's samples after what the device took are not sent (Review P, NB-1).
@@ -1365,11 +1457,41 @@ impl Tx {
                 .unwrap_or_else(|| (self.with_book(|book| book.switch_at_cursor().is_some_and(|held| held.k == cursor)), None, Some(cursor)));
             // fits (#155): UR-40 keeps device ticks and the clock's origin within 2^63 of each other, so the sample index fits.
             let now = clock.at_or_after(self.core.now());
-            let cancelled = self.with_book(|book| {
-                book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()))
-            });
-            for _ in 0..cancelled {
-                self.report_cancelled_burst("UR-22: the repeat switch was cancelled with the repeat it replaces", ezsdr_radio::CancelReason::Stop);
+            const CANCELLED: &str = "UR-22: the repeat switch was cancelled with the repeat it replaces";
+            let (refused, notes, removed) = {
+                let mut streams = lock(&self.core.streams);
+                // A queued Stop or a loss tells the end itself.
+                let silent = self.halt_wins(&streams);
+                let book = &mut streams.stream_mut(stream_key(Dir::Tx, self.k)).book;
+                let open = book.open.as_ref().filter(|open| open.first).map(|open| open.booking.who());
+                let (cancelled, removed) =
+                    book.abandon(repeat, id, cursor, now, clock.try_instant(close_front(cursor, CLOSE_SAMPLES, CLOSE_GAP)).unwrap_or(i64::MAX), finite_end.filter(|_| !self.core.is_lost()));
+                let mut refused = Vec::new();
+                if silent {
+                    (refused, cancelled.len(), removed)
+                } else {
+                    if let (Some(reason), Some(who)) = (unsent, open.filter(|who| !who.0.is_some_and(|id| cancelled.contains(&id)))) {
+                        refused.push((streams.take_refusal(who), reason));
+                    }
+                    let mut notes = 0;
+                    for id in cancelled {
+                        // The open booking's own send refused it already (`unsent` is none after a send).
+                        if unsent.is_none() && open.is_some_and(|who| who.0 == Some(id)) {
+                            notes += 1;
+                            continue;
+                        }
+                        let asked = streams.asked.asked(id);
+                        refused.push((streams.take_refusal((Some(id), asked)), CANCELLED));
+                    }
+                    (refused, notes, removed)
+                }
+            };
+            removed.into_iter().for_each(free);
+            for (refusal, reason) in refused {
+                self.core.tell_refusal(refusal, reason);
+            }
+            for _ in 0..notes {
+                self.report_cancelled_burst(CANCELLED, ezsdr_radio::CancelReason::Stop);
             }
         }
         let mut end = if eob_failed { DeviceEnd::Uncertain } else { DeviceEnd::Closed };
@@ -1407,9 +1529,9 @@ impl Tx {
     }
 
     /// A burst the record cannot place (UR-21, UR-23): `TIME_ERROR { refused }`, then `COMMAND_REJECTED` naming its Action.
-    fn refuse(&self, held: &Held, late_by: Duration, reason: &str) {
+    fn refuse(&self, held: &Held, refusal: Refusal, late_by: Duration, reason: &str) {
         self.time_error(TimeErrorOutcome::Refused, late_by, held.target);
-        self.core.command_rejected(held.settings.action(), "tx_burst", reason);
+        self.core.tell_refusal(refusal, reason);
     }
 
     fn report_send_asap(&self, held: &Held, late_by: Duration) {
@@ -1451,6 +1573,18 @@ impl Tx {
         Ok(held)
     }
 
+    /// [`Tx::drop_unless_halted`] for a booking refused by name: its refusal and answer are taken in the same section (RM-44).
+    fn refuse_unless_halted(&self, held: Held) -> Result<(Held, Refusal), ()> {
+        let mut streams = lock(&self.core.streams);
+        if self.halt_wins(&streams) {
+            self.leave_for_halt(streams, held);
+            return Err(());
+        }
+        streams.stream_mut(stream_key(Dir::Tx, self.k)).book.drop_piece(held.k, held.record_len());
+        let refusal = streams.take_refusal(held.who());
+        Ok((held, refusal))
+    }
+
     /// `front` is the device chain's front.
     fn dispatch_start(&mut self, clock: Clock, mut held: Held, front: Option<(ClockDomainId, i64)>) -> Option<Held> {
         let lead = self.core.device_lead();
@@ -1488,8 +1622,8 @@ impl Tx {
             Ok(LateOutcome::OnTime {}) => Some(held),
             Ok(LateOutcome::SendAsap { .. }) if held.untimed => {
                 let Some(start) = bound else {
-                    let Ok(held) = self.drop_unless_halted(held) else { return None };
-                    self.core.command_rejected(held.settings.action(), "tx_burst", &clock_range_reason(end_tick));
+                    let Ok((_held, refusal)) = self.refuse_unless_halted(held) else { return None };
+                    self.core.tell_refusal(refusal, &clock_range_reason(end_tick));
                     return None;
                 };
                 let moved = {
@@ -1497,27 +1631,28 @@ impl Tx {
                     if self.halt_wins(&streams) {
                         return self.leave_for_halt(streams, held);
                     }
-                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)
+                    let moved = streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_untimed(held.settings.action(), held.k, start, held.record_len(), held.generated, fits);
+                    moved.map_err(|why| (why, streams.take_refusal(held.who())))
                 };
                 match moved {
                     Ok(start) => {
                         held.k = start;
                         Some(held)
                     }
-                    Err(MoveRefusal::Overlap) => {
-                        self.core.command_rejected(held.settings.action(), "tx_burst", "UR-21: the burst overlaps an accepted booking");
+                    Err((MoveRefusal::Overlap, refusal)) => {
+                        self.core.tell_refusal(refusal, "UR-21: the burst overlaps an accepted booking");
                         None
                     }
-                    Err(MoveRefusal::ClockRange(tick)) => {
-                        self.core.command_rejected(held.settings.action(), "tx_burst", &clock_range_reason(tick));
+                    Err((MoveRefusal::ClockRange(tick), refusal)) => {
+                        self.core.tell_refusal(refusal, &clock_range_reason(tick));
                         None
                     }
                 }
             }
             Ok(late @ LateOutcome::SendAsap { late_by }) => {
                 let Some(mut start) = bound else {
-                    let Ok(held) = self.drop_unless_halted(held) else { return None };
-                    self.refuse(&held, late_by, &clock_range_reason(end_tick));
+                    let Ok((held, refusal)) = self.refuse_unless_halted(held) else { return None };
+                    self.refuse(&held, refusal, late_by, &clock_range_reason(end_tick));
                     return None;
                 };
                 let (mut late, mut late_by) = (late, late_by);
@@ -1528,8 +1663,8 @@ impl Tx {
                     let Some((next, by)) = told else {
                         let (k, period) = (i128::from(held.k), i128::from(held.waveform_len as i64));
                         let moved_tick = i128::from(clock.origin) + (k + (i128::from(start) - k + period - 1).div_euclid(period) * period) * i128::from(clock.n);
-                        let Ok(held) = self.drop_unless_halted(held) else { return None };
-                        self.refuse(&held, late_by, &clock_range_reason(moved_tick));
+                        let Ok((held, refusal)) = self.refuse_unless_halted(held) else { return None };
+                        self.refuse(&held, refusal, late_by, &clock_range_reason(moved_tick));
                         return None;
                     };
                     (start, late, late_by) = (next, LateOutcome::SendAsap { late_by: by }, by);
@@ -1539,7 +1674,8 @@ impl Tx {
                     if self.halt_wins(&streams) {
                         return self.leave_for_halt(streams, held);
                     }
-                    streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), held.generated, fits)
+                    let moved = streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(held.settings.action(), held.k, start, held.record_len(), held.generated, fits);
+                    moved.map_err(|why| (why, streams.take_refusal(held.who())))
                 };
                 match moved {
                     Ok(()) => {
@@ -1553,12 +1689,12 @@ impl Tx {
                         held.open.requested_target = held.open.requested_target.or(Some(held.target));
                         Some(held)
                     }
-                    Err(MoveRefusal::Overlap) => {
-                        self.refuse(&held, late_by, "UR-21: the moved start overlaps an accepted booking");
+                    Err((MoveRefusal::Overlap, refusal)) => {
+                        self.refuse(&held, refusal, late_by, "UR-21: the moved start overlaps an accepted booking");
                         None
                     }
-                    Err(MoveRefusal::ClockRange(tick)) => {
-                        self.refuse(&held, late_by, &clock_range_reason(tick));
+                    Err((MoveRefusal::ClockRange(tick), refusal)) => {
+                        self.refuse(&held, refusal, late_by, &clock_range_reason(tick));
                         None
                     }
                 }
@@ -1566,6 +1702,11 @@ impl Tx {
             Ok(LateOutcome::Drop { late_by }) => {
                 // The region goes as a refused head's does (RM-15). No switch replaces a repeat dropped here: a switch is accepted only on a
                 // repeat that has started on the device (UR-38), which is never judged at dispatch again.
+                if held.on_time {
+                    let Ok((_held, refusal)) = self.refuse_unless_halted(held) else { return None };
+                    self.core.tell_refusal(refusal, &ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX)));
+                    return None;
+                }
                 let Ok(held) = self.drop_unless_halted(held) else { return None };
                 self.time_error(TimeErrorOutcome::Drop, late_by, held.target);
                 self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-21: the late policy dropped the burst" }));
@@ -1578,10 +1719,8 @@ impl Tx {
                 None
             }
             Err(error) => {
-                if self.drop_unless_halted(held).is_err() {
-                    return None;
-                }
-                self.core.command_rejected(None, "tx_burst", &format!("UR-21: {error}"));
+                let Ok((_held, refusal)) = self.refuse_unless_halted(held) else { return None };
+                self.core.tell_refusal(refusal, &format!("UR-21: {error}"));
                 None
             }
         }
@@ -1728,8 +1867,9 @@ impl Tx {
                     self.underflow(cause, resumes_at, time);
                 }
                 if dropped == Dropped::Ended {
-                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the device burst underflowed; burst not resumed" }));
-                    self.abandon(self.with_device(|device| device.burst_is_open()), self.cursor(), false);
+                    const REASON: &str = "UR-22: the device burst underflowed; burst not resumed";
+                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": REASON }));
+                    self.abandon_for(Some(REASON), self.with_device(|device| device.burst_is_open()), self.cursor(), false);
                 }
             }
             TxCode::TimeError => {
@@ -1760,8 +1900,9 @@ impl Tx {
                     self.core.stat("tx_late_unnamed", reached.unnamed);
                 }
                 if dropped == Dropped::Ended {
-                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": "UR-22: the device dropped the burst late; burst not resumed" }));
-                    self.abandon(self.with_device(|device| device.burst_is_open()), self.cursor(), false);
+                    const REASON: &str = "UR-22: the device dropped the burst late; burst not resumed";
+                    self.core.reject_note(json!({ "kind": "tx_burst", "reason": REASON }));
+                    self.abandon_for(Some(REASON), self.with_device(|device| device.burst_is_open()), self.cursor(), false);
                 }
             }
             TxCode::Other(_) => {}
@@ -1923,6 +2064,7 @@ mod tests {
     mod n75;
     mod n99;
     mod o1;
+    mod rm44;
 
     fn held(clock: &super::Clock, k: i64, len: usize, policy: LatePolicy) -> Held {
         Held {
@@ -1941,6 +2083,7 @@ mod tests {
             moved_from: None,
             generated: None,
             order: None,
+            asked: None,
         }
     }
 
@@ -5041,6 +5184,7 @@ mod tests {
             moved_from: None,
             generated: None,
             order: None,
+            asked: None,
         }
     }
 
@@ -6817,6 +6961,9 @@ mod tests {
         let late: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).collect();
         assert_eq!(late.len(), 1, "{events:?}");
         assert_eq!(late[0].payload["outcome"], "drop");
+        // Judged by its policy and by nothing else: a burst that was never sent has no timeline to run out of.
+        assert!(events.iter().all(|event| event.kind.as_str() != ezsdr_radio::kinds::TX_UNDERFLOW), "{events:?}");
+        assert!(lock(&core.rec).rejected.iter().all(|row| !row["reason"].as_str().is_some_and(|reason| reason.contains("timeline expired"))), "{:?}", lock(&core.rec).rejected);
     }
 
     #[test]
@@ -7885,9 +8032,9 @@ mod tests {
         SwitchRig { core, device, time, events, control, tx, clock, waves: refs, _guard: guard }
     }
 
-    /// The switch mark (RM-37): `radio.repeat_operation = "switch"`.
+    /// The switch mark (RM-37): `radio.tx.start = "switch"`.
     fn switch_mark() -> BTreeMap<ezsdr_kernel::spec::Key, ezsdr_kernel::spec::Value> {
-        BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("switch")))])
+        BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.tx.start").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("switch")))])
     }
 
     /// Books the repeat of `rig.waves[wave]` at sample `k` (the first repeat books at its origin, 2 000).
@@ -8100,6 +8247,7 @@ mod tests {
         rig.tx.report(crate::device::TxReport { code: crate::device::TxCode::SeqError, tick: None, channel: 0 });
         drain_tx(&mut rig.tx);
         assert!(held_keys(&rig.tx).is_empty(), "the switch's held burst goes with the switch");
+        assert_eq!(refusals(&rig.events), ["UR-22: the repeat switch was cancelled with the repeat it replaces"]);
         book_with(&mut rig.control, &rig.core, 4, 0, rig.clock, 20_000, &rig.waves[0], false, LatePolicy::DropAndFlag, BTreeMap::new());
         assert_eq!(refusals(&rig.events), Vec::<String>::new(), "the abandoned repeat ends at its cursor, so a burst on time at 20 000 is accepted: {:?}", lock(&rig.core.rec).rejected);
         book_switch(&mut rig, 5, 20_100, 1);
@@ -8310,13 +8458,13 @@ mod tests {
     fn ur_21_metadata_is_empty_or_the_mark_only() {
         // Row 45: a repeat takes no metadata but the switch mark, and the mark alone on a repeat under SendAsapAndFlag is a switch.
         let mut rig = switch_rig(vec![vec![OLD; 1_000]]);
-        let other = BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.repeat_operation").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("start")))]);
+        let other = BTreeMap::from([(ezsdr_kernel::spec::Key::parse("radio.tx.start").unwrap(), ezsdr_kernel::spec::Value::Scalar(ezsdr_kernel::spec::Scalar::from("start")))]);
         book_with(&mut rig.control, &rig.core, 1, 0, rig.clock, 2_000, &rig.waves[0], true, LatePolicy::DropAndFlag, other);
-        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"]);
+        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark (RM-13)"]);
         book_with(&mut rig.control, &rig.core, 4, 0, rig.clock, 2_000, &rig.waves[0], false, LatePolicy::DropAndFlag, switch_mark());
-        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"], "the mark alone on a finite burst is not a switch");
+        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark (RM-13)"], "the mark alone on a finite burst is not a switch");
         book_with(&mut rig.control, &rig.core, 6, 0, rig.clock, 2_000, &rig.waves[0], false, LatePolicy::SendAsapAndFlag, switch_mark());
-        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"], "nor under SendAsapAndFlag");
+        assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark (RM-13)"], "nor under SendAsapAndFlag");
         book_switch(&mut rig, 2, 2_000, 0);
         assert_eq!(refusals(&rig.events), ["UR-21: a repeat switch needs a playing repeat and no pending switch"]);
         book_repeat(&mut rig, 3, 2_000, 0);
@@ -8324,9 +8472,87 @@ mod tests {
         // RM-13: the mark on a repeat under another late policy is refused at receipt as any misplaced mark, and the repeat plays on.
         for policy in [LatePolicy::DropAndFlag, LatePolicy::RejectAtPlan] {
             book_with(&mut rig.control, &rig.core, 5, 0, rig.clock, 3_000, &rig.waves[0], true, policy, switch_mark());
-            assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"], "{policy:?}");
+            assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark (RM-13)"], "{policy:?}");
         }
         assert!(time_errors(&rig.events).is_empty() && lock(&rig.core.rec).switches.is_empty());
+    }
+
+    /// Books a marked `send` of `rig.waves[0]` at sample `k`: finite, under DropAndFlag.
+    fn book_marked_send(rig: &mut SwitchRig, id: u64, k: i64, mark: &str, extra: bool, untimed: bool) {
+        use ezsdr_kernel::spec::{Key, Scalar, Value};
+        let mut metadata = BTreeMap::from([(Key::parse(mark).unwrap(), Value::Scalar(Scalar::from("on_time")))]);
+        if extra {
+            metadata.insert(Key::parse("radio.other").unwrap(), Value::Scalar(Scalar::from("x")));
+        }
+        let node = rig.core.description.stream_node(&rig.core.id, Dir::Tx, 0);
+        let action = Action::TxBurst {
+            target: super::super::test_support::target_of(&node),
+            waveform: rig.waves[0].clone().into(),
+            repeat: false,
+            at: AbsoluteDeadline::new(TimePoint::new(rig.clock.domain, k)),
+            requested_at: None,
+            late_policy: LatePolicy::DropAndFlag,
+            metadata,
+        };
+        let mut dispatched = Dispatched::new(ActionId(id), action, Some(node));
+        dispatched.untimed = untimed;
+        rig.control.book(dispatched);
+    }
+
+    /// The Actions refused and the reasons, and the number of `TIME_ERROR`s, since the last call.
+    fn verdicts(events: &EventCollector) -> (Vec<(serde_json::Value, String)>, usize) {
+        let drained = events.drain(TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0));
+        let refused =
+            drained.iter().filter(|e| e.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|e| (e.payload["action"].clone(), e.payload["reason"].as_str().unwrap().to_owned())).collect();
+        (refused, drained.iter().filter(|e| e.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).count())
+    }
+
+    #[test]
+    fn rm_14_a_late_send_with_the_mark_is_refused() {
+        // RM-14: on time it is sent whole; late at receipt, or only at dispatch, it is refused by name, with no `TIME_ERROR` and nothing sent.
+        let refused = |(refusals, errors): (Vec<(serde_json::Value, String)>, usize), what: &str| {
+            assert_eq!((refusals.len(), errors), (1, 0), "{what}: {refusals:?}");
+            assert_eq!(refusals[0].0, serde_json::to_value(ActionId(1)).unwrap(), "{what}");
+            assert!(refusals[0].1.starts_with("RM-14: the transmission cannot start at its instant: the radio is "), "{what}: {refusals:?}");
+        };
+        let sent = |rig: &SwitchRig| rig.device.calls().iter().any(|call| call.starts_with("tx_send "));
+
+        let mut rig = switch_rig(vec![vec![OLD; 1_000]]);
+        book_marked_send(&mut rig, 1, 20_000, "radio.tx.start", false, false);
+        run(&mut rig, 0, 40);
+        assert_eq!(verdicts(&rig.events), (Vec::new(), 0));
+        assert_eq!(rig.device.transmitted(rig.clock.instant(20_000), 1_000), vec![Some(OLD); 1_000]);
+
+        let mut rig = switch_rig(vec![vec![OLD; 1_000]]);
+        device_at(&rig.core, &rig.time, &rig.device, rig.core.ticks(19_000_000));
+        book_marked_send(&mut rig, 1, 20_000, "radio.tx.start", false, false);
+        refused(verdicts(&rig.events), "at receipt");
+        run(&mut rig, 19, 40);
+        assert!(!sent(&rig), "{:?}", rig.device.calls());
+
+        let mut rig = switch_rig(vec![vec![OLD; 1_000]]);
+        book_marked_send(&mut rig, 1, 20_000, "radio.tx.start", false, false);
+        assert_eq!(verdicts(&rig.events), (Vec::new(), 0), "on time at receipt");
+        run(&mut rig, 19, 40);
+        refused(verdicts(&rig.events), "at dispatch");
+        assert!(!sent(&rig), "{:?}", rig.device.calls());
+
+        // The refused send gives its region back: one of 20 000 samples at 20 000, then one inside those samples.
+        let mut rig = switch_rig(vec![vec![OLD; 20_000]]);
+        book_marked_send(&mut rig, 1, 20_000, "radio.tx.start", false, false);
+        run(&mut rig, 19, 20);
+        refused(verdicts(&rig.events), "at dispatch");
+        book_marked_send(&mut rig, 2, 30_000, "radio.tx.start", false, false);
+        assert_eq!(verdicts(&rig.events), (Vec::new(), 0), "the region is free");
+    }
+
+    #[test]
+    fn rm_13_the_mark_stands_alone() {
+        let mut rig = switch_rig(vec![vec![OLD; 1_000]]);
+        for (what, mark, extra, untimed) in [("the old name", "radio.repeat_operation", false, false), ("a second key", "radio.tx.start", true, false), ("untimed", "radio.tx.start", false, true)] {
+            book_marked_send(&mut rig, 1, 20_000, mark, extra, untimed);
+            assert_eq!(refusals(&rig.events), ["UR-21: TxBurst.metadata must be empty or one mark (RM-13)"], "{what}");
+        }
     }
 
     #[test]

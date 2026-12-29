@@ -85,6 +85,20 @@ pub(crate) mod text {
     pub fn issue_refused(port: usize, message: &str) -> String {
         format!("UR-21: the device refused the repeat on port {port}: {message}")
     }
+    /// A repeat late at the claim that its policy moves and that cannot be moved.
+    pub const MOVE_CLOCK_RANGE: &str = "UR-21: the late repeat cannot be moved to a start that fits the transmit clock";
+    pub const MOVE_OVERLAPS: &str = "UR-21: the moved start overlaps an accepted booking";
+    pub const LATENESS_UNKNOWN: &str = "UR-21: the burst's lateness cannot be told on the transmit clock";
+    /// A user's Stop that a port did not confirm, with no sign that the port ended (UR-28b).
+    pub fn stop_unconfirmed(port: usize) -> String {
+        format!(
+            "UR-28b: transmit port {port} did not confirm your Stop and may still be transmitting. Close the session and connect again: opening the radio resets it. Until then the radio cannot be used."
+        )
+    }
+    /// The same, of a port that reported its own end but could not be closed.
+    pub fn stop_unclosed(port: usize) -> String {
+        format!("UR-28b: transmit port {port} stopped transmitting, but the radio could not finish closing it. Close the session and connect again; until then the radio cannot be used.")
+    }
 }
 
 /// Where the stream's one booking is (§2.2 of the plan). `Issuing` is inside one pass: no other thread observes it between a claim and the pass's end.
@@ -235,8 +249,8 @@ struct Settle {
     /// The window `W` after the first STOP's tick (R3.3); `deadline` is set when that tick is read.
     w: i64,
     deadline: Option<i64>,
-    /// The booking was refused: its Action and the reason, said when the ports are settled.
-    refusal: Option<(Option<ActionId>, String)>,
+    /// The booking was refused: the reason, said when the ports are settled.
+    refusal: Option<String>,
     /// Why it ended (UR-28d); a cause that is the device's own (`Cause::ends`) leaves the ledger and the stream's record as the repeat's end when the ports are settled.
     cause: Cause,
     /// The first TIME_ERROR's tick of a late repeat.
@@ -266,6 +280,10 @@ pub(crate) struct ReplayTx {
     channels: Channels,
     /// The device tick of the first of the drains that failed without a loss since the last that worked.
     drain_failed: Option<i64>,
+    /// The port a settlement left unconfirmed by its STOP (not by an upload), and whether it had reported its end; taken when told.
+    unconfirmed: Option<(usize, bool)>,
+    /// A user's Stop was read while the ports were still to be settled.
+    stop_owed: bool,
 }
 
 impl ReplayTx {
@@ -277,7 +295,7 @@ impl ReplayTx {
         if let Some(clock) = clock {
             lock(core.replay_block(device)).trackers.insert(k, BurstTracker::new(clock.domain));
         }
-        ReplayTx { core, k, device, cmds, clock, ports, phase: Phase::Idle, active: None, settle: None, terms, channels, drain_failed: None }
+        ReplayTx { core, k, device, cmds, clock, ports, phase: Phase::Idle, active: None, settle: None, terms, channels, drain_failed: None, unconfirmed: None, stop_owed: false }
     }
 
     pub fn run(mut self) {
@@ -414,14 +432,19 @@ impl ReplayTx {
 
     /// The next thing the stream's list holds, read under `streams`; a halt is noted in the closing slot in the same section (`Provider::stop`'s peek no longer sees it), and `halt_read` is a test's probe of the gap after it.
     fn pop_list(&self) -> Option<ezsdr_radio::staging::Read<Held>> {
-        let read = {
+        let (read, dropped) = {
             let mut streams = lock(&self.core.streams);
             let read = streams.stream_mut(stream_key(Dir::Tx, self.k)).book.read();
             if matches!(read, Some(ezsdr_radio::staging::Read::Halt { .. })) {
                 closing::note_halt(&self.core, self.device, self.k);
             }
-            read
+            // RM-44: where the list is found empty, all that can still be sent is held or the owner's, so what was dropped never is.
+            let dropped = if read.is_none() { streams.sweep_dropped(self.k) } else { Vec::new() };
+            (read, dropped)
         };
+        for (action, outcome) in dropped {
+            self.core.tell(None, action, outcome, None);
+        }
         self.core.probe("halt_read", None);
         read
     }
@@ -474,6 +497,13 @@ impl ReplayTx {
 
     /// A halt reaches the booking the owner holds: before its issue it is cancelled (no RF: nothing was handed over), after it every port that accepted a command is stopped (F5). A booking cancelled before its issue is reported whether or not a restart answered lost (UR-26).
     fn halt(&mut self, reason: ezsdr_radio::CancelReason, text: &str, bound: Option<i64>) -> Result<bool, DeviceError> {
+        // UR-28b: by the halt's own reason, for `Cause::Stop` is `Provider::stop`'s too.
+        if reason == ezsdr_radio::CancelReason::Stop {
+            match self.phase {
+                Phase::Issuing | Phase::Issued | Phase::Live | Phase::Settling => self.stop_owed = true,
+                Phase::Idle | Phase::Uploading | Phase::Held | Phase::Lost => self.tell_stop(),
+            }
+        }
         match self.phase {
             Phase::Uploading | Phase::Held => {
                 let cancelled = self.cancel_before_issue();
@@ -487,6 +517,14 @@ impl ReplayTx {
                 self.begin_settle(Cause::Stop, None, None, if reason == ezsdr_radio::CancelReason::Stop { bound } else { None })
             }
             Phase::Settling | Phase::Idle | Phase::Lost => Ok(false),
+        }
+    }
+
+    /// UR-28b: a user's Stop that a port of this stream did not confirm, told once; it names no Action.
+    fn tell_stop(&mut self) {
+        if let Some((port, ended)) = self.unconfirmed.take() {
+            let reason = if ended { text::stop_unclosed(port) } else { text::stop_unconfirmed(port) };
+            self.core.command_rejected(None, "stop", &reason);
         }
     }
 
@@ -533,12 +571,12 @@ impl ReplayTx {
                 streams.stream_mut(key).book.list.held.insert(held.k, held);
                 return Ok(false);
             }
-            self.refuse_unstarted(Some(streams), order, held.k, held.settings.action(), text::unusable_for(port, why));
+            self.refuse_unstarted(Some(streams), order, held.k, held.who(), text::unusable_for(port, why));
             return Ok(true);
         }
         let len = held.waveform_len as u64;
         let (Some(tile), Some(bytes)) = (replay::tile_samples(len, share_samples), replay::upload_bytes(len, share_samples, self.ports.len() as u64)) else {
-            self.refuse_unstarted(None, order, held.k, held.settings.action(), text::NO_UPLOAD.to_owned());
+            self.refuse_unstarted(None, order, held.k, held.who(), text::NO_UPLOAD.to_owned());
             return Ok(true);
         };
         // Staged values (RM-21): the radio is idle here (the last repeat is settled), so the booking's snapshot goes to the device before this repeat is uploaded, and long before its issue.
@@ -556,10 +594,7 @@ impl ReplayTx {
             return Ok(false);
         }
         if let Err(error) = applied {
-            self.cancelled_rows(Cause::Cancelled);
-            self.give_back(order, held.k, None);
-            self.leave_queue(Some(order));
-            self.core.device_failed(held.settings.action(), "tx_burst", &error);
+            self.refuse_unstarted(None, order, held.k, held.who(), error.message);
             return Ok(true);
         }
         let share = self.ports.iter().map(|rec| dram.shares[self.core.tx_place(rec.port).1]).collect();
@@ -624,13 +659,14 @@ impl ReplayTx {
     }
 
     /// A booking that never reached the device: out of the ledger and the queue, a rejected command with its id. `streams` is the section the caller checked for a halt or a loss in, when it did.
-    fn refuse_unstarted(&mut self, streams: Option<Locked<'_, Streams>>, order: u64, start: i64, id: Option<ActionId>, reason: String) {
+    fn refuse_unstarted(&mut self, streams: Option<Locked<'_, Streams>>, order: u64, start: i64, who: (Option<ActionId>, bool), reason: String) {
         let mut streams = streams.unwrap_or_else(|| lock(&self.core.streams));
         self.give_back_in(&mut streams, order, start, None);
         streams.replay.done(self.device, order);
+        let refusal = streams.take_refusal(who);
         drop(streams);
         self.cancelled_rows(Cause::Cancelled);
-        self.core.command_rejected(id, "tx_burst", &reason);
+        self.core.tell_refusal(refusal, &reason);
     }
 
     // ---------------------------------------------------------------- Uploading
@@ -728,9 +764,12 @@ impl ReplayTx {
 
     /// `refuse_upload` with the section of the streams lock the caller checked for a halt or a loss in (the booking is given back in it).
     fn refuse_upload_in(&mut self, streams: Option<Locked<'_, Streams>>, reason: String) -> Result<bool, DeviceError> {
-        let id = self.active.as_ref().and_then(|active| active.held.settings.action());
-        let cancelled = self.cancel_in(streams);
-        self.core.command_rejected(id, "tx_burst", &reason);
+        let who = self.active.as_ref().map_or((None, false), |active| active.held.who());
+        let core = self.core.clone();
+        let mut streams = streams.unwrap_or_else(|| lock(&core.streams));
+        let refusal = streams.take_refusal(who);
+        let cancelled = self.cancel_in(Some(streams));
+        self.core.tell_refusal(refusal, &reason);
         cancelled?;
         Ok(true)
     }
@@ -854,7 +893,6 @@ impl ReplayTx {
         let target = clock.try_instant(at_k).unwrap_or(i64::MIN);
         let verdict =
             super::claim_floor(&self.core, clock, now).map(|floor| (floor, replay::late_outcome(active.held.policy, at_k, floor, target, |behind| self.core.late_by_in(self.core.root, behind))));
-        let unknown = || LateOutcome::Drop { late_by: ezsdr_kernel::time::Duration::new(ClockDomainId::HOST_MONOTONIC, 0) };
         let core = self.core.clone();
         let mut streams = lock(&core.streams);
         // A halt wins (RM-16, RM-41): a Stop queued, or a loss (`Streams::end` pushes no halt for it) published since the time was read, leaves the booking to be cancelled and the record as it is.
@@ -886,17 +924,23 @@ impl ReplayTx {
                 if streams.stream_mut(stream_key(Dir::Tx, self.k)).book.move_start(id, old, next, None, None, |_, _| Ok(())).is_err() {
                     // The refused move dropped the record's piece; the ledger entry goes in the same section.
                     streams.replay.dropped(order, self.core.now(), super::chunk_hold(&self.core, &self.terms));
-                    return self.drop_late(streams, LateOutcome::Drop { late_by });
+                    return self.refuse_late(streams, Some(late_by), text::MOVE_OVERLAPS.to_owned());
                 }
                 active.held.k = next;
                 streams.replay.moved(order, next);
                 Some(late_by)
             }
+            Some((_, Ok(LateOutcome::SendAsap { late_by }))) => {
+                return self.refuse_late(streams, Some(late_by), text::MOVE_CLOCK_RANGE.to_owned());
+            }
             Some((_, Ok(late))) => {
                 return self.drop_late(streams, late);
             }
-            Some((_, Err(_))) | None => {
-                return self.drop_late(streams, unknown());
+            Some((_, Err(error))) => {
+                return self.refuse_late(streams, None, format!("UR-21: {error}"));
+            }
+            None => {
+                return self.refuse_late(streams, None, text::LATENESS_UNKNOWN.to_owned());
             }
         };
         // RM-14: an on-time repeat moved a period ahead may not be due yet: it stays held, unclaimed, until its new issue edge, and a Stop before that cancels it.
@@ -940,12 +984,28 @@ impl ReplayTx {
         self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(self.clock.map(|c| c.domain), self.core.now()));
     }
 
+    /// A booking late at the claim, or of unknown lateness (`late_by` none), that the policy does not drop and the radio cannot play: refused by name, with `TIME_ERROR { refused }` when it is late.
+    fn refuse_late(&mut self, mut streams: Locked<'_, Streams>, late_by: Option<ezsdr_kernel::time::Duration>, reason: String) -> Result<bool, DeviceError> {
+        let Some((target, who)) = self.active.as_ref().map(|active| (active.held.target, active.held.who())) else { return Ok(false) };
+        let refusal = streams.take_refusal(who);
+        let left = self.leave_ledger(Some(streams));
+        if let Some(late_by) = late_by {
+            self.time_error_at(target, TimeErrorOutcome::Refused, late_by, None);
+        }
+        self.core.tell_refusal(refusal, &reason);
+        if let Some(active) = left {
+            self.cancelled_rows(Cause::Cancelled);
+            self.restart_ports(active)?;
+        }
+        Ok(true)
+    }
+
     /// A booking too late at the claim whose policy drops it (or whose plan was violated): nothing was handed over; the burst is told late and the booking leaves the ledger.
     fn drop_late(&mut self, streams: Locked<'_, Streams>, late: LateOutcome) -> Result<bool, DeviceError> {
         let (outcome, late_by) = match late {
             LateOutcome::PlanViolation { late_by } => (TimeErrorOutcome::PlanViolation, late_by),
-            LateOutcome::Drop { late_by } | LateOutcome::SendAsap { late_by } => (TimeErrorOutcome::Drop, late_by),
-            LateOutcome::OnTime {} => return Ok(false),
+            LateOutcome::Drop { late_by } => (TimeErrorOutcome::Drop, late_by),
+            LateOutcome::SendAsap { .. } | LateOutcome::OnTime {} => return Ok(false),
         };
         // The claim section the caller checked for a halt or a loss in gives the booking back; the reports follow outside the lock.
         let target = self.active.as_ref().map(|active| active.held.target);
@@ -988,17 +1048,13 @@ impl ReplayTx {
         // The command is marked in flight once the `Bundle` admitted the call, and not made at all when `Provider::stop` took the booking's closing state (D2a, D6).
         let outcome = match call.play_marked(&play, || closing::mark(&core, device, k, i, end, num)) {
             Ok(Played::Claimed) => return Ok(Played::Claimed),
-            Err(error) if error.lost => {
-                // Only an error of the call itself may mean the device holds the command: a play refused before it was handed over (the Provider's loss flag, the `Bundle`'s closed admission, a leaf's own check for a lost device) did not reach it.
+            Err(error) => {
+                // An error of the call itself, a loss or not, leaves it unknown whether the device holds the command, so the port is taken to hold it and is stopped. Only a call refused before it was handed over proves nothing was taken. When it was taken is unknown as well: an UNDERFLOW of the command before shows no end of it.
                 if error.reached {
-                    self.record_lease(clock, i, begin, before, before, num);
+                    self.record_lease(clock, i, begin, before, i64::MAX, num);
                 } else {
                     self.clear_in_flight();
                 }
-                return Err(error);
-            }
-            Err(error) => {
-                self.clear_in_flight();
                 return Err(error);
             }
             Ok(Played::Done(outcome)) => outcome,
@@ -1007,7 +1063,7 @@ impl ReplayTx {
             let after = match call.now() {
                 Ok(after) => after,
                 Err(error) if error.lost => {
-                    self.record_lease(clock, i, begin, before, before, num);
+                    self.record_lease(clock, i, begin, before, i64::MAX, num);
                     return Err(error);
                 }
                 Err(_) => i64::MAX,
@@ -1049,7 +1105,7 @@ impl ReplayTx {
     /// The commands of the booking: every port's head (timed, the same `at`), then every port's first continuation. A refusal or an error on any call settles the ports that accepted one.
     fn issue(&mut self, clock: Clock) -> Result<bool, DeviceError> {
         let active = self.active.as_ref().expect("claimed");
-        let (start, id) = (active.held.k, active.held.settings.action());
+        let (start, who) = (active.held.k, active.held.who());
         let at = clock.try_instant(start).expect("checked at the claim");
         let drain = lock(self.core.replay_block(self.device)).drains();
         for round in 0..2usize {
@@ -1063,7 +1119,7 @@ impl ReplayTx {
                 let before = match call.now() {
                     Ok(before) => before,
                     Err(error) if error.lost => return Err(error),
-                    Err(error) => return self.issue_refused(id, text::issue_no_time(port, &error.message)),
+                    Err(error) => return self.issue_refused(who, text::issue_no_time(port, &error.message)),
                 };
                 if round == 0 && i == 0 {
                     self.active.as_mut().expect("claimed").since = (drain, before);
@@ -1071,11 +1127,11 @@ impl ReplayTx {
                 }
                 match self.play_lease(clock, i, if round == 0 { Some(at) } else { None }, begin, before) {
                     Ok(Played::Done(PlayOutcome::Queued)) => {}
-                    Ok(Played::Done(PlayOutcome::QueueFull)) => return self.issue_refused(id, text::issue_queue_full(port)),
+                    Ok(Played::Done(PlayOutcome::QueueFull)) => return self.issue_refused(who, text::issue_queue_full(port)),
                     // `Provider::stop` took the booking's closing state: no more commands are handed over, and no refusal is made of it (D6).
                     Ok(Played::Claimed) => return self.stopped_in_issue(),
                     Err(error) if error.lost => return Err(error),
-                    Err(error) => return self.issue_refused(id, text::issue_refused(port, &error.message)),
+                    Err(error) => return self.issue_refused(who, text::issue_refused(port, &error.message)),
                 }
             }
         }
@@ -1085,6 +1141,11 @@ impl ReplayTx {
             slot.issuing = false;
         });
         self.phase = Phase::Issued;
+        // RM-44: every port took its play and its first continuation.
+        if let (Some(id), true) = who {
+            let outcome = lock(&self.core.streams).asked.begin(id);
+            self.core.tell(None, id, outcome, Some(at));
+        }
         Ok(true)
     }
 
@@ -1304,23 +1365,27 @@ impl ReplayTx {
     }
 
     /// An issue call was refused: when no port accepted anything nothing was started; otherwise every port that did is stopped and settled before the stream is idle.
-    fn issue_refused(&mut self, id: Option<ActionId>, reason: String) -> Result<bool, DeviceError> {
+    fn issue_refused(&mut self, who: (Option<ActionId>, bool), reason: String) -> Result<bool, DeviceError> {
         let (order, start) = self.active.as_ref().map(|active| (active.order, active.held.k)).expect("claimed");
         if self.ports.iter().all(|rec| rec.accepted.is_empty()) {
             self.active = None;
             self.phase = Phase::Idle;
-            self.refuse_unstarted(None, order, start, id, reason);
+            self.refuse_unstarted(None, order, start, who, reason);
             return Ok(true);
         }
         self.write_issue_rows();
-        self.begin_settle(Cause::Cancelled, None, Some((id, reason)), None)
+        self.begin_settle(Cause::Cancelled, None, Some(reason), None)
     }
 
     // ---------------------------------------------------------------- Settling
 
     /// The ports that accepted a command are STOPped (`stop_ports`) and their confirmations awaited within one window `W` of the first STOP.
     /// `bound` is the deadline of a user Stop (`max(s, at) + W` of its booking); otherwise it is `W` after the later of the first STOP's own tick and the issued repeat's start `at` (RM-40). `cause` says why it ended (UR-28d).
-    fn begin_settle(&mut self, cause: Cause, error_tick: Option<i64>, refusal: Option<(Option<ActionId>, String)>, bound: Option<i64>) -> Result<bool, DeviceError> {
+    fn begin_settle(&mut self, cause: Cause, error_tick: Option<i64>, refusal: Option<String>, bound: Option<i64>) -> Result<bool, DeviceError> {
+        // RM-44: a port took a play: nobody knows what went out of a start not yet told `started`.
+        if let Some((Some(id), true)) = self.active.as_ref().map(|active| active.held.who()) {
+            lock(&self.core.streams).asked.doubt(id);
+        }
         let w = super::stop_window(&self.core, &self.terms, self.clock.expect("a stream with a clock").n);
         let order = self.active.as_ref().map_or(u64::MAX, |active| active.order);
         self.drain_failed = None;
@@ -1504,6 +1569,8 @@ impl ReplayTx {
         let closed_at = self.write_end(settle.cause, settle.error_tick, settle.late);
         let unusable = self.ports.iter().find(|rec| rec.state == PortState::Unusable).map(|rec| (rec.port, Why::Stop));
         lock(self.core.replay_block(self.device)).set_unusable((Dir::Tx, self.k), unusable);
+        // A port that gave no sign of its end is the one to name: it may still radiate.
+        self.unconfirmed = self.ports.iter().filter(|rec| rec.state == PortState::Unusable).min_by_key(|rec| rec.ended_at.is_some()).map(|rec| (rec.port, rec.ended_at.is_some()));
         for rec in &mut self.ports {
             rec.accepted.clear();
             rec.leases = 0;
@@ -1513,18 +1580,24 @@ impl ReplayTx {
                 rec.state = PortState::Idle;
             }
         }
+        let mut refusal = None;
         if settle.refusal.is_some() || settle.cause.ends() {
             if let Some(active) = &self.active {
                 // A repeat the device ended and no port confirmed keeps its radiated span to the instant it was settled (the Replay Stop rule).
                 let close_at = closed_at.or_else(|| settle.cause.ends().then(|| self.core.now()));
-                self.give_back(settle.order, active.held.k, close_at.filter(|_| settle.refusal.is_none()));
+                let mut streams = lock(&self.core.streams);
+                self.give_back_in(&mut streams, settle.order, active.held.k, close_at.filter(|_| settle.refusal.is_none()));
+                refusal = settle.refusal.map(|reason| (streams.take_refusal(active.held.who()), reason));
             }
         }
-        if let Some((id, reason)) = settle.refusal {
-            self.core.command_rejected(id, "tx_burst", &reason);
+        if let Some((refusal, reason)) = refusal {
+            self.core.tell_refusal(refusal, &reason);
         }
         self.active = None;
         self.phase = Phase::Idle;
+        if std::mem::take(&mut self.stop_owed) {
+            self.tell_stop();
+        }
     }
 }
 

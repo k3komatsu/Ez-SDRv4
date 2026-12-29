@@ -27,12 +27,14 @@ use ezsdr_kernel::stream::{
     BackPressure, BlockFlags, BlockHeader, BurstEnd, BurstOpen, BurstRecord, BurstStep, BurstTracker, DataLink, Direction, LateOutcome, LatePolicy, PublishOutcome, SampleBlock,
 };
 use ezsdr_kernel::time::{ClockRegistry, Duration, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimePoint};
+use ezsdr_radio::payloads::StartOutcome;
 use ezsdr_radio::records::{Budget, RowKey, Slot, limits_section, rows_per_kind, rule_id, tx_booked_bytes};
 use ezsdr_radio::replay::Upload;
 use ezsdr_radio::segment::{self, Extent, Pending, Waveform};
 use ezsdr_radio::staging::{
     DeviceEnd, Outcome, Overlap, Playing, Read, Staging, SwitchRecord, SwitchRefusal, TxBook, TxSend, handover_horizon, is_switch, ordinary_k, stop_bound, stop_fits, stop_sample, write_settled,
 };
+use ezsdr_radio::start_result::{AskedStarts, take_report_start};
 use ezsdr_radio::timeline::{self, Item, Kind, Line, Segment, StreamKey};
 use ezsdr_radio::{Addressed, channels, x3xx};
 use ezsdr_sim::channel::{Interpolation, Medium, Receive, RootInstant, RxGrid, Transmitter, TxGrid};
@@ -71,6 +73,8 @@ pub struct Retained {
     pub snapshots: usize,
     /// Asked instants of timed `start_rx` the receive streams hold (RM-25).
     pub asked: usize,
+    /// Whether a start that asked has no answer yet (RM-44).
+    pub starts_open: bool,
 }
 
 /// The Module descriptor for `ezsdr.radio.mock` 2.0.0 (MR-1).
@@ -154,6 +158,12 @@ pub struct MockRadio {
     sync_end: Option<i64>,
     wakeup: Option<ScheduleHandle>,
     device_lost_reported: bool,
+    /// RM-44: the starts that asked and are not answered.
+    starts: AskedStarts,
+    /// RM-44: the booked starts a loss took, answered in the next step or `stop`: after the Kernel's `DEVICE_LOST` (KC-30).
+    lost_starts: Vec<ActionId>,
+    /// The instant of the step or `stop` in progress, which stamps an answer as its refusal is stamped.
+    step_at: i64,
     /// Set while a device loss settles the receive streams' cuts, which count no stop (RM-42).
     losing: bool,
     next_order: u64,
@@ -441,6 +451,8 @@ struct RxStream {
     limits: BTreeMap<u64, i64>,
     /// The instant each booked timed `start_rx` asked for, by arrival order, kept as long as `snapshots` is (RM-25).
     asked: BTreeMap<u64, i64>,
+    /// The Action of each booked `start_rx` that asked and has delivered no block, by arrival order (RM-44).
+    asking: BTreeMap<u64, ActionId>,
     /// The links the stream's cf32 view `rx<k>` is attached to (MR-7).
     links: Vec<std::sync::Arc<dyn DataLink>>,
     /// The links the stream's sc16 view `rx<k>_sc16` is attached to (MR-7).
@@ -470,6 +482,7 @@ impl RxStream {
             readouts: std::collections::VecDeque::new(),
             limits: BTreeMap::new(),
             asked: BTreeMap::new(),
+            asking: BTreeMap::new(),
             links: Vec::new(),
             links16: Vec::new(),
             pool: None,
@@ -512,6 +525,8 @@ struct TxStream {
     configured: u64,
     /// The payload cut made by the last Stop on this SampleClock (MR-25); a Replay stream holds its cut in `replay_stop`.
     stop_cut: Option<TxFront>,
+    /// RM-44: the last opened burst: the Action, `at`, and the first root tick after its first sample. It tells `started` while its start is unanswered (`opening_tick`).
+    opening: Option<(ActionId, i64, i64)>,
     /// A Replay stream's last Stop that radiated (RM-21, RM-40): the one fact its bound, cut and busy end are read from.
     replay_stop: Option<ezsdr_radio::replay::ReplayStop>,
     /// The uploads of this stream's Replay bookings (RM-40): the device link's schedule is read from them; a cancelled booking stays as an upload of no duration that ends when the link is free of it, so it frees its own share and holds the link only for its chunk.
@@ -532,6 +547,7 @@ impl TxStream {
             book: TxBook::new(ezsdr_radio::staging::Started::AtAcceptance),
             configured: 0,
             stop_cut: None,
+            opening: None,
             replay_stop: None,
             uploads: Vec::new(),
             plan: None,
@@ -640,6 +656,7 @@ fn merge_front(front: Option<i64>, candidate: Option<i64>) -> Option<i64> {
 enum WorkKind {
     Fault { index: usize },
     HeldBurst { stream: usize, start: i64 },
+    Begun { stream: usize },
     RxBegin { stream: usize, origin: i64 },
     Tune { stream: usize, key: (i64, Option<u64>) },
 }
@@ -788,6 +805,9 @@ impl MockRadio {
             sync_end: None,
             wakeup: None,
             device_lost_reported: false,
+            starts: AskedStarts::default(),
+            lost_starts: Vec::new(),
+            step_at: 0,
             losing: false,
             next_order: 0,
             medium: None,
@@ -845,6 +865,7 @@ impl MockRadio {
             rx_plan: rx_lines().map(|line| line.plan.len()).sum(),
             snapshots: self.rx.iter().map(|stream| stream.snapshots.len()).sum(),
             asked: self.rx.iter().map(|stream| stream.asked.len()).sum(),
+            starts_open: !self.starts.is_empty() || !self.lost_starts.is_empty() || self.rx.iter().any(|stream| !stream.asking.is_empty()),
         }
     }
 
@@ -932,6 +953,194 @@ impl MockRadio {
             detail: serde_json::Value::Null,
         })?;
         Ok(())
+    }
+
+    /// RM-44: sends `radio.START_RESULT` for `action`, when a word about it ended its state; `at` is a root tick.
+    fn answer(&self, action: ActionId, outcome: Option<StartOutcome>, at: Option<i64>) -> Result<(), ModuleError> {
+        let (Some(outcome), Some(events), Some(root)) = (outcome, &self.events, self.root) else {
+            return Ok(());
+        };
+        let payload = serde_json::to_value(ezsdr_radio::payloads::StartResultPayload { action, outcome, at: at.map(|at| TimePoint::new(root, at)) }).expect("a start result payload");
+        let event = Event {
+            source: EventSource::Node { node: self.source_node("") },
+            time: TimePoint::new(root, self.step_at),
+            severity: Severity::Info,
+            kind: EventKind::parse(ezsdr_radio::kinds::START_RESULT).expect("declared radio event kind"),
+            payload,
+        };
+        events.emit_answer(action, event).map_err(|error| ModuleError {
+            kind: ezsdr_kernel::module_api::ModuleErrorKind::Internal,
+            message: format!("RM-44: the answer could not be emitted: {error:?}"),
+            detail: serde_json::Value::Null,
+        })
+    }
+
+    /// RM-44: a transmit start's refusal, then its answer if it asked.
+    fn refuse_burst(&mut self, id: ActionId, reason: &str, now: i64) -> Result<(), ModuleError> {
+        self.reject_action_at(Some(id), "tx_burst", reason, now)?;
+        self.end_start(id)
+    }
+
+    /// RM-44: a receive start's refusal, then its answer if it asked.
+    fn refuse_start_rx(&mut self, id: ActionId, reason: &str, now: i64) -> Result<(), ModuleError> {
+        self.reject_action_at(Some(id), "command", reason, now)?;
+        self.end_start(id)
+    }
+
+    /// RM-44: answers a start that ends here, if it asked and is not answered. A refusal comes first, from the caller.
+    fn end_start(&mut self, id: ActionId) -> Result<(), ModuleError> {
+        let outcome = self.starts.end(id);
+        self.answer(id, outcome, None)
+    }
+
+    /// RM-44: the first sample of the burst stream `k` opened last is out.
+    fn burst_started(&mut self, k: usize) -> Result<(), ModuleError> {
+        let Some((id, at, _)) = self.tx[k].opening.take() else { return Ok(()) };
+        let outcome = self.starts.begin(id);
+        self.answer(id, outcome, Some(at))
+    }
+
+    /// RM-44: sends every answer of `answers`, and returns the first failure after the last.
+    fn answer_all(&self, answers: Vec<(ActionId, Option<StartOutcome>)>) -> Result<(), ModuleError> {
+        let mut told = Ok(());
+        for (id, outcome) in answers {
+            told = told.and(self.answer(id, outcome, None));
+        }
+        told
+    }
+
+    /// RM-44: takes the question out of a start's params or metadata, and records a start that asks. Any other Action asks nothing.
+    fn take_question(&mut self, id: ActionId, action: &mut Action) -> Result<(), String> {
+        let params = match action {
+            Action::TxBurst { metadata, .. } => metadata,
+            Action::Command { ns, verb, params, .. } if ezsdr_radio::is_start_rx(ns, verb) => params,
+            _ => return Ok(()),
+        };
+        if take_report_start(params)? {
+            self.starts.ask(id);
+        }
+        Ok(())
+    }
+
+    fn stop_radio(&mut self, mode: StopMode) -> Result<(), ModuleError> {
+        // MA-7: `stop` also follows a refused `prepare`, which left nothing running.
+        let Some(root) = self.root.filter(|_| self.prepared) else { return Ok(()) };
+        let now = self.time.as_ref().expect("prepared time").now(root).and_then(|t| t.ticks_in(root)).map_err(|error| self.reject(format!("MR-25: {error}")))?;
+        self.step_at = now;
+        // What is due by now first, the stop then at now (RM-16, RM-25).
+        // MR-44: a stage that fails while the due work is done does not leave the Stop undone; its error is returned after the Stop.
+        let mut failed = None;
+        let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
+        if self.started && !self.device_lost_reported {
+            let was_failed = self.user_code_failed;
+            // MR-46, RM-40: the Run's end publishes nothing of a readout (the block due at `now` that no step has seen is unread).
+            self.stopping = true;
+            let advanced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.advance(now))) {
+                Ok(advanced) => advanced,
+                Err(payload) if was_failed || !self.user_code_failed => std::panic::resume_unwind(payload),
+                Err(payload) => {
+                    panicked = Some(payload);
+                    Ok(false)
+                }
+            };
+            self.stopping = false;
+            match advanced {
+                Err(error) if error.kind == ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost => {}
+                Err(error) if self.user_code_failed => failed = Some(error),
+                other => {
+                    other?;
+                }
+            }
+        }
+        if self.device_lost_reported {
+            // MR-20: the device stopped at its loss, as an `abort` there, and `step` is gated
+            // from then on, so nothing is published after it whatever `stop` does; `stop`
+            // only refuses an Action still queued, having nothing left to stop.
+            let told = self.answer_lost_starts();
+            self.refuse_actions(DEVICE_LOST, now);
+            return told;
+        }
+        let seq = self.arrival();
+        let stopped = self.stop_at(mode, now, "MR-25: cancelled by stop", seq, ezsdr_radio::CancelReason::ProviderStop);
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
+        }
+        stopped.and_then(|()| failed.map_or(Ok(()), Err))
+    }
+
+    fn step_radio(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
+        if !self.prepared {
+            return Ok(StepOutcome { progressed: false });
+        }
+        let root = self.root.ok_or_else(|| self.reject("MR-12: not prepared"))?;
+        let u = time::to_v(self.clocks.as_ref().expect("prepared clocks"), root, until).map_err(|error| self.reject(format!("MR-12: {error}")))?;
+        self.step_at = u;
+        if self.device_lost_reported {
+            // MR-20: a lost device carries out nothing; what reaches it is refused.
+            let told = self.answer_lost_starts();
+            self.refuse_actions(DEVICE_LOST, u);
+            self.reclaim_tx();
+            told?;
+            return Ok(StepOutcome { progressed: false });
+        }
+        let mut progressed = false;
+        // MR-20: in the step that applies a loss, the Actions reach the device at `u`, at or
+        // after the loss, so none is carried out; the loss itself is applied below, in order.
+        let loss_due = self.started && self.faults.iter().any(|fault| !fault.resolved && fault.entry.fault == FaultKind::DeviceLost && fault.tick <= u);
+        if loss_due {
+            self.refuse_actions(DEVICE_LOST, u);
+        } else if self.user_code_failed {
+            // MR-44: after a stage failed no new Action is carried out (nor is a stage called for it); what is booked and the Stop's cleanup go on.
+            self.refuse_actions(STAGE_FAILED, u);
+        } else if let Some(actions) = self.actions.clone() {
+            while let Some(dispatched) = actions.recv() {
+                self.handle_action(dispatched, u)?;
+                progressed = true;
+            }
+        }
+        progressed |= self.advance(u)?;
+        Ok(StepOutcome { progressed })
+    }
+
+    /// RM-44: a booked start that nothing transmits or receives any more is `not_started`. Run on the way out of `step` and `stop`, after their refusals.
+    fn sweep_starts(&mut self) -> Result<(), ModuleError> {
+        // An entry counts while its start is unanswered; after a stage failed no receive segment begins or publishes (MR-44).
+        for rx in &mut self.rx {
+            rx.asking.retain(|_, id| !self.user_code_failed && self.starts.asked(*id));
+        }
+        let booked = self.starts.booked();
+        if booked.is_empty() {
+            return Ok(());
+        }
+        let mut held = std::collections::BTreeSet::new();
+        for tx in &self.tx {
+            held.extend(tx.book.list.unread_bookings().into_iter().map(|burst| burst.id));
+            held.extend(tx.book.list.held.values().map(|burst| burst.id));
+            held.extend(tx.book.open.as_ref().map(|open| open.booking.id));
+        }
+        for k in 0..self.rx.len() {
+            // A segment can still publish while it runs uncut, or while the plan has it ahead.
+            let (running, from) = (self.rx[k].running.as_ref().map(|rx| (rx.by, rx.ended)), self.rx[k].from);
+            let plan = self.lines.line(Self::rx_key(k)).map(|line| &line.plan);
+            self.rx[k].asking.retain(|&seq, _| match running {
+                Some((Some(by), ended)) if by == seq => !ended,
+                _ => plan.is_some_and(|plan| plan.iter().any(|segment| segment.by == Some(seq) && segment.origin >= from)),
+            });
+            held.extend(self.rx[k].asking.values().copied());
+        }
+        let gone = booked.into_iter().filter(|id| !held.contains(id)).map(|id| (id, self.starts.end(id))).collect();
+        self.answer_all(gone)
+    }
+
+    /// The tick that answers stream `k`'s open burst, while its start is unanswered (RM-44).
+    fn opening_tick(&self, k: usize) -> Option<i64> {
+        self.tx[k].opening.filter(|&(id, ..)| self.starts.asked(id)).map(|(_, _, tick)| tick)
+    }
+
+    /// RM-44: the starts a loss took are `uncertain`.
+    fn answer_lost_starts(&mut self) -> Result<(), ModuleError> {
+        let lost = std::mem::take(&mut self.lost_starts);
+        self.answer_all(lost.into_iter().map(|id| (id, Some(StartOutcome::Uncertain))).collect())
     }
 
     /// Emits receive stream `k`'s `radio.RX_OVERFLOW` on the hot path with RM-24's bytes, as
@@ -1022,6 +1231,13 @@ impl MockRadio {
     /// RM-38, MR-19: what the block `[next, stop)` leaves once its views were offered: a `Full` link discarded it and the next block carries the gap; an accepted one moves the delivered position.
     /// The one place both a host receive and a receive Replay's readout come to (MR-46).
     fn rx_published(&mut self, k: usize, next: i64, stop: i64, full: bool, lost: Option<u64>) -> Result<(), ModuleError> {
+        // RM-44: the segment's first block starts it, also one a full link discards.
+        if let Some((by, origin, ratio)) = self.rx[k].running.as_ref().and_then(|rx| Some((rx.by?, rx.origin, rx.ratio))) {
+            if let Some(id) = self.rx[k].asking.remove(&by) {
+                let outcome = self.starts.begin(id);
+                self.answer(id, outcome, time::v_of(origin, ratio, next))?;
+            }
+        }
         if full {
             // RM-38: the device does not wait; the block is discarded and the next one carries the gap. Nothing else moves: `undelivered`, the head and the pending report stay (RM-16, MR-35).
             let samples = (stop - next) as u64;
@@ -1427,6 +1643,9 @@ impl MockRadio {
                     wake(tick);
                 }
             }
+            if let Some(tick) = self.opening_tick(k) {
+                wake(tick);
+            }
             if let Some(clock) = self.tx_now(k) {
                 let (handle, origin) = (&clock.handle, clock.origin);
                 if let Some(start) = self.tx[k].book.list.held.keys().next().copied() {
@@ -1450,17 +1669,24 @@ impl MockRadio {
     }
 
     /// MR-20, MR-44: takes every queued Action without carrying it out, recording each in `rejected` with `reason`. An
-    /// `UpdateParameter` is also refused by name, so it leaves the Kernel's configuration (MA-14); the others emit nothing.
+    /// `UpdateParameter` is also refused by name, so it leaves the Kernel's configuration (MA-14), and so is a start (RM-44); the others emit nothing.
     fn refuse_actions(&mut self, reason: &str, at: i64) {
         let Some(actions) = self.actions.clone() else { return };
-        while let Some(dispatched) = actions.recv() {
+        while let Some(mut dispatched) = actions.recv() {
+            let id = dispatched.id;
             let name = Self::action_name(&dispatched.action);
-            if matches!(dispatched.action, Action::UpdateParameter { .. }) {
-                // An event that cannot be emitted does not stop the drain, nor `stop`; the value is restored all the same.
-                let _ = self.reject_action_at(Some(dispatched.id), name, reason, at);
-            } else {
-                self.record_rejected_action(name, reason, at);
-            }
+            // RM-44: a question that is no Bool records nothing; the refusal below is the Action's.
+            let _ = self.take_question(id, &mut dispatched.action);
+            // An event that cannot be emitted does not stop the drain, nor `stop`; an update's value is restored all the same.
+            let _ = match &dispatched.action {
+                Action::UpdateParameter { .. } => self.reject_action_at(Some(id), name, reason, at),
+                Action::TxBurst { .. } => self.refuse_burst(id, reason, at),
+                Action::Command { ns, verb, .. } if ezsdr_radio::is_start_rx(ns, verb) => self.refuse_start_rx(id, reason, at),
+                _ => {
+                    self.record_rejected_action(name, reason, at);
+                    Ok(())
+                }
+            };
         }
     }
 
@@ -1635,14 +1861,20 @@ impl MockRadio {
             }
             let Some(start) = self.tx[k].book.list.held.keys().next().copied().filter(|start| *start < cut) else { break };
             let held = self.tx[k].book.list.held.remove(&start).expect("the first held burst");
-            self.open_held(k, held);
+            self.open_held(k, held)?;
         }
         Ok(())
     }
 
     /// Opens a held burst for transmission and sets the values it takes at its start (RM-21,
     /// MR-33). Called in instant order, which [`channel::Timeline::at`] relies on.
-    fn open_held(&mut self, k: usize, held: HeldBurst) {
+    fn open_held(&mut self, k: usize, held: HeldBurst) -> Result<(), ModuleError> {
+        // RM-44: nothing is out yet: a `Stop` or a switch at this instant still takes the whole burst back.
+        let id = held.id;
+        let opening = self.tx_now(k).and_then(|clock| {
+            let (origin, ratio) = (clock.origin, clock.handle.root_ticks_per_tick());
+            Some((id, time::v_of(origin, ratio, held.start)?, time::v_after(origin, ratio, held.start)?))
+        });
         let at = self.tx_now(k).map(|clock| RootInstant::of_sample(clock.origin, clock.handle.root_ticks_per_tick(), held.start));
         if let (Some(at), Some(plan)) = (at, self.tx[k].plan.clone()) {
             let mut plan = plan.plan();
@@ -1670,6 +1902,8 @@ impl MockRadio {
             self.tx[k].book.end_open(DeviceEnd::Keep);
         }
         self.tx[k].book.take(held, next);
+        self.tx[k].opening = opening;
+        Ok(())
     }
 
     fn action_name(action: &Action) -> &'static str {
@@ -1839,9 +2073,9 @@ impl MockRadio {
         slot.is_kept().then_some(index)
     }
 
-    fn record_cancelled_burst(&mut self, reason: &str, now: i64, cancel_reason: ezsdr_radio::CancelReason) -> Result<(), ModuleError> {
+    fn record_cancelled_burst(&mut self, id: ActionId, reason: &str, now: i64, cancel_reason: ezsdr_radio::CancelReason) -> Result<(), ModuleError> {
         if ezsdr_radio::cancellation_reports(cancel_reason) {
-            self.reject_action_at(None, "tx_burst", reason, now)
+            self.refuse_burst(id, reason, now)
         } else {
             self.record_rejected_action("tx_burst", reason, now);
             Ok(())
@@ -1858,8 +2092,8 @@ impl MockRadio {
                 Read::Halt { reason: cancel_reason, cancelled, .. } => {
                     let orders: Vec<u64> = cancelled.values().map(|held| held.order).collect();
                     self.free_uploads(k, &orders, now);
-                    for _ in cancelled {
-                        self.record_cancelled_burst(reason, now, cancel_reason)?;
+                    for held in cancelled.into_values() {
+                        self.record_cancelled_burst(held.id, reason, now, cancel_reason)?;
                     }
                 }
             }
@@ -2502,14 +2736,16 @@ impl MockRadio {
         let node = dispatched.node.as_ref();
         let untimed = dispatched.untimed;
         let carried = dispatched.waveform;
-        match dispatched.action {
+        let mut action = dispatched.action;
+        if let Err(why) = self.take_question(id, &mut action) {
+            // Nothing was asked, so no answer follows.
+            return self.reject_action_at(Some(id), Self::action_name(&action), &why, now);
+        }
+        match action {
             // MR-13, MR-16: a burst names its transmit stream (RM-13, RM-29).
             action @ Action::TxBurst { .. } => match self.addressed(node) {
                 Addressed::Stream { direction: Direction::Tx, k } => self.handle_tx_burst(k, id, action, carried, node, untimed, now),
-                _ => {
-                    self.refuse_tx_burst(id, now)?;
-                    Ok(())
-                }
+                _ => self.refuse_tx_burst(id, now),
             },
             Action::UpdateParameter { key, value, at, .. } => self.handle_update(id, node, key, value, at.is_some(), now),
             // RM-16, MR-25: a `Stop` of the device or of a stream cancels no update; on
@@ -2553,22 +2789,22 @@ impl MockRadio {
             // its params are RM-12's, parsed before its instant is converted.
             Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_start_rx(&ns, &verb) => {
                 let Addressed::Stream { direction: Direction::Rx, k } = self.addressed(node) else {
-                    return self.reject_action_at(Some(id), "command", "MR-29: Action `command` is not supported by MockRadio", now);
+                    return self.refuse_start_rx(id, "MR-29: Action `command` is not supported by MockRadio", now);
                 };
                 let record = self.profile.rx_replay().map(|terms| ezsdr_radio::RecordLimits { max_samples: terms.record_max_samples, align_samples: terms.record_align_samples });
                 let bound = match ezsdr_radio::start_rx_samples(&params, record) {
                     Ok(bound) => bound,
-                    Err(reason) => return self.reject_action_at(Some(id), "command", &format!("MR-29: {reason}"), now),
+                    Err(reason) => return self.refuse_start_rx(id, &format!("MR-29: {reason}"), now),
                 };
                 let requested = match at.map(|at| time::to_v(self.clocks.as_ref().expect("prepared clocks"), self.root.expect("prepared root"), at.time_point)).transpose() {
                     Ok(requested) => requested,
-                    Err(error) => return self.reject_action_at(Some(id), "command", &format!("MR-29: start_rx's instant cannot be converted: {error}"), now),
+                    Err(error) => return self.refuse_start_rx(id, &format!("MR-29: start_rx's instant cannot be converted: {error}"), now),
                 };
                 // RM-21: a stream that is streaming (a booked start not yet begun counts) takes no start; the line is unchanged.
                 let line = self.lines.line(Self::rx_key(k));
                 let snapshot = match self.staging.start(k as u32, line.is_some_and(Line::streaming)) {
                     Ok(snapshot) => snapshot,
-                    Err(refusal) => return self.reject_action_at(Some(id), "command", &format!("MR-29: {}", refusal.reason()), now),
+                    Err(refusal) => return self.refuse_start_rx(id, &format!("MR-29: {}", refusal.reason()), now),
                 };
                 // RM-25: an untimed start takes effect at its receipt, not at the instant the Kernel gave it (RS-19).
                 let asked = requested.filter(|_| !untimed);
@@ -2578,7 +2814,7 @@ impl MockRadio {
                 let seq = self.arrival();
                 // RM-25: a booking the line cannot represent (an instant that overflows) is a refusal with the Action's id, never a failed Run.
                 if let Err(error) = self.book_rx(k, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }) {
-                    return self.reject_action_at(Some(id), "command", &error.message, now);
+                    return self.refuse_start_rx(id, &error.message, now);
                 }
                 if let Some(bound) = bound {
                     self.rx[k].limits.insert(seq, bound);
@@ -2588,6 +2824,18 @@ impl MockRadio {
                     self.rx[k].asked.insert(seq, asked);
                 }
                 self.rx[k].snapshots.insert(seq, snapshot);
+                // RM-44: a finite segment, and a stream that reads nothing, are only planned; the answer says where.
+                let read = self.rx[k].linked() && !self.stream_set(Direction::Rx, k, &self.config).0.is_empty();
+                if bound.is_some() || !read {
+                    let origin = self.lines.line(Self::rx_key(k)).and_then(|line| line.plan.iter().find(|segment| segment.by == Some(seq))).map(|segment| segment.origin).filter(|_| read);
+                    let outcome = self.starts.plan(id);
+                    self.answer(id, outcome, origin)?;
+                } else {
+                    self.starts.book(id);
+                    if self.starts.asked(id) {
+                        self.rx[k].asking.insert(seq, id);
+                    }
+                }
                 Ok(())
             }
             other => {
@@ -2608,7 +2856,7 @@ impl MockRadio {
     /// MR-16: the refusal of a burst whose target, clock, waveform size, channel count or
     /// metadata this Provider does not accept, named by the id it was dispatched with.
     fn refuse_tx_burst(&mut self, id: ActionId, now: i64) -> Result<(), ModuleError> {
-        self.reject_action_at(Some(id), "tx_burst", "MR-16: target, clock, waveform size, channel count or metadata is invalid", now)
+        self.refuse_burst(id, "MR-16: target, clock, waveform size, channel count or metadata is invalid", now)
     }
 
     /// RM-40: a Replay stream's Stop window `W = T + N / rate` in root ticks, `ratio` root ticks a sample.
@@ -2706,13 +2954,13 @@ impl MockRadio {
             self.tx_now(k).filter(|clock| clock.domain == at.time_point.domain()).map(|clock| (clock.handle.root_ticks_per_tick(), clock.origin, clock.domain, clock.by))
         else {
             let reason = if self.tx_now(k).is_none() { "MR-16: no transmit channel is configured" } else { "MR-16: target, clock, waveform size, channel count or metadata is invalid" };
-            self.reject_action_at(Some(id), "tx_burst", reason, now)?;
+            self.refuse_burst(id, reason, now)?;
             return Ok(());
         };
         let channels = self.effective_stream_channels(Direction::Tx, k);
         let unit = channels.max(0) as u64 * 8;
         if let Some(reason) = ezsdr_radio::staging::input_statement_refusal(&waveform, k, channels.max(0) as u64).filter(|_| node == Some(&tx_id) && channels > 0) {
-            self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+            self.refuse_burst(id, &reason, now)?;
             return Ok(());
         }
         if node != Some(&tx_id) || channels <= 0 || size_bytes == 0 || unit == 0 || size_bytes % unit != 0 || !metadata_ok {
@@ -2727,11 +2975,11 @@ impl MockRadio {
             } else {
                 "MR-16: a Replay radio transmits a repeat only; book `repeat` and end it with a Stop (RM-13)"
             };
-            self.reject_action_at(Some(id), "tx_burst", reason, now)?;
+            self.refuse_burst(id, reason, now)?;
             return Ok(());
         }
         let Ok(waveform_len) = u32::try_from(size_bytes / unit) else {
-            self.reject_action_at(Some(id), "tx_burst", "MR-16: the waveform has more samples than a burst can hold", now)?;
+            self.refuse_burst(id, "MR-16: the waveform has more samples than a burst can hold", now)?;
             return Ok(());
         };
         let length = i64::from(waveform_len);
@@ -2745,13 +2993,13 @@ impl MockRadio {
                 None
             };
             if let Some(reason) = reason {
-                self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+                self.refuse_burst(id, &reason, now)?;
                 return Ok(());
             }
         }
         let bytes = self.inputs.as_ref().and_then(|inputs| waveform.bytes(carried.as_ref(), &**inputs));
         if let Some(reason) = ezsdr_radio::staging::waveform_bytes_refusal(bytes.as_deref(), size_bytes) {
-            self.reject_action_at(Some(id), "tx_burst", reason, now)?;
+            self.refuse_burst(id, reason, now)?;
             return Ok(());
         }
         // MR-36: the saturations are counted for every held burst; the decoded samples are kept only when there is a medium to carry them.
@@ -2775,7 +3023,7 @@ impl MockRadio {
         let (lead, join_lead, window, decided, now_tx, decided_tx, target) = match instants() {
             Ok(instants) => instants,
             Err(reason) => {
-                self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+                self.refuse_burst(id, &reason, now)?;
                 return Ok(());
             }
         };
@@ -2787,7 +3035,7 @@ impl MockRadio {
             Some(terms) => match self.replay_floor(k, &terms, length as u64, channels as u64, now) {
                 Ok(floor) => Some(floor),
                 Err(reason) => {
-                    self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+                    self.refuse_burst(id, &reason, now)?;
                     return Ok(());
                 }
             },
@@ -2811,7 +3059,7 @@ impl MockRadio {
         let mut policy = match decision {
             Ok(policy) => policy,
             Err(error) => {
-                self.reject_action_at(Some(id), "tx_burst", &format!("MR-17: {error}"), now)?;
+                self.refuse_burst(id, &format!("MR-17: {error}"), now)?;
                 return Ok(());
             }
         };
@@ -2844,12 +3092,12 @@ impl MockRadio {
                         let late_ns = match time::to_ns(self.clocks.as_ref().expect("prepared clocks"), Duration::new(tx_domain, moved - target)) {
                             Ok(late_ns) => late_ns,
                             Err(error) => {
-                                self.reject_action_at(Some(id), "tx_burst", &format!("MR-17: {error}"), now)?;
+                                self.refuse_burst(id, &format!("MR-17: {error}"), now)?;
                                 return Ok(());
                             }
                         };
                         if on_time {
-                            self.reject_action_at(Some(id), "tx_burst", &ezsdr_radio::staging::on_time_refusal(late_ns), now)?;
+                            self.refuse_burst(id, &ezsdr_radio::staging::on_time_refusal(late_ns), now)?;
                             return Ok(());
                         }
                         let late_by = Duration::new(ClockDomainId::HOST_MONOTONIC, late_ns);
@@ -2863,9 +3111,9 @@ impl MockRadio {
                 }
             }
             LateOutcome::OnTime {} => {}
-            LateOutcome::SendAsap { late_by } if on_time => {
+            LateOutcome::SendAsap { late_by } | LateOutcome::Drop { late_by } if on_time => {
                 let late_ns = late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX);
-                self.reject_action_at(Some(id), "tx_burst", &ezsdr_radio::staging::on_time_refusal(late_ns), now)?;
+                self.refuse_burst(id, &ezsdr_radio::staging::on_time_refusal(late_ns), now)?;
                 return Ok(());
             }
             LateOutcome::SendAsap { late_by } => {
@@ -2879,12 +3127,12 @@ impl MockRadio {
             LateOutcome::Drop { late_by } => {
                 self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Drop)?;
                 self.record_rejected_action("tx_burst", "MR-17: the late policy dropped the burst", now);
-                return Ok(());
+                return self.end_start(id);
             }
             LateOutcome::PlanViolation { late_by } => {
                 self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::PlanViolation)?;
                 self.record_rejected_action("tx_burst", "MR-17: the planned burst arrived late", now);
-                return Ok(());
+                return self.end_start(id);
             }
         }
         let switch_bound = time::k_at_or_after(origin, ratio, now.saturating_add(window).saturating_add(lead)).unwrap_or(i64::MAX);
@@ -2964,7 +3212,7 @@ impl MockRadio {
             if let Some(late_by) = send_asap_late_by {
                 self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Refused)?;
             }
-            self.reject_action_at(Some(id), "tx_burst", &reason, now)?;
+            self.refuse_burst(id, &reason, now)?;
             return Ok(());
         }
         if let Some(late_by) = send_asap_late_by {
@@ -3004,6 +3252,7 @@ impl MockRadio {
             self.tx[k].uploads.push(Upload { order: held.order, ready, dur, prepare });
         }
         self.tx[k].book.book(held, end.flatten());
+        self.starts.book(id);
         self.read_tx(k, now, "")?;
         self.next_order = self.next_order.saturating_add(1);
         if let Some(from) = switched_from {
@@ -3197,6 +3446,7 @@ impl MockRadio {
             let block = i64::from(len);
             let id = self.tx[k].book.issue(TxSend { count: block, device_count: block, ends });
             self.tx[k].book.complete(id, Outcome::Accepted(block), None);
+            self.burst_started(k)?;
             if ends {
                 self.tx[k].device.close();
             }
@@ -3254,6 +3504,7 @@ impl MockRadio {
                 }
             }
             for k in 0..self.tx.len() {
+                candidates.extend(self.opening_tick(k).map(|tick| (tick, 0, 0, WorkKind::Begun { stream: k })));
                 candidates.extend(self.tx[k].book.list.held.iter().filter_map(|(start, burst)| {
                     let clock = self.tx_now(k)?;
                     // shortcut: a held burst opens at the last root tick at or before its first sample, which comes after the previous sample only while a sample spans a whole root tick (true on the 1 GHz root for every rate the Mock accepts), upgrade by opening on the sample's rational instant when a slower root is declared.
@@ -3297,13 +3548,23 @@ impl MockRadio {
                         self.record_fault(index, 0);
                         self.device_lost_reported = true;
                         let seq = self.faults[index].order;
+                        // RM-44: taken before the Stop's cancellations, which would answer `not_started`. Inside `stop` the Kernel tells no loss, so `stop` answers.
+                        if !self.stopping {
+                            self.lost_starts = self.starts.lose();
+                        }
                         self.stop_at(StopMode::Abort, tick, DEVICE_LOST, seq, ezsdr_radio::CancelReason::Loss)?;
+                        // KC-30: the Kernel tells the loss after this step fails, so the answers wait for one more step at this instant.
+                        if let (false, Some(time), Some(root)) = (self.lost_starts.is_empty(), self.time.clone(), self.root) {
+                            let now = time.now(root).map_err(|error| self.reject(format!("MR-20: {error}")))?;
+                            self.wakeup = Some(time.schedule(now, Box::new(|_| {})).map_err(|error| self.reject(format!("MR-20: {error}")))?);
+                        }
                         return Err(ModuleError { kind: ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost, message: DEVICE_LOST.to_owned(), detail: serde_json::Value::Null });
                     }
                 },
+                WorkKind::Begun { stream } => self.burst_started(stream)?,
                 WorkKind::HeldBurst { stream, start } => {
                     if let Some(held) = self.tx[stream].book.list.held.remove(&start) {
-                        self.open_held(stream, held);
+                        self.open_held(stream, held)?;
                     }
                 }
                 WorkKind::RxBegin { stream, origin } => match self.rx_next_segment(stream).filter(|segment| segment.origin == origin) {
@@ -3336,6 +3597,8 @@ impl MockRadio {
             self.prune_rx(u);
         }
         self.release_and_retire(u);
+        // Before the wakeups: a start that ended here wakes nothing.
+        self.sweep_starts()?;
         self.schedule_wakeup()?;
         Ok(progressed)
     }
@@ -3856,47 +4119,10 @@ impl Provider for MockRadio {
     }
 
     fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> {
-        // MA-7: `stop` also follows a refused `prepare`, which left nothing running.
-        let Some(root) = self.root.filter(|_| self.prepared) else { return Ok(()) };
-        let now = self.time.as_ref().expect("prepared time").now(root).and_then(|t| t.ticks_in(root)).map_err(|error| self.reject(format!("MR-25: {error}")))?;
-        // What is due by now first, the stop then at now (RM-16, RM-25).
-        // MR-44: a stage that fails while the due work is done does not leave the Stop undone; its error is returned after the Stop.
-        let mut failed = None;
-        let mut panicked: Option<Box<dyn std::any::Any + Send>> = None;
-        if self.started && !self.device_lost_reported {
-            let was_failed = self.user_code_failed;
-            // MR-46, RM-40: the Run's end publishes nothing of a readout (the block due at `now` that no step has seen is unread).
-            self.stopping = true;
-            let advanced = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.advance(now))) {
-                Ok(advanced) => advanced,
-                Err(payload) if was_failed || !self.user_code_failed => std::panic::resume_unwind(payload),
-                Err(payload) => {
-                    panicked = Some(payload);
-                    Ok(false)
-                }
-            };
-            self.stopping = false;
-            match advanced {
-                Err(error) if error.kind == ezsdr_kernel::module_api::ModuleErrorKind::DeviceLost => {}
-                Err(error) if self.user_code_failed => failed = Some(error),
-                other => {
-                    other?;
-                }
-            }
-        }
-        if self.device_lost_reported {
-            // MR-20: the device stopped at its loss, as an `abort` there, and `step` is gated
-            // from then on, so nothing is published after it whatever `stop` does; `stop`
-            // only refuses an Action still queued, having nothing left to stop.
-            self.refuse_actions(DEVICE_LOST, now);
-            return Ok(());
-        }
-        let seq = self.arrival();
-        let stopped = self.stop_at(mode, now, "MR-25: cancelled by stop", seq, ezsdr_radio::CancelReason::ProviderStop);
-        if let Some(payload) = panicked {
-            std::panic::resume_unwind(payload);
-        }
-        stopped.and_then(|()| failed.map_or(Ok(()), Err))
+        // A stage's panic is raised after the sweep, as every other way out comes through it.
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.stop_radio(mode)));
+        let swept = self.sweep_starts();
+        stopped.unwrap_or_else(|payload| std::panic::resume_unwind(payload)).and(swept)
     }
 
     fn cleanup(&mut self) {
@@ -3926,40 +4152,18 @@ impl Provider for MockRadio {
         self.channel = None;
         self.user_code_failed = false;
         self.ledger = Default::default();
+        self.starts = AskedStarts::default();
+        self.lost_starts.clear();
         self.stopping = false;
+        self.step_at = 0;
         self.medium = None;
         self.inputs = None;
     }
 
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> {
-        if !self.prepared {
-            return Ok(StepOutcome { progressed: false });
-        }
-        let root = self.root.ok_or_else(|| self.reject("MR-12: not prepared"))?;
-        let u = time::to_v(self.clocks.as_ref().expect("prepared clocks"), root, until).map_err(|error| self.reject(format!("MR-12: {error}")))?;
-        if self.device_lost_reported {
-            // MR-20: a lost device carries out nothing; what reaches it is refused.
-            self.refuse_actions(DEVICE_LOST, u);
-            self.reclaim_tx();
-            return Ok(StepOutcome { progressed: false });
-        }
-        let mut progressed = false;
-        // MR-20: in the step that applies a loss, the Actions reach the device at `u`, at or
-        // after the loss, so none is carried out; the loss itself is applied below, in order.
-        let loss_due = self.started && self.faults.iter().any(|fault| !fault.resolved && fault.entry.fault == FaultKind::DeviceLost && fault.tick <= u);
-        if loss_due {
-            self.refuse_actions(DEVICE_LOST, u);
-        } else if self.user_code_failed {
-            // MR-44: after a stage failed no new Action is carried out (nor is a stage called for it); what is booked and the Stop's cleanup go on.
-            self.refuse_actions(STAGE_FAILED, u);
-        } else if let Some(actions) = self.actions.clone() {
-            while let Some(dispatched) = actions.recv() {
-                self.handle_action(dispatched, u)?;
-                progressed = true;
-            }
-        }
-        progressed |= self.advance(u)?;
-        Ok(StepOutcome { progressed })
+        let stepped = self.step_radio(until);
+        let swept = self.sweep_starts();
+        stepped.and_then(|outcome| swept.map(|()| outcome))
     }
 }
 
@@ -4026,7 +4230,7 @@ mod cancellation_tests {
     fn i144_u7_end_open_segment_and_cut_segments_with_a_missing_key() {
         let (mut radio, shared, _events) = radio_with_reservations();
         let held = radio.tx[0].book.list.held.remove(&20).expect("the fixture's held burst");
-        radio.open_held(0, held);
+        radio.open_held(0, held).unwrap();
         assert!(radio.tx[0].book.open.is_some(), "the booking is open, so end_open_segment reaches its lookup");
         shared.plan().segments.clear();
         let before = radio.instance.sections.get(&section("bursts")).cloned();
@@ -4070,6 +4274,10 @@ mod cancellation_tests {
 
         fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), ezsdr_kernel::run::RunError> {
             self.routes.lock().unwrap().push((event.kind.as_str().to_owned(), Some(action)));
+            // No Kernel dispatches Action 0: its answer stands for one that cannot be emitted.
+            if action == ActionId(0) {
+                return Err(ezsdr_kernel::run::RunError::RunNotRunning);
+            }
             self.inner.emit_answer(action, event)
         }
 
@@ -4109,14 +4317,87 @@ mod cancellation_tests {
 
     #[test]
     fn mr_28_a_refusal_naming_its_action_is_a_refusal() {
-        // #128 E2, MA-14: a refusal at receipt names its Action and goes as its refusal (the Run's event bound never cuts it); the cancellation of a held burst names none and is an ordinary control event.
+        // #128 E2, MA-14: a refusal names its Action and goes as its refusal (the Run's event bound never cuts it); an event that names none is an ordinary control event.
         let (mut radio, _, events) = radio_with_reservations();
         let sink = std::sync::Arc::new(RouteSink { inner: events, routes: std::sync::Mutex::new(Vec::new()) });
         radio.events = Some(sink.clone());
         radio.reject_action_at(Some(ActionId(5)), "tx_burst", "refused at receipt", 0).unwrap();
+        // A burst whose clock ended is refused by its own Action; an event that names none goes as a control event.
         radio.stop_tx(0, 0, "clock ended", ezsdr_radio::CancelReason::ClockEnded).unwrap();
+        radio.reject_action_at(None, "tx_burst", "no Action", 0).unwrap();
         let refused = ezsdr_radio::kinds::COMMAND_REJECTED.to_owned();
-        assert_eq!(*sink.routes.lock().unwrap(), [(format!("refusal:{refused}"), Some(ActionId(5))), (refused, None)]);
+        let routes = sink.routes.lock().unwrap();
+        assert_eq!(*routes, [(format!("refusal:{refused}"), Some(ActionId(5))), (format!("refusal:{refused}"), Some(ActionId(20))), (refused, None)]);
+    }
+
+    #[test]
+    fn rm_44_after_a_failed_stage_and_an_ended_clock_the_answer_follows_the_named_refusal() {
+        // RM-44, RM-11: a start that reaches a failed stage, and a held burst whose clock ended, are refused by name and then answered, each by its own route.
+        struct Queue(std::sync::Mutex<Vec<ezsdr_kernel::module_api::Dispatched>>);
+        impl ActionReceiver for Queue {
+            fn recv(&self) -> Option<ezsdr_kernel::module_api::Dispatched> {
+                self.0.lock().unwrap().pop()
+            }
+        }
+        let (mut radio, _, events) = radio_with_reservations();
+        let sink = std::sync::Arc::new(RouteSink { inner: events, routes: std::sync::Mutex::new(Vec::new()) });
+        radio.events = Some(sink.clone());
+        let root = radio.root.unwrap();
+        radio.time = Some(std::sync::Arc::new(ezsdr_kernel::time::ManualTimeAuthority::new(radio.clocks.clone().unwrap(), root, &[], ezsdr_kernel::module_api::Pacing::FreeRunning).unwrap()));
+        let start = Action::Command {
+            target: ezsdr_kernel::event::Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+            ns: Namespace::parse("radio").unwrap(),
+            verb: Ident::parse("start_rx").unwrap(),
+            params: BTreeMap::from([(ezsdr_kernel::spec::Key::parse(ezsdr_radio::start_result::REPORT_START).unwrap(), Value::from(true))]),
+            at: None,
+        };
+        radio.actions = Some(std::sync::Arc::new(Queue(std::sync::Mutex::new(vec![ezsdr_kernel::module_api::Dispatched::new(ActionId(7), start, None)]))));
+        radio.prepared = true;
+        radio.user_code_failed = true;
+        radio.step(TimePoint::new(root, 10)).unwrap();
+        radio.starts.ask(ActionId(20));
+        radio.starts.book(ActionId(20));
+        radio.stop_tx(0, 10, "clock ended", ezsdr_radio::CancelReason::ClockEnded).unwrap();
+        let refused = |id| (format!("refusal:{}", ezsdr_radio::kinds::COMMAND_REJECTED), Some(ActionId(id)));
+        let answered = |id| (ezsdr_radio::kinds::START_RESULT.to_owned(), Some(ActionId(id)));
+        assert_eq!(*sink.routes.lock().unwrap(), [refused(7), answered(7), refused(20), answered(20)]);
+        // The answer is stamped as its refusal is, with the step's instant, not with the Authority's.
+        let events = sink.inner.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        assert_eq!(events.iter().map(|event| event.time).collect::<Vec<_>>(), [TimePoint::new(root, 10); 4]);
+    }
+
+    // The Mock reads each booking as it makes it, so no run leaves one unread at the end of a step.
+    #[test]
+    fn rm_44_the_sweep_holds_every_transmit_booking() {
+        let (mut radio, _, _) = radio_with_reservations();
+        let id = ActionId(30);
+        radio.starts.ask(id);
+        radio.starts.book(id);
+        radio.tx[0].book.list.book(held(30));
+        radio.sweep_starts().unwrap();
+        assert!(radio.starts.asked(id), "unread");
+        radio.read_tx(0, 0, "").unwrap();
+        radio.sweep_starts().unwrap();
+        assert!(radio.starts.asked(id), "held");
+        let booking = radio.tx[0].book.list.held.remove(&30).unwrap();
+        radio.tx[0].book.take(booking, 30);
+        radio.sweep_starts().unwrap();
+        assert!(radio.starts.asked(id), "open");
+        radio.tx[0].book.end_open(DeviceEnd::Keep);
+        radio.sweep_starts().unwrap();
+        assert!(!radio.starts.asked(id), "nothing holds it");
+    }
+
+    #[test]
+    fn rm_44_an_answer_that_cannot_be_emitted_takes_no_other() {
+        let (mut radio, _, events) = radio_with_reservations();
+        let sink = std::sync::Arc::new(RouteSink { inner: events, routes: std::sync::Mutex::new(Vec::new()) });
+        radio.events = Some(sink.clone());
+        let root = radio.root.unwrap();
+        radio.time = Some(std::sync::Arc::new(ezsdr_kernel::time::ManualTimeAuthority::new(radio.clocks.clone().unwrap(), root, &[], ezsdr_kernel::module_api::Pacing::FreeRunning).unwrap()));
+        radio.lost_starts = vec![ActionId(0), ActionId(1)];
+        radio.answer_lost_starts().unwrap_err();
+        assert_eq!(sink.routes.lock().unwrap().iter().map(|(_, action)| *action).collect::<Vec<_>>(), [Some(ActionId(0)), Some(ActionId(1))]);
     }
 
     #[test]

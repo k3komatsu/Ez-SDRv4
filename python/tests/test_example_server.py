@@ -49,7 +49,8 @@ class ExampleServer(unittest.TestCase):
     def listening(self) -> ezsdr.Session:
         sdr = self.connect()
         sdr.tx.repeat(TONE)
-        sdr.sleep(0.006)  # the repeat is out (EA-17: an untimed repeat is admitted 5 ms after its Action)
+        # `repeat` returned with the tone out, 7 ms into the Run (connect's 1 ms, the 5 ms lead, 1 ms after the first sample): on to 8 ms, a boundary of the squelch's 2 ms blocks.
+        sdr.sleep(0.001)
         return sdr
 
     def test_ea_16c_a_session_with_a_component_warns_nothing(self) -> None:
@@ -99,6 +100,12 @@ class ExampleServer(unittest.TestCase):
         self.assertEqual((gap["start"], gap["cause"]["kind"]), (third["first"], "omitted"))
         self.assertEqual(piece.start["ticks"], gap["start"]["ticks"] + gap["len"], "the piece begins where the omission ends")
 
+    def test_ea_17j_a_passed_instant_behind_a_component_is_taken(self) -> None:
+        # Its samples can still come out of the component: the client does not judge it.
+        with self.listening() as sdr:
+            out = sdr.output("rec")
+            out.request(BLOCK, at={**sdr.now, "ticks": sdr.now["ticks"] - 1_000_000})
+
     def test_ea_17_a_timed_capture_whose_at_is_in_an_omitted_stretch_records_it_as_a_leading_gap(self) -> None:
         # KL-22: a single timed request, `at` inside what the squelch left out: the gap runs from `at`, cause Omitted; `capture()` raises CaptureGap; `pieces` starts where it ends.
         with self.listening() as sdr:
@@ -117,7 +124,8 @@ class ExampleServer(unittest.TestCase):
         (continuity,) = sdr.manifest["artifacts"]["rec"][-1]["continuity"]
         (gap,) = continuity["gaps"]
         self.assertEqual((gap["start"], gap["cause"]["kind"]), (continuity["first"], "omitted"), "the capture's known interval opens with the gap")
-        self.assertEqual(gap["start"]["ticks"], 18_000, "`at` (18 ms into the Run at the 1 MS/s sample clock), not the first block the squelch passed")
+        asked = (at["ticks"] - sdr.start_instant["ticks"]) // 1000  # root ticks at 1 GHz to samples at 1 MS/s, both from T0
+        self.assertEqual(gap["start"]["ticks"], asked, "`at`, not the first block the squelch passed")
         self.assertEqual(piece.start["ticks"], gap["start"]["ticks"] + gap["len"], "the piece begins where the omission ends")
 
     def test_a_cancel_that_comes_after_the_capture_filled_leaves_a_warning_and_fails_nothing(self) -> None:

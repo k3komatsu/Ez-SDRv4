@@ -100,12 +100,12 @@ fn turn(tx: &mut Tx) {
 
 /// Transmit stream 0 with uhd-control on its record, built as `ur_21_a_refused_burst_stays_counted_until_its_booked_end` builds it
 /// (`radio.tx.c0.stream = 0`, the connect values F1 on the device, generation 0 published), with `rig.waves[i]` for each of `waves`.
-fn control_rig(waves: Vec<Vec<Iq>>, faults: Vec<FakeFault>) -> SwitchRig {
+pub(super) fn control_rig(waves: Vec<Vec<Iq>>, faults: Vec<FakeFault>) -> SwitchRig {
     control_rig_with(waves, faults, |device| device)
 }
 
 /// `control_rig` with the Core on `wrap` of the fake (the rig's `device` stays the fake, whose calls the snapshot reads).
-fn control_rig_with(waves: Vec<Vec<Iq>>, faults: Vec<FakeFault>, wrap: impl FnOnce(Arc<FakeDevice>) -> Arc<dyn Device>) -> SwitchRig {
+pub(super) fn control_rig_with(waves: Vec<Vec<Iq>>, faults: Vec<FakeFault>, wrap: impl FnOnce(Arc<FakeDevice>) -> Arc<dyn Device>) -> SwitchRig {
     let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, faults, ..FakeConfig::default() }));
     let mut inputs = BTreeMap::new();
     let mut refs = Vec::new();

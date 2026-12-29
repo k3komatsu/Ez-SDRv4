@@ -729,6 +729,11 @@ pub fn events_of(manifest: &Manifest, name: &str) -> Vec<Event> {
     events_of_unchecked(manifest, name)
 }
 
+/// The `radio.COMMAND_REJECTED`s of `events` that do not follow a `DEVICE_LOST`: a later one is the loss's consequence, not a fault of its Action.
+pub fn refusals_not_after_loss(events: &[Event]) -> impl Iterator<Item = &Event> {
+    events.iter().take_while(|e| e.kind.as_str() != ezsdr_kernel::event::EventKind::DEVICE_LOST).filter(|e| e.kind == kind("radio.COMMAND_REJECTED"))
+}
+
 /// The delivered bodies of kind `name`, whatever the Kernel's delivery bound left out: the reader checks [`events_cut`] itself or is the bound's own test.
 pub fn events_of_unchecked(manifest: &Manifest, name: &str) -> Vec<Event> {
     manifest.events.delivered.iter().filter(|e| e.kind == kind(name)).cloned().collect()

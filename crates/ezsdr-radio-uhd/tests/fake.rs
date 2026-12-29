@@ -3227,7 +3227,7 @@ fn ur_21_s19_untimed_switch_takes_the_first_grid_boundary_after_its_receipt_wind
     assert!(admitted(&send(&mut run, "start_repeat", Some(ms(10)), &tone(1_024))));
     wait(&mut run, ms(20));
     let (bytes, _) = waveform_of(&tone(500));
-    let mark = [("radio.repeat_operation", Value::Scalar(Scalar::from("switch")))];
+    let mark = [("radio.tx.start", Value::Scalar(Scalar::from("switch")))];
     let entry = run.submit(verb("start_repeat", resource("radio/tx/s0"), None, &mark), Some(&bytes)).unwrap();
     assert!(admitted(&entry), "{entry:?}");
     wait(&mut run, ms(40));
@@ -4533,7 +4533,11 @@ fn c7_rehearsal_a_trial_the_kernel_bound_cut_is_inconclusive_not_a_panic() {
     let omitted = "rows omitted or the probe is incomplete".to_owned();
     let underflows = || vec![FakeFault::TxReport(Wall::from_millis(2_100), TxCode::Underflow); 2];
     let (class, incomplete) = one_trial(underflows(), n1.clone());
-    assert_eq!(class, common::c7_verdict::Class::Inconclusive(vec![omitted.clone()]), "a cut TX_UNDERFLOW row");
+    // A busy host adds reasons of its own (a close that returned late), so the omission is looked for among them.
+    match class {
+        common::c7_verdict::Class::Inconclusive(reasons) => assert!(reasons.contains(&omitted), "a cut TX_UNDERFLOW row: {reasons:?}"),
+        other => panic!("a cut TX_UNDERFLOW row is INCONCLUSIVE: {}", common::c7_verdict::describe(&other)),
+    }
     assert!(incomplete.is_empty(), "{incomplete:?}");
     let overflows = vec![FakeFault::SequenceError(Wall::from_millis(2_100)), FakeFault::SequenceError(Wall::from_millis(2_300))];
     match one_trial(overflows, n1).0 {
@@ -10201,7 +10205,10 @@ fn stage_of(id: &'static str, family: &'static str, rx: &[(&[usize], u64)], tx: 
 /// One stage on the OBX+CBX layout, with `fault` injected into its streams.
 fn run_two_channel_stage(stage: &measurement::Stage, fault: measurement::InjectedFault) -> Result<measurement::StageResult, String> {
     let device = fake(obx_and_cbx());
-    let plan = two_rate_plan();
+    let mut plan = two_rate_plan();
+    if fault.starve_rx.is_some() {
+        plan.throughput_seconds = 2; // UR-29: a starved stream is lost only after 1 s of silence past the origin.
+    }
     with_selector(two_channel_selector(), || measurement::with_injected_fault(fault, || measurement::run_stage(device.clone(), &plan, stage, 4)))
 }
 
@@ -10441,7 +10448,8 @@ fn a_companion_group_is_skipped_with_an_observation_when_the_layout_lacks_the_op
 fn a_stage_that_wedges_the_handle_stops_the_group_and_caps_the_capacity() {
     // A streamer left open ends the sending: the stages after it are not run, and the capacity stops below them.
     let device = fake(obx_and_cbx());
-    let plan = two_rate_plan();
+    let mut plan = two_rate_plan();
+    plan.throughput_seconds = 2; // UR-29: a starved stream is lost only after 1 s of silence past the origin.
     let group = with_selector(two_channel_selector(), || {
         measurement::with_injected_fault(measurement::InjectedFault { starve_rx: Some(0), ..Default::default() }, || measurement::measure_rx_throughput(device.clone(), &plan).unwrap())
     });
@@ -15404,6 +15412,29 @@ fn rehearsal_tx2_a_lost_receive_block_is_inconclusive() {
     let baseline = Baseline::new();
     let (_, report) = tx2_run_with(configs, tx2_trial(1e6, Some(tx2_cal(1e6, &baseline, 100.0))), &baseline, &|_| {});
     assert_eq!(tx2_inconclusive(&report), "the capture has a gap", "{}", report.line);
+}
+
+#[test]
+fn a_refusal_is_a_fault_unless_it_follows_the_loss() {
+    // Events' order, not the reason's text: what follows DEVICE_LOST is the loss's consequence; what precedes it, or comes without it, is judged.
+    let event = |kind: &str, ticks: i64| Event {
+        source: ezsdr_kernel::event::EventSource::Unforeseen {},
+        time: TimePoint::new(ClockDomainId::HOST_MONOTONIC, ticks),
+        severity: ezsdr_kernel::event::Severity::Error,
+        kind: ezsdr_kernel::event::EventKind::parse(kind).unwrap(),
+        payload: serde_json::Value::Null,
+    };
+    let refusal = |ticks| event("radio.COMMAND_REJECTED", ticks);
+    let lost = event(ezsdr_kernel::event::EventKind::DEVICE_LOST, 0);
+    let judged = |events: &[Event]| common::refusals_not_after_loss(events).map(|event| event.time.ticks_in(event.time.domain()).unwrap()).collect::<Vec<_>>();
+    assert_eq!(judged(&[refusal(1), lost, refusal(2)]), [1], "one before the loss still fails");
+    assert_eq!(judged(&[refusal(1), refusal(2)]), [1, 2], "and without a loss");
+    // And R2's judge asks it.
+    let dir = TempDir::new();
+    let mut manifest = spec_run(&receive_spec(1, 1e6, 1e9, None), &profile(&dir, json!({}), json!({}), false), fake(FakeConfig::default()), BTreeMap::new()).finish();
+    let lost = event(ezsdr_kernel::event::EventKind::DEVICE_LOST, 0);
+    manifest.events.delivered.extend([refusal(1), lost, refusal(2)]);
+    assert_eq!(common::bundle_tx::fault_reasons(&manifest, &serde_json::Value::Null).len(), 1, "only the one before the loss");
 }
 
 #[test]

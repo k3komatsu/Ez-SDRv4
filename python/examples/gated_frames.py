@@ -83,8 +83,8 @@ def main(quick=False, runs_dir=None, figures=True):
     runs, short, requests = [], 0, 0
     with ezsdr.connect(prof, server=example_server(), runs_dir=runs_dir, rx={0: [0]}, tx={0: [0]}, session_spec=spec) as sdr:
         out = sdr.output("rec")
-        sdr.tx.repeat(waveform())
-        sdr.sleep(0.006)
+        sdr.sleep(0.001)  # puts the frames on the squelch's 2 ms blocks: connect() returned 1 ms into the Run
+        sdr.tx.repeat(waveform())  # returns when it is out
         waiting = collections.deque(out.request(N) for _ in range(DEPTH))
         requests += DEPTH
         while requests < rounds:

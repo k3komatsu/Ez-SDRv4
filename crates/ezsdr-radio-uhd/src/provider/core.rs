@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration as Wall;
 
@@ -13,8 +14,9 @@ use ezsdr_kernel::spec::Key;
 use ezsdr_kernel::stream::{DataLink, Direction};
 use ezsdr_kernel::time::{ClockRegistry, Duration, Rescaled, TimeAuthority, TimeError, TimePoint};
 use ezsdr_radio::kinds;
-use ezsdr_radio::payloads::CommandRejectedPayload;
+use ezsdr_radio::payloads::{CommandRejectedPayload, StartOutcome, StartResultPayload};
 use ezsdr_radio::staging::{Started, StopReach, TxBook, closed_short_gap, stop_bound, stop_sample};
+use ezsdr_radio::start_result::AskedStarts;
 use ezsdr_radio::timeline::{self, Channels, Config, Item, Kind, Line, StreamKey};
 use serde_json::{Value as Json, json};
 
@@ -293,6 +295,8 @@ pub(crate) struct Streams {
     /// The instant of the device's loss, once a thread found it (UR-29): the end's `S` when
     /// the loss comes first (design 38 D2 (4)).
     pub lost_at: Option<i64>,
+    /// RM-44: the starts that asked and are not answered.
+    pub asked: AskedStarts,
     /// Refusals decided under this lock, published by [`Core::release_streams`] once it is dropped (UR-25: no event under the line
     /// lock): the Action, its kind and the reason.
     refused: Vec<(Option<ActionId>, &'static str, String)>,
@@ -323,6 +327,7 @@ impl Streams {
             ended: false,
             stop: None,
             lost_at: None,
+            asked: AskedStarts::default(),
             refused: Vec::new(),
             released: Vec::new(),
             replay: Default::default(),
@@ -388,11 +393,41 @@ impl Drop for Claim {
     }
 }
 
+/// RM-44: a transmit booking that asked carries this. Its drop, wherever the booking goes, notes the Action; it takes no lock of the Provider.
+pub(crate) struct StartMark {
+    action: ActionId,
+    noted: Sender<ActionId>,
+}
+
+impl StartMark {
+    pub fn new(action: ActionId, stream: &StreamState) -> StartMark {
+        StartMark { action, noted: stream.noted.0.clone() }
+    }
+}
+
+impl Drop for StartMark {
+    fn drop(&mut self) {
+        // The receiver lives as long as the stream; nothing is owed once it is gone.
+        let _ = self.noted.send(self.action);
+    }
+}
+
+/// RM-44: what a transmit booking takes with it when it leaves to be refused, in that section, so that the refusal and its answer leave together.
+pub(crate) struct Refusal {
+    action: Option<ActionId>,
+    asked: bool,
+    outcome: Option<StartOutcome>,
+}
+
 /// One stream's own state (RM-29, design 33 D15): stream `k` of its direction, and not the
 /// instance's other streams.
 pub(crate) struct StreamState {
     /// The configuration each segment begins with, by the command that began it (UR-25).
     pub configs: BTreeMap<u64, Arc<ColdConfig>>,
+    /// RM-44: a receive stream's booked starts that asked, by the command's arrival order.
+    pub asking: BTreeMap<u64, ActionId>,
+    /// RM-44: a transmit stream's bookings that asked and were dropped, noted by [`StartMark`] and read by uhd-tx.
+    pub noted: (Sender<ActionId>, Receiver<ActionId>),
     /// The device's record of the stream's streamer (UR-13, UR-36): its channel set.
     pub set: DeviceSet,
     /// The streamer's open generation: every successful open of the stream is a new streamer with a
@@ -428,6 +463,8 @@ impl Default for StreamState {
     fn default() -> StreamState {
         StreamState {
             configs: BTreeMap::new(),
+            asking: BTreeMap::new(),
+            noted: channel(),
             set: DeviceSet::default(),
             generation: 0,
             configured: None,
@@ -673,21 +710,24 @@ impl Streams {
     }
 
     /// RM-25, VH-2: the device refused the configuration of the segment command `seq` began;
-    /// the command is booked as refused, which halts the stream. False when it is no longer
-    /// booked, or when the stream has no line.
-    pub fn refuse(&mut self, core: &Core, stream: StreamKey, seq: u64) -> bool {
-        if self.lines.line(stream).is_none() {
-            return false;
+    /// the command is booked as refused, which halts the stream. `Some(false)` when it is no
+    /// longer booked, or when the stream has no line. `None` when the configuration was abandoned
+    /// because a `Stop` moved the start: nothing is refused, and it begins at its new origin.
+    pub fn refuse(&mut self, core: &Core, stream: StreamKey, next: &Planned, error: &DeviceError) -> Option<bool> {
+        if error.abandoned() && self.planned(stream).iter().any(|p| p.segment.by == next.segment.by && p.segment.origin != next.segment.origin) {
+            return None;
         }
+        let Some(seq) = next.segment.by.filter(|_| self.lines.line(stream).is_some()) else { return Some(false) };
+        super::replay::rx::release(core, self, core.now());
         match self.lines.refuse(stream, seq) {
             Ok(refused) => {
                 self.changed(core, stream, None);
-                refused
+                Some(refused)
             }
             Err(error) => {
                 // Only a `start_rx` is refused at its instant (RM-25).
                 self.refused.push((None, "command", format!("RM-25: {error}")));
-                false
+                Some(false)
             }
         }
     }
@@ -783,6 +823,33 @@ impl Streams {
             self.prune(core, stream, before);
         }
         next
+    }
+
+    /// RM-44: the one place a receive start ends without a refusal: each booked start that asked and has no planned segment at or after uhd-rx's cursor `from`. The caller, uhd-rx with no
+    /// segment in hand, sends the answers once the lock is released.
+    pub fn sweep_starts(&mut self, stream: StreamKey, from: i64) -> Vec<(ActionId, Option<StartOutcome>)> {
+        let plan = self.lines.line(stream).map(|line| &line.plan);
+        let mut gone = Vec::new();
+        self.rx[stream.1 as usize].asking.retain(|&seq, &mut id| {
+            let ahead = plan.is_some_and(|plan| plan.iter().any(|segment| segment.by == Some(seq) && segment.origin >= from));
+            if !ahead {
+                gone.push(id);
+            }
+            ahead
+        });
+        gone.into_iter().map(|id| (id, self.asked.end(id))).collect()
+    }
+
+    /// RM-44: the one place a transmit start ends without a refusal: the bookings of stream `k` that asked and were dropped. The caller, uhd-tx where it finds its list empty, sends the
+    /// answers once the lock is released.
+    pub fn sweep_dropped(&mut self, k: usize) -> Vec<(ActionId, Option<StartOutcome>)> {
+        let dropped: Vec<ActionId> = self.tx[k].noted.1.try_iter().collect();
+        dropped.into_iter().map(|id| (id, self.asked.end(id))).collect()
+    }
+
+    /// RM-44: the refusal of a booking of `action`, which asked when `asked`, decided in this section.
+    pub fn take_refusal(&mut self, (action, asked): (Option<ActionId>, bool)) -> Refusal {
+        Refusal { action, asked, outcome: action.filter(|_| asked).and_then(|id| self.asked.end(id)) }
     }
 
     /// The plan of `stream`, each segment with its configuration and its transmit clock.
@@ -1310,6 +1377,37 @@ impl Core {
         }
     }
 
+    /// RM-44: a start's refusal, when it has one, then its answer, when a word about it ended its state; `at` is a root tick. Never under the streams' lock.
+    pub fn tell(&self, refusal: Option<(&str, &str)>, action: ActionId, outcome: Option<StartOutcome>, at: Option<i64>) {
+        if outcome.is_some() {
+            self.probe("answer_unsent", None);
+        }
+        if let Some((kind, reason)) = refusal {
+            self.command_rejected(Some(action), kind, reason);
+        }
+        let Some(outcome) = outcome else { return };
+        assert_line_free("emit");
+        let payload = serde_json::to_value(StartResultPayload { action, outcome, at: at.map(|at| self.at(at)) }).expect("a payload");
+        let kind = EventKind::parse(kinds::START_RESULT).expect("a radio kind");
+        let event = Event { source: EventSource::Node { node: self.id.clone() }, time: self.at(self.now()), severity: Severity::Info, kind, payload };
+        if let Err(error) = self.events.emit_answer(action, event) {
+            self.reject_note(json!({ "event_not_emitted": kinds::START_RESULT, "error": error.to_string() }));
+        }
+    }
+
+    /// RM-44: a booking's named refusal and its answer. One that asked and has nothing left to answer (the loss took it, or it was told `started`) gets no refusal event, only a row.
+    pub fn tell_refusal(&self, refusal: Refusal, reason: &str) {
+        match refusal.action {
+            Some(action) if refusal.outcome.is_some() || !refusal.asked => self.tell(Some(("tx_burst", reason)), action, refusal.outcome, None),
+            Some(_) => self.refusal_row("tx_burst", reason),
+            None => self.command_rejected(None, "tx_burst", reason),
+        }
+    }
+
+    pub fn refusal_row(&self, kind: &str, reason: &str) {
+        self.reject_note(json!({ "kind": kind, "reason": reason, "at": self.at(self.now()) }));
+    }
+
     /// `radio.COMMAND_REJECTED` from the device, naming the Action by `id` when uhd-control
     /// refuses it as it takes it, and its reason recorded (UR-21, UR-30, RM-22).
     pub fn command_rejected(&self, id: Option<ActionId>, kind: &str, reason: &str) {
@@ -1344,15 +1442,21 @@ impl Core {
         let at = self.now();
         streams.lost_at = streams.lost_at.or(Some(at));
         streams.end(self, at, false, true);
+        // RM-44: what is booked or in doubt is the loss's to answer, after `DEVICE_LOST`.
+        let unanswered = streams.asked.lose();
         self.device.close_admission();
         self.probe("device_lost_admission_closed", Some(&streams));
         self.lost.store(true, Ordering::Release);
         self.release_streams(streams);
+        self.probe("loss_untold", None);
         // Before anything can free it: a lost device is never freed (F4).
         self.device.mark_lost();
         self.timing(json!({ "what": "device_lost", "device": device, "message": message, "at": at }));
         let named = device.map_or_else(|| format!("device unknown: {message}"), |i| format!("device {i}: {message}"));
         self.emit(&self.id, EventKind::DEVICE_LOST, Severity::Fatal, json!({ "message": named }));
+        for action in unanswered {
+            self.tell(None, action, Some(StartOutcome::Uncertain), None);
+        }
     }
 
     /// UR-29: a device error that is the device's loss is published (`DEVICE_LOST`, `mark_lost`); whether it was. The one place a Provider path

@@ -214,7 +214,7 @@ fn rp2b_s03_alignment_and_length() {
 fn rp2b_s03c_mixed_invalid_follows_rm13_order() {
     // MR-16's order: the metadata is judged before the length, so a booking that is both gets the metadata refusal.
     let mut r = rig(1, 1, 0, &[MAX as usize + 2]);
-    let metadata = BTreeMap::from([(Key::parse("radio.repeat_operation").unwrap(), Value::Scalar(Scalar::from("switch")))]);
+    let metadata = BTreeMap::from([(Key::parse("radio.tx.start").unwrap(), Value::Scalar(Scalar::from("switch")))]);
     // `drop` is not the switch policy, so the mark is plain metadata
     let dispatched = r.dispatch(1, 0, MAX as usize + 2, 100_000, true, LatePolicy::DropAndFlag, false, metadata);
     r.control.book(dispatched);
@@ -252,7 +252,7 @@ fn rp2b_s05_send_and_switch_refused() {
     let calls = r.device.calls().len();
     let send = r.dispatch(1, 0, 1000, 100_000, false, LatePolicy::SendAsapAndFlag, false, BTreeMap::new());
     r.control.book(send);
-    let metadata = BTreeMap::from([(Key::parse("radio.repeat_operation").unwrap(), Value::Scalar(Scalar::from("switch")))]);
+    let metadata = BTreeMap::from([(Key::parse("radio.tx.start").unwrap(), Value::Scalar(Scalar::from("switch")))]);
     let switch = r.dispatch(2, 0, 1000, 100_000, true, LatePolicy::SendAsapAndFlag, false, metadata);
     r.control.book(switch);
     let reasons = r.rejected_reasons();

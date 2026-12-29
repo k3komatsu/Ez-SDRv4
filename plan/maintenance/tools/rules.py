@@ -238,6 +238,19 @@ def sentences(base, head):
                 print(f"{path}: no close head sentence: {s[:160]}")
 
 
+def duplicate_keys(name, text):
+    """Rows of a mutation list with a key twice: two rows merged into one, of which `json` keeps the later."""
+    problems = []
+
+    def row(pairs):
+        keys = [k for k, _ in pairs]
+        problems.extend(f"mutation row {name}/{dict(pairs).get('id')} has the key {k} twice" for k in sorted({k for k in keys if keys.count(k) > 1}))
+        return dict(pairs)
+
+    json.loads(text, object_pairs_hook=row)
+    return problems
+
+
 def self_test():
     base = {"design/01-x.md": "- **TM-1** a rule. *Checked by `tm_01_one`.*\n- **TM-16a1** b.\n### KA-1 — c\n"
                               "| `tm_01_two` | a table row |\n",
@@ -281,6 +294,8 @@ def self_test():
     assert expect(ghost, "renamed to tm_01_ghost", renames={"tm_01_one": "tm_01_ghost"})[0], "self-test: rename to a missing test"
     broken = check(base, {**base, "design/02-y.md": "[x](missing.md)\n" + two}, tests, {}, exists=lambda p: False)
     assert any("does not resolve" in p for p in broken), broken
+    merged = duplicate_keys("maintenance", '[{"id": "Z1", "file": "a", "id": "Z2"}]')
+    assert merged == ["mutation row maintenance/Z2 has the key id twice"] and not duplicate_keys("maintenance", '[{"id": "Z1"}]'), merged
     texts = {"a.rs": "x = 1; y = 1; z = 2;", "b.py": "if x:\n    y = 1\n"}
     rows = {"maintenance": [{"id": "Z1", "file": "a.rs", "old": "x = 1", "new": "x = 0"},
                             {"id": "Z2", "file": "a.rs", "old": "= 1", "new": "= 0"},
@@ -416,6 +431,8 @@ def main():
     problems = check(base, head, test_names(), renames, base_tests=test_names_at(base_rev))
     problems += rows_exact_once(lambda n: json.load(open(f"plan/{n}/tools/mutations.json", encoding="utf-8")),
                                 lambda f: open(f, encoding="utf-8").read() if os.path.exists(f) else "")
+    for rows in sorted(glob.glob("plan/*/tools/mutations.json")):
+        problems += duplicate_keys(rows.split("/")[1], open(rows, encoding="utf-8").read())
     read = lambda f: open(f, encoding="utf-8").read() if os.path.exists(f) else None
     read_bytes = lambda f: open(f, "rb").read() if os.path.exists(f) else None
     problems += handoff_problems(read_bytes("handoff.md"))

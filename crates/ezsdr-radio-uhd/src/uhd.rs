@@ -636,7 +636,7 @@ impl UhdDevice {
         if self.lost.load(Ordering::Acquire) {
             return Err(DeviceError::lost_before_call());
         }
-        lock(&self.replay).clone().ok_or_else(|| DeviceError::failed("UR-2b: the Replay block is not open"))
+        lock(&self.replay).clone().ok_or_else(|| DeviceError::failed("UR-2b: the Replay block is not open").unsent())
     }
 
     /// One call under the handle's control mutex, with the loss checked under it.
@@ -1795,8 +1795,7 @@ impl Device for UhdDevice {
 
     fn replay_play(&self, play: &ReplayPlay) -> Result<PlayOutcome, DeviceError> {
         self.replay_op(|h| {
-            check_play(&h.info()?, play)?;
-            check_connected(play.port, role(h.roles(), play.port) != ReplayRole::Unused)?;
+            h.info().and_then(|info| check_play(&info, play)).and_then(|()| check_connected(play.port, role(h.roles(), play.port) != ReplayRole::Unused)).map_err(DeviceError::unsent)?;
             let (full, frac) = play.at.map_or((0, 0.0), |t| to_time_spec(t, self.mcr));
             let (code, buffer) = native_text(|err, n| unsafe {
                 ffi::ezsdr_replay_play(h.raw, play.port, play.offset_bytes, play.buffer_bytes, play.num_samps, i32::from(play.at.is_some()), full, frac, i32::from(play.eob), err, n)
@@ -3884,6 +3883,11 @@ mod replay_tests {
         ctl(h, "fail issue_stream_cmd 47");
         let error = device.replay_play(&play(0, None, true)).unwrap_err();
         assert!(!error.lost && error.message.contains("UHD error 47"), "a failed control response is an error, not a full queue: {error}");
+        assert!(error.reached, "the command may be queued: {error}");
+        ctl(h, "clear");
+        let refused = device.replay_play(&ReplayPlay { num_samps: 0, ..play(0, None, true) }).unwrap_err();
+        assert!(!refused.lost && !refused.reached, "the wrapper's own check refused it before the call: {refused}");
+        assert!(log(h).is_empty(), "nothing reached the native layer");
         assert!(!device.lost.load(Ordering::SeqCst));
         // Every call, by the backend's name for it: IO, USB and OS are a loss anywhere; RUNTIME is one on the streaming calls.
         type Call = fn(&UhdDevice) -> Result<(), DeviceError>;

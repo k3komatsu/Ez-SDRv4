@@ -117,7 +117,11 @@ class Texts(unittest.TestCase):
              "radio/tx/s0 sent nothing, or not all, from 0.001000 s to 0.003000 s: the device got the samples late or lost some"),
             (event("radio.TIME_ERROR", severity="error", outcome="drop", **late), T, "a burst on radio/tx/s0 for 0.001000 s was not sent as asked (late, drop): ask further ahead and send it again"),
             (event("radio.COMMAND_REJECTED", severity="error", action=3, kind="tx_burst", reason="RM-13: no"), E,
-             "tx_burst on radio/tx/s0 was refused after its call returned: RM-13: no. It did not take effect; ask again"),
+             "tx_burst on radio/tx/s0 was refused after its call returned: RM-13: no"),
+            (event("radio.COMMAND_REJECTED", severity="error", kind="tx_flush", reason="UR-21: gone"), E, "tx_flush on radio/tx/s0 was refused after its call returned: UR-21: gone"),
+            (event("radio.COMMAND_REJECTED", severity="error", stream="radio/rx/s0", kind="start", reason="UR-17: gone"), E, "start on radio/rx/s0 was refused after its call returned: UR-17: gone"),
+            (event("radio.COMMAND_REJECTED", severity="error", action=3, kind="command", reason="UR-26: not supported"), E,
+             "command on radio/tx/s0 was refused after its call returned: UR-26: not supported. It did not take effect; ask again"),
             ({**event("sink.REQUEST_REJECTED", action=3, kind="command", reason="HD-10: no"), "source": {"kind": "output", "output": "rec"}}, E,
              "a capture request on rec was refused after its call returned: HD-10: no. It did not take effect; ask again"),
             (event("ezsdr.EVENTS_OMITTED", source={"kind": "node", "node": {"node": 0, "path": "radio/rx/s0"}}, kind="radio.TX_UNDERFLOW"), R,
@@ -215,7 +219,7 @@ class Cursor(unittest.TestCase):
         connection.events.append(underflow(1, 2))
         with recorded() as caught:
             sdr.set("radio", "radio.tx.c0.gain_db", 1.0)
-            sdr.stop("radio/tx/s0")
+            sdr.stop("radio/tx/s0", wait=False)
             self.assertEqual(sdr.events(), connection.events)
             self.assertEqual(caught, [], "sending calls and events() tell nothing")
             sdr.sleep(0.001)
@@ -351,6 +355,354 @@ def refused(action: int, reason: str) -> dict:
     return event("radio.COMMAND_REJECTED", severity="error", action=action, kind="tx_burst", reason=reason)
 
 
+def answer(of: str, at: float = None, action: int = 7) -> dict:
+    return event("radio.START_RESULT", severity="info", action=action, outcome=of, **({} if at is None else {"at": point(at)}))
+
+
+def refusal(action: int = 7) -> dict:
+    return event("radio.COMMAND_REJECTED", severity="error", action=action, kind="tx_burst", reason="RM-0: the radio's reason")
+
+
+class Answering(Scripted):
+    """A radio that answers a start (RM-44): ``reply`` is delivered by the submit, ``later`` by the next wait. A start is Action 7. Simulated time stands
+    where ``advance`` left it."""
+
+    def __init__(self, reply: list = (), later: list = (), *, admitted: bool = True, coerced: bool = False, ended: bool = False, per_ms: float = 1e6) -> None:
+        super().__init__()
+        self.reply, self.later, self.admitted, self.coerced, self.ended = list(reply), list(later), admitted, coerced, ended
+        self.now, self.values, self.advanced, self.actions, self.per_ms = 0.0, [], [], [], per_ms
+        self.ids: list = []  # the ids of the starts, each 7 when this runs out
+        self.ends_after = 0  # the waits served before the Run ends
+        self.effective = {"radio": {"radio.tx.c0.stream": 0, "radio.tx.c0.gain_db": 0.0, "radio.tx.s0.sample_rate_hz": 1e6, "radio.rx.c0.stream": 0, "radio.rx.s0.sample_rate_hz": 1e6}}
+
+    def call(self, request: dict, body: bytes = b"", into: object = None) -> tuple:
+        op = request["op"]
+        if op == "status":
+            return {"now": point(self.now), "events": len(self.events), "sample_clocks": [], "effective": self.effective}, b""
+        if op == "advance":
+            self.sent.append(op)
+            self.events += self.later
+            self.later = []
+            self.now = request["to"]["ticks"] / self.per_ms if "to" in request else self.now + request["by"]["ticks"] / self.per_ms
+            self.advanced.append(self.now)
+            return {"now": point(self.now), "events": len(self.events)}, b""
+        if op == "wait_for":
+            if self.ended and self.sent.count("wait_for") >= self.ends_after:
+                raise ezsdr.RunEnded("ended", "the Run ended", {})
+            self.events += self.later
+            self.later = []
+        if op != "submit":
+            result, data = super().call(request, body, into)
+            return {**result, "now": point(self.now)}, data
+        self.sent.append(op)
+        action = request["action"]
+        self.actions.append(action)
+        if action["kind"] == "set_parameter":
+            self.values.append(action["value"])
+            coercions = [{"key": action["key"], "requested": action["value"], "applied": 1.0}] if self.coerced else []
+            return {"entry": {"outcome": {"kind": "admitted", "dispatched": [100], "coercions": coercions}, "action": action}, "refused": [], "now": point(self.now), "events": len(self.events)}, b""
+        refused: list = []
+        if action["kind"] != "stop":
+            self.events += self.reply
+            refused, self.reply = [e for e in self.reply if e["kind"] == "radio.COMMAND_REJECTED" and e["payload"]["action"] == 7], []
+        outcome = {"kind": "admitted", "dispatched": [self.ids.pop(0) if self.ids else 7], "at": point(self.now)} if self.admitted else {"kind": "rejected", "violations": []}
+        return {"entry": {"outcome": outcome, "action": action}, "refused": refused, "now": point(self.now), "events": len(self.events)}, b""
+
+
+def answering(*args: object, **kw: object) -> tuple:
+    connection = Answering(*args, **kw)
+    connected = {
+        "run": "r", "dir": "/nowhere", "profile": {}, "start_instant": point(0), "now": point(0), "root_rate": {"num": int(connection.per_ms * 1000), "den": 1},
+        "effective": connection.effective, "capture_memory_bytes": 1 << 20, "event_kinds": [],
+        "envelopes": {"radio": {"timing": {"min_timed_command_lead_ns": 5_000_000, "tx_in_flight_ns": 10_000_000}}},
+    }
+    return S.Session(connection, connected), connection
+
+
+class Answers(unittest.TestCase):
+    """EA-16i over a scripted connection: the orders of reply and events that MockRadio does not make."""
+
+    x = np.full(100, 0.5 + 0j)
+
+    def repeat(self, sdr: ezsdr.Session, **kw: object) -> dict:
+        return S.Tx(sdr, "radio", 0).repeat(self.x, gain={0: 3.0}, **kw)
+
+    def test_ea_16i_the_answer_decides(self) -> None:
+        rows = [
+            # name, the connection, the text of what a waiting call raises, whether it was booked and failed (a booked call then warns), whether the values went back
+            ("a Kernel refusal", dict(admitted=False), "rejected", "rejected", True),
+            ("refused, in the reply", dict(reply=[refusal(), answer("refused")]), "RM-0", "RM-0", True),
+            ("refused, its answer later", dict(reply=[refusal()], later=[answer("refused")]), "RM-0", "RM-0", True),
+            ("refused, both later", dict(later=[refusal(), answer("refused")]), "RM-0", None, True),
+            ("not started", dict(reply=[refusal()], later=[answer("not_started")]), "^radio.COMMAND_REJECTED: RM-0: the radio's reason$", None, False),
+            ("uncertain", dict(reply=[refusal()], later=[answer("uncertain")]), "^it is not known whether any of this call went out: sdr.tx.stop\\(\\) before the next .*RM-0", None, False),
+            ("an unknown outcome", dict(reply=[refusal()], later=[answer("half")]), "^it is not known whether any of this call went out", None, False),
+            ("uncertain, no refusal", dict(later=[answer("uncertain")]), "^it is not known whether any of this call went out: sdr.tx.stop\\(\\) before the next$", None, False),
+            ("a stop", dict(later=[answer("not_started")]), "^a stop reached sdr.tx before its first sample: this call started nothing$", None, False),
+            ("a stranger's refusal", dict(later=[refusal(99), answer("refused", action=99), answer("started", 100)]), None, None, False),
+        ]
+        for name, script, waiting, booked, back in rows:
+            for mode in ("waits", "booked", "block"):
+                with self.subTest(name, mode=mode), recorded() as caught:
+                    sdr, connection = answering(**copy.deepcopy(script))
+                    wait = mode != "booked"
+                    text = waiting if wait else booked
+
+                    def call() -> None:
+                        if mode != "block":
+                            self.repeat(sdr, wait=wait)
+                        else:
+                            with sdr.aligned(point(50)):
+                                self.repeat(sdr)
+
+                    if text is None:
+                        call()
+                    else:
+                        with self.assertRaisesRegex(ezsdr.Rejected, text):
+                            call()
+                    self.assertEqual(connection.values, [3.0, 0.0] if back and (wait or booked) else [3.0])
+                    sdr.sleep(0.001)
+                    sdr.sleep(0.001)
+                    # What was raised is not warned of; what a booked call did not raise is, once. A stranger's refusal is told too.
+                    later = waiting is not None and text is None and name != "a stop" and "no refusal" not in name
+                    doubt = not wait and name in ("uncertain", "an unknown outcome", "uncertain, no refusal")
+                    self.assertEqual(len(caught), (1 if later or name == "a stranger's refusal" else 0) + doubt, [str(w.message) for w in caught])
+
+    def test_ea_16c_a_refused_start_claims_no_more_than_its_answer(self) -> None:
+        # A refusal may follow samples that went out: it says why, and an answer in doubt that nobody waited for says so.
+        reason = " was refused after its call returned: RM-0: the radio's reason"
+        kinds = {
+            "tx": (lambda sdr, **kw: S.Tx(sdr, "radio", 0).repeat(self.x, **kw), "tx_burst", ezsdr.TransmitWarning,
+                   "after the call returned, it is not known whether any of this call went out: sdr.tx.stop() before the next"),
+            "rx": (lambda sdr, **kw: S.Rx(sdr, "radio", 0).start(**kw), "command", ezsdr.EzsdrWarning,
+                   "after the call returned, it is not known whether this start took effect: sdr.rx.stop() before the next sdr.rx.start()"),
+        }
+        for direction, (call, kind, category, doubt) in kinds.items():
+            refused = {**refusal(), "payload": {**refusal()["payload"], "kind": kind}}
+            for order in ((refused, answer("uncertain")), (answer("uncertain"), refused)):
+                for replies, mode in ((1, "booked"), (2, "booked"), (1, "left"), (2, "left"), (1, "waits"), (2, "waits")):
+                    with self.subTest(direction, first=order[0]["kind"], replies=replies, mode=mode), recorded() as caught:
+                        sdr, connection = answering(reply=list(order[: 3 - replies]), later=list(order[3 - replies :]))
+                        if mode == "booked":
+                            call(sdr, wait=False)
+                        elif mode == "left":
+                            with self.assertRaises(KeyError), sdr.aligned(point(50)):
+                                call(sdr)
+                                raise KeyError
+                        else:
+                            with self.assertRaises(ezsdr.Rejected):
+                                call(sdr)
+                        sdr.sleep(0.001)
+                        sdr.sleep(0.001)
+                        want = [] if mode == "waits" else [(ezsdr.EzsdrWarning, f"{kind} on radio/tx/s0{reason}"), (category, doubt)]
+                        self.assertEqual(sorted(((w.category, str(w.message)) for w in caught), key=str), sorted(want, key=str))
+        for outcome in ("started", "planned", "not_started", "refused"):
+            with self.subTest(outcome), recorded() as caught:
+                sdr, _ = answering(later=[answer(outcome, 1)])
+                self.repeat(sdr, wait=False)
+                sdr.sleep(0.001)
+                self.assertEqual(caught, [])
+        moved = event("radio.TIME_ERROR", outcome="send_asap", target=point(1), resumes_at=point(3), late_by_ns=2_000_000, cause="late")
+        for later in (answer("uncertain"), {**refusal(), "payload": {**refusal()["payload"], "kind": "command"}}):
+            with self.subTest("after a late start in the same reply", kind=later["kind"]), recorded() as caught:
+                sdr, _ = answering(later=[moved, later])
+                self.repeat(sdr, wait=False)
+                sdr.sleep(0.001)
+                self.assertEqual(len(caught), 2)
+        with recorded() as caught:  # told by close() too
+            sdr, connection = answering()
+            self.repeat(sdr, wait=False)
+            connection.manifest = ran_manifest([answer("uncertain")], [])
+            sdr.close()
+        self.assertEqual([w.category for w in caught], [ezsdr.TransmitWarning])
+
+    def test_ea_16i_a_warning_made_an_error_leaves_no_half_state(self) -> None:
+        for wait in (True, False):
+            sdr, connection = answering(coerced=True)
+            with promoted(), self.assertRaises(ezsdr.CoercionWarning):
+                self.repeat(sdr, wait=wait)
+            self.assertEqual((connection.values, [a["kind"] for a in connection.actions]), ([3.0, 0.0], ["set_parameter", "set_parameter"]))
+        sdr, connection = answering(later=[answer("started", 1)])
+        connection.events.append(underflow(1, 2))
+        with promoted(), self.assertRaises(ezsdr.TransmitWarning):
+            self.repeat(sdr)
+        self.assertEqual(connection.values, [3.0], "it plays: the values stay")
+
+    def test_ea_16i_a_start_answered_planned_and_then_refused_warns_once(self) -> None:
+        for wait, when in ((True, "reply"), (False, "reply"), (True, "later")):
+            with self.subTest(wait=wait, when=when), recorded() as caught:
+                script = dict(reply=[answer("planned", 100), refusal()]) if when == "reply" else dict(reply=[answer("planned", 100)], later=[refusal()])
+                sdr, connection = answering(**script)
+                S.Rx(sdr, "radio", 0).start(samples=10, wait=wait)
+                connection.events += connection.later
+                sdr.sleep(0.001)
+                sdr.sleep(0.001)
+                self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
+
+    def test_ea_16i_a_receive_start_refused_after_its_booking_says_to_stop(self) -> None:
+        sdr, _ = answering(later=[refusal(), answer("not_started")])
+        with self.assertRaisesRegex(ezsdr.Rejected, "RM-0: the radio's reason; call sdr.rx.stop\\(\\) before the next sdr.rx.start\\(\\)"):
+            S.Rx(sdr, "radio", 0).start()
+
+    def test_ea_16i_the_run_s_end_keeps_the_values(self) -> None:
+        sdr, connection = answering(ended=True)
+        with self.assertRaises(ezsdr.RunEnded):
+            self.repeat(sdr)
+        self.assertEqual(connection.values, [3.0])
+
+    def test_ea_16i_a_call_waits_from_the_answer_and_a_stop_from_the_reply(self) -> None:
+        # The reply stands at 7 ms and the first sample at 100: a repeat returns at 101, a send of 100 samples 104 us later.
+        for call, until in (
+            (lambda sdr: self.repeat(sdr), 101.0),
+            (lambda sdr: S.Tx(sdr, "radio", 0).switch(self.x), 101.0),
+            (lambda sdr: S.Tx(sdr, "radio", 0).send(self.x), 101.104),
+            (lambda sdr: S.Rx(sdr, "radio", 0).start(), 101.0),
+            (lambda sdr: S.Rx(sdr, "radio", 0).start(samples=10), 95.0),  # one command lead before the first sample, and no millisecond
+            (lambda sdr: S.Tx(sdr, "radio", 0).stop(), 18.047),
+            (lambda sdr: sdr.stop("radio"), 18.047),
+        ):
+            sdr, connection = answering(later=[answer("planned" if until == 95.0 else "started", 100)])
+            connection.now = 7.0
+            call(sdr)
+            self.assertEqual(connection.advanced, [until])
+        for call in (lambda sdr: S.Rx(sdr, "radio", 0).stop(), lambda sdr: sdr.stop(ezsdr.Target.output("rec")), lambda sdr: sdr.stop(ezsdr.Target.component("c")), lambda sdr: sdr.stop()):
+            sdr, connection = answering()
+            call(sdr)
+            self.assertEqual(connection.advanced, [])
+
+    def test_ea_16i_an_exception_in_a_block_leaves_a_failed_start_to_be_told_once(self) -> None:
+        sdr, connection = answering(reply=[refusal(), answer("not_started")])
+        with recorded() as caught:
+            with self.assertRaisesRegex(KeyError, "mine"):
+                with sdr.aligned(point(50)):
+                    self.repeat(sdr)
+                    raise KeyError("mine")
+            self.assertEqual(connection.advanced, [])
+            sdr.sleep(0.001)
+            sdr.sleep(0.001)
+        self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
+
+    def test_ea_16i_the_run_s_end_at_a_block_s_end_keeps_the_reason(self) -> None:
+        sdr, connection = answering(later=[refusal()], ended=True)
+        connection.ends_after, ran = 1, []
+        with self.assertRaisesRegex(ezsdr.RunEnded, "RM-0: the radio's reason"):
+            with sdr.aligned(point(50)):
+                self.repeat(sdr)
+                ran.append(True)
+        self.assertEqual(ran, [True], "raised by the block's end")
+        # Start 7 was answered before the Run ended on start 8: its refusal is not the end's reason, and is told by a warning.
+        sdr, connection = answering(reply=[answer("planned", 50), refusal()], ended=True)
+        connection.ends_after, connection.ids = 1, [7, 8]
+        with self.assertRaisesRegex(ezsdr.RunEnded, "the Run ended$"):
+            with sdr.aligned(point(50)):
+                S.Rx(sdr, "radio", 0).start(samples=10)
+                self.repeat(sdr)
+        connection.ended = False
+        with recorded() as caught:
+            sdr.sleep(0.001)
+        self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
+
+    def test_ea_16i_a_refusal_that_ends_the_run_stands_on_run_ended(self) -> None:
+        # A policy ends the Run for the refusal: the wait reads the refusal, then nothing more.
+        sdr, connection = answering(later=[refusal()], ended=True)
+        connection.ends_after = 1
+        with self.assertRaisesRegex(ezsdr.RunEnded, "the Run ended\nradio.COMMAND_REJECTED: RM-0: the radio's reason$"):
+            self.repeat(sdr)
+        connection.ended = False
+        with recorded() as caught:
+            sdr.sleep(0.001)
+        self.assertEqual(caught, [], "told on the exception")
+        # The end read before the refusal: what refused it is told later.
+        sdr, connection = answering(ended=True)
+        with self.assertRaises(ezsdr.RunEnded):
+            self.repeat(sdr)
+        connection.ended = False
+        connection.events.append(refusal())
+        with recorded() as caught:
+            sdr.sleep(0.001)
+        self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
+
+    def test_ea_16i_a_receive_start_in_doubt_says_what_it_does_not_know(self) -> None:
+        sdr, _ = answering(later=[answer("uncertain")])
+        with self.assertRaisesRegex(ezsdr.Rejected, "^it is not known whether this start took effect: sdr.rx.stop\\(\\) before the next sdr.rx.start\\(\\)$"):
+            S.Rx(sdr, "radio", 0).start()
+
+    def test_ea_16i_a_stop_waits_for_the_stream_that_takes_longest(self) -> None:
+        # At 200 001 S/s the gap is 4 samples, at 199 999 S/s 3: the faster stream ends later, 180 us against 175 us.
+        sdr, connection = answering()
+        connection.effective["radio"].update({"radio.tx.c1.stream": 1, "radio.tx.s0.sample_rate_hz": 199999.0, "radio.tx.s1.sample_rate_hz": 200001.0})
+        sdr.stop("radio")
+        self.assertEqual(connection.advanced, [11.18])
+
+    def test_ea_16c_a_refused_stop_is_told_in_the_radio_s_words(self) -> None:
+        # UR-28b: the port may still be transmitting, so "did not take effect; ask again" would be false.
+        said = "UR-28b: transmit port 0 did not confirm your Stop and may still be transmitting."
+        sdr, connection = answering()
+        connection.later = [event("radio.COMMAND_REJECTED", severity="error", kind="stop", reason=said)]
+        with recorded() as caught:
+            S.Tx(sdr, "radio", 0).stop()
+        self.assertEqual([str(w.message) for w in caught], [f"stop on radio/tx/s0: {said}"])
+
+    def test_ea_16i_the_waits_count_the_root_s_ticks(self) -> None:
+        # A root of 200 MHz, a USRP's: 200 000 ticks a millisecond.
+        for call, outcome, until in (
+            (lambda sdr: self.repeat(sdr), "started", 101.0),
+            (lambda sdr: S.Rx(sdr, "radio", 0).start(samples=10), "planned", 95.0),
+            (lambda sdr: sdr.stop("radio"), None, 11.047),
+        ):
+            sdr, connection = answering(later=[] if outcome is None else [event("radio.START_RESULT", severity="info", action=7, outcome=outcome, at={"domain": ROOT, "ticks": 20_000_000})], per_ms=2e5)
+            call(sdr)
+            self.assertEqual(connection.advanced, [until])
+
+    def test_ea_16d_waiting_calls_tell(self) -> None:
+        tx, rx = lambda sdr: S.Tx(sdr, "radio", 0), lambda sdr: S.Rx(sdr, "radio", 0)
+        calls = {
+            "repeat": (lambda sdr, **kw: tx(sdr).repeat(self.x, **kw), "started"),
+            "switch": (lambda sdr, **kw: tx(sdr).switch(self.x, **kw), "started"),
+            "send": (lambda sdr, **kw: tx(sdr).send(self.x, **kw), "started"),
+            "start": (lambda sdr, **kw: rx(sdr).start(**kw), "started"),
+            "start with samples": (lambda sdr, **kw: rx(sdr).start(samples=10, **kw), "planned"),
+            "tx.stop": (lambda sdr, **kw: tx(sdr).stop(**kw), None),
+            "sdr.stop": (lambda sdr, **kw: sdr.stop("radio", **kw), None),
+        }
+        for name, (call, outcome) in calls.items():
+            for wait in (True, False):
+                with self.subTest(name, wait=wait), recorded() as caught:
+                    sdr, connection = answering(later=[] if outcome is None else [answer(outcome, 1)])
+                    connection.events.append(underflow(1, 2))
+                    call(sdr, wait=wait)
+                    self.assertEqual(len(caught), 1 if wait else 0)
+        for wait in (True, False):  # a block that starts something tells at its end
+            with self.subTest("aligned", wait=wait), recorded() as caught:
+                sdr, connection = answering(later=[answer("started", 1)])
+                connection.events.append(underflow(1, 2))
+                with sdr.aligned(point(1), wait=wait):
+                    tx(sdr).repeat(self.x)
+                    self.assertEqual(caught, [], "nothing is told inside")
+                self.assertEqual(len(caught), 1 if wait else 0)
+        with warnings.catch_warnings(), self.assertRaises(ezsdr.TransmitWarning):  # made an error: the block is left, its start stays
+            warnings.simplefilter("error")
+            sdr, connection = answering(later=[answer("started", 1)])
+            connection.events.append(underflow(1, 2))
+            with sdr.aligned(point(1)):
+                tx(sdr).repeat(self.x)
+        self.assertEqual((sdr._aligned, sdr._block), (None, None))
+        with recorded() as caught:
+            sdr, connection = answering()
+            connection.events.append(underflow(1, 2))
+            with sdr.aligned(point(1)):
+                pass  # a block without a start waits for nothing
+            self.assertEqual(caught, [], "nothing was waited for")
+            rx(sdr).stop()
+            sdr.stop("radio/rx/s0")
+            self.assertEqual(caught, [], "nothing was waited for")
+
+    def test_ea_16i_a_healthy_start_asks_only_for_its_answer(self) -> None:
+        sdr, connection = answering(later=[answer("started", 100)])
+        S.Tx(sdr, "radio", 0).repeat(self.x)
+        self.assertEqual(connection.sent, ["submit", "wait_for", "advance"])
+
+
 class Runs(unittest.TestCase):
     SCHEDULE = [{"action": {"kind": "stop"}}, {"action": {"kind": "tx_burst"}}, {"action": {"kind": "tx_burst", "target": {"resource": "radio"}}}]
 
@@ -437,7 +789,7 @@ class Mock(unittest.TestCase):
                 tx, rx = sdr.tx, sdr.rx  # `sdr.tx` itself asks `status`, as before
                 sent = self.counted(sdr)
                 tx.repeat(self.x)
-                self.assertEqual([op for op in sent if op != "status"], ["submit"])
+                self.assertEqual([op for op in sent if op != "status"], ["submit", "wait_for", "advance"])
                 for _ in range(2):
                     del sent[:]
                     rx.capture(1000)
@@ -553,7 +905,8 @@ class Mock(unittest.TestCase):
                 with self.assertRaises(ezsdr.CaptureGap):
                     sdr.rx.result(late)
             with recorded() as caught:
-                again = sdr.rx.request(100, at=sdr.after(-0.001))
+                sdr.rx.request(2000)
+                again = sdr.rx.request(100, at=sdr.after(0.0005))
                 sdr.rx.pieces(again)
             self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning, ezsdr.EzsdrWarning])
             self.assertIn("ms after the asked instant: ask further ahead", str(caught[0].message))
@@ -568,14 +921,14 @@ class Mock(unittest.TestCase):
                 sdr.sleep(0.05)
             self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
             self.assertRegex(str(caught[0].message), r"^rx stream 0 of radio was asked to start at [\d.]+ s and started at [\d.]+ s: ask further ahead$")
-            with self.assertRaises(ezsdr.CaptureGap):
+            with self.assertRaisesRegex(ezsdr.Error, "passed"):
                 sdr.rx.capture(1000, at=at)
 
     def test_ea_16c_a_healthy_start_is_not_warned_of(self) -> None:
         with self.connect() as sdr:
             with recorded() as caught:
                 sdr.rx.stop()
-                sdr.rx.start(at=sdr.after(0.001))  # nearer than the lead, and stopped before its origin: it never begins
+                sdr.rx.start(at=sdr.after(0.001), wait=False)  # nearer than the lead, and stopped before its origin: it never begins
                 sdr.sleep(0.003)
                 sdr.rx.stop()
                 sdr.rx.start(at=sdr.after(0.05))
@@ -584,7 +937,7 @@ class Mock(unittest.TestCase):
                 before = len(sdr.events())
                 sdr.rx.start()
                 sdr.sleep(0.05)
-                self.assertEqual([event["kind"] for event in sdr.events()[before:]], [], "nobody asked for an instant")
+                self.assertEqual([event["kind"] for event in sdr.events()[before:] if event["kind"] != "radio.START_RESULT"], [], "nobody asked for an instant")
             self.assertEqual(caught, [])
 
     def test_ea_16c_a_request_the_session_ends_before_is_told_at_close(self) -> None:
@@ -655,8 +1008,8 @@ class Mock(unittest.TestCase):
     def test_ea_16c_close_tells_that_the_session_had_ended(self) -> None:
         with self.connect() as sdr:
             profile = copy.deepcopy(sdr.profile)
-        profile["environment"]["sim.faults"] = [{"at_ns": 1_000_000, "fault": "device_lost", "target": "radio"}]
-        sdr = self.connect(profile)
+        profile["environment"]["sim.faults"] = [{"at_ns": 10_000_000, "fault": "device_lost", "target": "radio"}]
+        sdr = self.connect(profile)  # returns 1 ms in (EA-16i): the fault at 10 ms comes inside the sleeps
         with self.assertRaises(ezsdr.RunEnded):
             sdr.sleep(0.01)
             sdr.sleep(0.01)
@@ -814,7 +1167,8 @@ class Mock(unittest.TestCase):
             self.assertNotEqual(sdr._stopped_advice(recorder), "")
             envelopes = sdr._envelopes
             sdr._envelopes = {**envelopes, "radio": {**envelopes["radio"], "replay": {"rx": {}}}}
-            self.assertEqual(sdr._stopped_advice(recorder), "", "a receive Replay radio records nothing with a plain start()")
+            self.assertEqual(sdr._stopped_advice(recorder), ". If a call between start(samples=...) and this one waited, put them into one block and ask with request",
+                             "a receive Replay radio records nothing with a plain start(), but the block's advice holds there")
             sdr._envelopes = envelopes
             bindings, sdr._bindings = sdr._bindings, {recorder: {"feed": {"port": {"component": "squelch", "port": "rx0"}}}}
             self.assertEqual(sdr._stopped_advice(recorder), "", "a component's port is no receive stream, whatever its name")

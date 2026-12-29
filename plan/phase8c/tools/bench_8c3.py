@@ -163,7 +163,7 @@ def cmd_onset(a):
             for which in ("first", "second"):
                 t = sdr.after(0.5)
                 start = {**t, "ticks": t["ticks"] - round(PRE_S * float(sdr._rate))}  # the root's tick rate (the client keeps it private)
-                sdr.tx.repeat(x, at=t)
+                sdr.tx.repeat(x, at=t, wait=False)  # book only: waiting would pass `start`
                 y = shape(sdr.rx.capture(n, at=start))
                 row[which] = [onset(y[c], a.rate, quiet[c]) for c in range(n_ch)]
                 sdr.tx.stop()
@@ -294,7 +294,7 @@ def cmd_stopwin(a):
         for trial in range(a.trials):
             t = sdr.after(0.5)
             start = {**t, "ticks": t["ticks"] + round(0.1 * root)}
-            sdr.tx.repeat(x, at=t)
+            sdr.tx.repeat(x, at=t, wait=False)
             req = sdr.rx.request(n, at=start)
             sdr.wait_until({**t, "ticks": t["ticks"] + round(0.15 * root)})
             sdr.tx.stop()
@@ -345,7 +345,7 @@ def cmd_config(a):
         for i in range(2 * a.trials):
             change = i % 2 == 0
             f = a.freq + (0.5e6 if (i // 2) % 2 else -0.5e6)
-            sdr.tx.repeat(x, at=sdr.after(0.5), frequency={c: f for c in range(len(a.slots))} if change else None)
+            sdr.tx.repeat(x, at=sdr.after(0.5), frequency={c: f for c in range(len(a.slots))} if change else None, wait=False)  # the Stop is timed from the booking
             kinds.append("change" if change else "none")
             sdr.sleep(0.6)
             sdr.tx.stop()

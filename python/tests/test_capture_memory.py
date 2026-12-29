@@ -196,8 +196,9 @@ class CaptureInMemory(unittest.TestCase):
         self.assertEqual([e["action"]["verb"] for e in sdr.manifest["action_log"]], ["capture"])
 
     def test_ea_17_a_gap_is_a_capture_gap_and_nothing_is_read(self) -> None:
-        profile = self.faulted({"at_ns": 2_000_000, "fault": "rx_overflow", "target": "radio"})
+        profile = self.faulted({"at_ns": 4_000_000, "fault": "rx_overflow", "target": "radio"})
         with self.connect(profile) as sdr:
+            sdr.sleep(0.001)  # connect returned 1 ms in (EA-16i): now at a block boundary, 2 ms before the fault at 4 ms
             handle = sdr.rx.request(5000)
             sent = ops_sent(sdr)
             with self.assertRaises(ezsdr.CaptureGap) as raised:
@@ -225,8 +226,9 @@ class CaptureInMemory(unittest.TestCase):
             self.assertEqual(piece.invalid, [[]])
 
     def test_ea_17_pieces_split_at_a_gap_and_at_a_restart(self) -> None:
-        profile = self.faulted({"at_ns": 2_000_000, "fault": "rx_overflow", "target": "radio"})
+        profile = self.faulted({"at_ns": 4_000_000, "fault": "rx_overflow", "target": "radio"})
         with self.connect(profile) as sdr:
+            sdr.sleep(0.001)  # connect returned 1 ms in (EA-16i): now at a block boundary, 2 ms before the fault at 4 ms
             with self.assertRaises(ezsdr.CaptureGap) as raised:
                 sdr.rx.capture(5000, keep=True)
             artifact = raised.exception.artifact
@@ -298,6 +300,7 @@ class CaptureInMemory(unittest.TestCase):
     def test_ea_17_a_timed_out_request_that_never_started_is_cancelled_on_the_server(self) -> None:
         # Q1: the request is cancelled, so it produces no artifact now or later; the Manifest records the cancel and the refusal it caused (HD-11, HD-14).
         with self.connect() as sdr:
+            sdr.sleep(0.001)  # to the 2 ms block boundary (connect returned 1 ms in): the timeout ends before the next block is delivered
             with self.assertRaises(ezsdr.CaptureTimeout) as raised:
                 sdr.rx.capture(20_000, timeout=0.001)
             self.assertIsNone(raised.exception.artifact)
@@ -366,6 +369,7 @@ class CaptureInMemory(unittest.TestCase):
 
     def test_ea_17_a_late_event_of_a_cancelled_request_does_not_come(self) -> None:
         with self.connect() as sdr:
+            sdr.sleep(0.001)  # to the 2 ms block boundary (connect returned 1 ms in): the timeout ends before the next block is delivered
             with self.assertRaises(ezsdr.CaptureTimeout):
                 sdr.rx.capture(20_000, timeout=0.001)
             self.assertIsNone(sdr.wait_for([ezsdr.session.CAPTURE_WRITTEN], 1.0), "the cancelled request writes nothing later")

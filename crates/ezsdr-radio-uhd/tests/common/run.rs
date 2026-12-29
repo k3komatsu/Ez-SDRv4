@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use ezsdr_kernel::coordinator::{Assembly, RunHandle, RunHandleError, connect, start_spec_run};
+use ezsdr_kernel::coordinator::{Assembly, RunHandle, RunHandleError, connect, connect_session_spec, start_spec_run};
 use ezsdr_kernel::event::{Event, EventKind, EventSource};
 use ezsdr_kernel::id::ResourceId;
 use ezsdr_kernel::manifest::{Manifest, TerminationSection};
@@ -152,6 +152,13 @@ fn rejected_notes(manifest: &Manifest) -> Vec<(String, String)> {
 impl Run {
     pub fn connect(profile: &serde_json::Value, initial: &InitialRequests, assembly: Assembly, declared: Declared) -> Result<Run, SpecError> {
         let mut run = Run { core: Some(Core::Live(connect(profile, initial, assembly)?)), declared };
+        run.check("the Session");
+        Ok(run)
+    }
+
+    /// `connect`, with a session spec (the Policies of the Session).
+    pub fn connect_under(profile: &serde_json::Value, initial: &InitialRequests, session_spec: &serde_json::Value, assembly: Assembly, declared: Declared) -> Result<Run, SpecError> {
+        let mut run = Run { core: Some(Core::Live(connect_session_spec(profile, initial, Some(session_spec), assembly)?)), declared };
         run.check("the Session");
         Ok(run)
     }

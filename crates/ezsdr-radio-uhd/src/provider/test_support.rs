@@ -113,7 +113,7 @@ fn rig_on_description_links_with_margin(
     description: ezsdr_radio::channels::Description,
     margin_ns: i64,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(Bundle::one(device), links, Vec::new(), inputs, description, margin_ns, |collector| collector)
+    rig_on_bundle_description(Bundle::one(device), links, Vec::new(), inputs, description, margin_ns, checked)
 }
 
 /// `rig_on_description_links_with_margin` whose `Core` is given `sink`'s view of the collector,
@@ -129,9 +129,14 @@ fn rig_on_description_links_with_sink(
     rig_on_bundle_description(Bundle::one(device), links, Vec::new(), inputs, description, margin_ns, sink)
 }
 
+/// J7 of note 44's plan: the default sink of the rigs, which panics on any emission under a lock of the instance's state.
+fn checked(inner: Arc<EventCollector>) -> Arc<dyn EventSink> {
+    Arc::new(TapSink { inner, log: Arc::default(), routes: TapRoutes::default(), kinds: Mutex::new(Vec::new()) })
+}
+
 /// `rig_on`'s reverse: a rig on a ready `Bundle`, with the default description (`block_len` 2 000), no inputs and no links.
 pub(super) fn rig_on_bundle(bundle: Arc<Bundle>) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(bundle, vec![Vec::new()], Vec::new(), BTreeMap::new(), default_description(2_000), RESUME_MARGIN_NS, |collector| collector)
+    rig_on_bundle_description(bundle, vec![Vec::new()], Vec::new(), BTreeMap::new(), default_description(2_000), RESUME_MARGIN_NS, checked)
 }
 
 /// A rig on the `Bundle` the radio under test was built on, as the server shares one `Bundle` between the Provider and its Core: a loss then marks the device once.
@@ -150,7 +155,7 @@ pub(super) fn rig_on_bundle_views(
     links16: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
     description: ezsdr_radio::channels::Description,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(bundle, links, links16, BTreeMap::new(), description, RESUME_MARGIN_NS, |collector| collector)
+    rig_on_bundle_description(bundle, links, links16, BTreeMap::new(), description, RESUME_MARGIN_NS, checked)
 }
 
 /// `rig_with_links` with stream 0's sc16 links too (RM-2): `links` are `rx0`'s, `links16` are `rx0_sc16`'s.
@@ -170,7 +175,7 @@ pub(super) fn rig_on_bundle_inputs(
     inputs: BTreeMap<ContentHash, Arc<[u8]>>,
     description: ezsdr_radio::channels::Description,
 ) -> (Arc<Core>, Arc<ManualTimeAuthority>, Arc<EventCollector>) {
-    rig_on_bundle_description(bundle, links, Vec::new(), inputs, description, RESUME_MARGIN_NS, |collector| collector)
+    rig_on_bundle_description(bundle, links, Vec::new(), inputs, description, RESUME_MARGIN_NS, checked)
 }
 
 fn rig_on_bundle_description(
@@ -287,22 +292,26 @@ impl EventSink for TapSink {
     }
 
     fn emit(&self, handle: EventHandle, time: ezsdr_kernel::time::TimePoint, severity: ezsdr_kernel::event::Severity, payload: &[u8]) -> Result<(), RunError> {
+        assert_line_free("sink");
         let kind = self.kinds.lock().unwrap().iter().find(|(resolved, _)| *resolved == handle).map(|(_, kind)| kind.clone()).unwrap_or_else(|| "?".to_owned());
         self.log.lock().unwrap().push(format!("{kind}:{}", time.ticks_in(time.domain()).expect("an event's time is a tick of its own domain"))); // own domain: the tap logs the event's own sample index
         self.inner.emit(handle, time, severity, payload)
     }
 
     fn emit_control(&self, event: Event) -> Result<(), RunError> {
+        assert_line_free("sink");
         self.tap(&event, None);
         self.inner.emit_control(event)
     }
 
     fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        assert_line_free("sink");
         self.tap(&event, Some(action));
         self.inner.emit_answer(action, event)
     }
 
     fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError> {
+        assert_line_free("sink");
         self.tap(&event, Some(action));
         let mut routes = self.routes.lock().unwrap();
         let last = routes.last_mut().expect("tapped above");
@@ -687,8 +696,8 @@ pub(super) struct LockSpy {
     hosts: Mutex<Vec<bool>>,
     before: Mutex<BTreeMap<&'static str, Hold>>,
     after: Mutex<BTreeMap<&'static str, Hold>>,
-    rx_apply_error: Mutex<Option<DeviceError>>,
-    rx_start_error: Mutex<Option<DeviceError>>,
+    pub(super) rx_apply_error: Mutex<Option<DeviceError>>,
+    pub(super) rx_start_error: Mutex<Option<DeviceError>>,
     rx_stop_error: Mutex<Option<DeviceError>>,
     /// The call a gate holds now: no other call of its direction may enter meanwhile.
     holding: Mutex<Option<&'static str>>,
@@ -1623,6 +1632,11 @@ impl ReplaySpy {
     /// Whether a frozen or endless answer has been given often enough (10 000 of them: seconds of the manual clock, past any bound of the arm).
     fn gave_up(&self) -> bool {
         self.stuck_calls.fetch_add(1, Ordering::SeqCst) >= 10_000
+    }
+
+    /// `time_now` answers `tick` from now on; `i64::MIN`: the device's own again.
+    pub fn freeze_time_at(&self, tick: i64) {
+        self.frozen.store(tick, Ordering::SeqCst);
     }
 
     /// From now on the device's time stands still, at what it reads now.

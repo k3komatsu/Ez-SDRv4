@@ -634,7 +634,11 @@ class Connect(unittest.TestCase):
         with patch:
             ezsdr.connect(session_spec=spec, inputs=[({"id": "a"}, b"abc"), ({"id": "b"}, b"de")])
             ezsdr.connect()
-        (first, body), (plain, plain_body) = calls[1], calls[3]
+        (first, body), (advance, _), (plain, plain_body), (again, _) = calls[1], calls[2], calls[4], calls[5]
+        # A connect whose radio has a receive stream returns 1 ms after T0 (EA-16i): one `advance` behind each.
+        self.assertEqual(advance, {"op": "advance", "to": at(1_000_000)})
+        self.assertEqual(again, advance)
+        self.assertEqual(len(calls), 6, "nothing else is sent")
         self.assertEqual((first["session_spec"], first["inputs"], body), (spec, [3, 2], b"abcde"))
         self.assertEqual((plain, plain_body), ({"op": "connect"}, b""), "no session_spec and no inputs: no key, as today")
 

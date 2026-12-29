@@ -301,7 +301,7 @@ pub fn repeat_switch_trial(mut run: Run, probe: Arc<ProbeDevice>, timed: bool) -
     book_timed(&mut run, &mut lateness, "repeat", "start_repeat", repeat_at, &[], &first);
     wait(&mut run, ms(20));
     let at = timed.then(|| tx_at(&run, ms(40)));
-    let mark = [("radio.repeat_operation", Value::Scalar(Scalar::from("switch")))];
+    let mark = [("radio.tx.start", Value::Scalar(Scalar::from("switch")))];
     let entry = run.submit(verb("start_repeat", resource("radio/tx/s0"), at, &mark), Some(&second)).unwrap();
     lateness.book("switch", None, &entry);
     wait(&mut run, ms(60));

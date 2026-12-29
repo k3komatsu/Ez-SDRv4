@@ -2990,3 +2990,86 @@ fn rm_25_a_late_start_is_told_before_a_stalled_record_settles() {
     assert!(o.states() != ["recording"], "the record settles by the host's clock");
     assert_eq!(o.events(kinds::LATE_COMMAND).len(), 1, "{:?}", o.names());
 }
+
+#[test]
+fn rm_44_a_receive_replay_start_is_planned_and_a_replay_transmit_start_waits() {
+    let o = own(1, 1, 1, vec![]);
+    let asked = |id: u64, action: Action, node: ezsdr_kernel::id::ResourceId| o.control.lock().unwrap().book(Dispatched::new(ActionId(id), action, Some(node)));
+    let ask = (Key::parse("radio.report_start").unwrap(), Value::from(true));
+    let node = o.core.stream_node(Dir::Rx, 0);
+    let params = BTreeMap::from([ask.clone(), (Key::parse(ezsdr_radio::RX_SAMPLES).unwrap(), Value::from(4_000))]);
+    let start = Action::Command { target: target_of(&node), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params, at: None };
+    asked(70, start, node);
+    let bytes = waveform_bytes(TX_LEN, 1);
+    let hash = ContentHash::of_bytes(&bytes);
+    let waveform = ezsdr_kernel::manifest::ingest_input(Ident::parse("waveform").unwrap(), ezsdr_kernel::spec::Namespace::parse("ezsdr.input").unwrap(), format!("mem:{hash}"), &bytes);
+    let node = o.core.stream_node(Dir::Tx, 0);
+    let clock = o.rig.radio.prepared.as_ref().unwrap().tx[0].clock.unwrap();
+    let at = AbsoluteDeadline::new(TimePoint::new(clock.domain, clock.at_or_after(o.dev() + 100 * MS)));
+    let burst = Action::TxBurst { target: target_of(&node), waveform: waveform.into(), repeat: true, at, requested_at: None, late_policy: LatePolicy::DropAndFlag, metadata: BTreeMap::from([ask]) };
+    asked(71, burst, node);
+    let origin = lock(&o.core.streams).planned(stream_key(Dir::Rx, 0)).last().expect("the start's segment").segment.origin;
+    let answers: Vec<_> = o.events(kinds::START_RESULT).iter().map(|event| (event.payload["action"].clone(), event.payload["outcome"].clone(), event.payload.get("at").cloned())).collect();
+    assert_eq!(answers, [(70.into(), "planned".into(), Some(serde_json::to_value(o.core.at(origin)).unwrap()))]);
+    // The transmit start is booked and waits for its owner's plays.
+    assert_eq!(lock(&o.core.streams).asked.booked(), [ActionId(71)]);
+}
+
+#[test]
+fn ur_29_a_receive_stop_after_the_loss_releases_nothing() {
+    let o = own(1, 1, 0, vec![]);
+    o.core.device_lost(Some(0), "scripted");
+    o.at(o.dev() + 100 * MS);
+    let queued = [(0, ezsdr_radio::replay::Readout { order: 99, ready: 0, dur: 10 })];
+    let next = |core: &Core| lock(&core.streams).rx_readouts.ready(&queued, 0, 0, 1);
+    let before = next(&o.core);
+    o.stop_fn(0)();
+    assert_eq!(next(&o.core), before, "UR-26: nothing of the Stop is applied");
+}
+
+#[test]
+fn rm_25_a_replay_start_a_stop_moved_during_its_lo_wait_begins_at_its_new_origin() {
+    // `fails`: the device also refuses B's configure, which a moved start does not hide.
+    for fails in [false, true] {
+        // RM-25: A is refused, so B waits behind A's bound and lead; a `Stop` while B's LO settles cuts A's running call and moves B earlier.
+        let defaults = own(1, 1, 0, vec![]).core.description.defaults();
+        let Some(Value::Scalar(ezsdr_kernel::spec::Scalar::Num(hz))) = defaults.get(&Key::parse("radio.rx.c0.frequency_hz").unwrap()) else { panic!("a frequency") };
+        let mut o = own(1, 1, 0, vec![FakeFault::LoUnlocked { dir: Dir::Rx, chan: 0, hz: hz.get(), reads: 4 }]);
+        let a = o.start(0, 100_000, None);
+        o.spy.fail_after("apply", 0);
+        o.pass();
+        o.at(o.dev() + MS);
+        let b = o.start(0, 10_000, None);
+        let origin = |core: &Core| lock(&core.streams).planned(stream_key(Dir::Rx, 0)).first().expect("B's segment").segment.origin;
+        let before = origin(&o.core);
+        let seen = Arc::new(Mutex::new(None));
+        let (core, time, fake, stop, after) = (o.core.clone(), o.rig._time.clone(), o.fake.clone(), o.stop_fn(0), seen.clone());
+        o.spy.on_call_after("apply", 0, move || {
+            go(&core, &time, &fake, fake.time_now().unwrap() + 10 * MS);
+            stop();
+            *after.lock().unwrap() = Some(origin(&core));
+        });
+        let ledger = Arc::new(Mutex::new(None));
+        let (core, time, fake, kept) = (o.core.clone(), o.rig._time.clone(), o.fake.clone(), ledger.clone());
+        o.core.probes.lock().unwrap().insert(
+            "rx_replay_before_refuse",
+            Arc::new(move |_| {
+                go(&core, &time, &fake, fake.time_now().unwrap() + 5 * MS);
+                *kept.lock().unwrap() = Some(lock(&core.streams).rx_readouts.clone());
+            }),
+        );
+        if fails {
+            o.spy.fail_after("apply", 0);
+        }
+        o.pass();
+        let moved = seen.lock().unwrap().expect("the Stop came during B's configure");
+        assert!(moved < before, "the Stop moved B: {moved} {before}");
+        if !fails {
+            // RM-40: nothing left the queue, so it holds declared times only, as before the refusal that was none.
+            assert_eq!(Some(lock(&o.core.streams).rx_readouts.clone()), *ledger.lock().unwrap(), "the readout queue");
+        }
+        o.finish();
+        assert_eq!(o.refusals().iter().map(|(id, _)| *id).collect::<Vec<_>>(), if fails { vec![Some(a), Some(b)] } else { vec![Some(a)] }, "{fails}");
+        assert_eq!(o.count("replay_rx_start"), usize::from(!fails), "B records: {fails}");
+    }
+}

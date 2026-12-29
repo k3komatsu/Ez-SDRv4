@@ -491,9 +491,13 @@ impl ReplayRx {
         }
         let mut streams = lock(&core.streams);
         core.probe("refused_booking", Some(&streams));
-        release(&core, &mut streams, core.now());
-        let refused = next.segment.by.is_some_and(|by| streams.refuse(&core, key, by));
-        // RM-40: the order leaves the queue with the mark `release` may have given it, also when the line could not drop the segment.
+        let Some(refused) = streams.refuse(&core, key, next, &error) else {
+            if let Some(claim) = claim {
+                streams.give_back(claim);
+            }
+            return core.release_streams(streams);
+        };
+        // RM-40: the order leaves the queue with the mark the refusal may have given it, also when the line could not drop the segment.
         if let Some(by) = next.segment.by {
             streams.rx_readouts.forget(by);
         }

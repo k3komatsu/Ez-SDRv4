@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ezsdr_kernel::binding::{AdmissionCheckRegistry, CheckStage, Violation};
-use ezsdr_kernel::event::{EventKind, Severity};
+use ezsdr_kernel::event::{ActionId, EventKind, Severity};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{CompileRule, ModuleRegistry, UpdateClass, Version};
 use ezsdr_kernel::policy::{EventKindRegistry, Reaction};
@@ -14,9 +14,10 @@ use ezsdr_radio::RecordLimits;
 use ezsdr_radio::RfEnvelopeCheck;
 use ezsdr_radio::channels::{self, Description};
 use ezsdr_radio::payloads::{
-    AlignmentErrorPayload, ClockLostPayload, ClockReference, CommandRejectedPayload, LateCommandPayload, RxOverflowCause, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, TimeErrorCause,
-    TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload,
+    AlignmentErrorPayload, ClockLostPayload, ClockReference, CommandRejectedPayload, LateCommandPayload, RxOverflowCause, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, StartOutcome,
+    StartResultPayload, TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload,
 };
+use ezsdr_radio::start_result::{AskedStarts, take_report_start};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value as JsonValue, json};
 
@@ -87,7 +88,7 @@ fn rm_01_register_adds_the_descriptor_the_check_and_the_kinds() {
     assert!(violations[0].key.is_none());
     assert!(violations[0].requested.is_none());
 
-    assert_eq!(kinds.kinds().len(), 10);
+    assert_eq!(kinds.kinds().len(), 11);
     for declaration in &descriptor.event_kinds {
         assert_eq!(kinds.get(&declaration.kind), Some(declaration));
     }
@@ -102,7 +103,7 @@ fn rm_01_register_twice_is_refused() {
     assert!(ezsdr_radio::register(&mut registry, &mut checks, &mut kinds).is_err());
 
     assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().keys.len(), 38);
-    assert_eq!(kinds.kinds().len(), 10);
+    assert_eq!(kinds.kinds().len(), 11);
     assert_eq!(checks.run(&envelope_section(json!({"allowed_bands": "not a list"})), &BTreeMap::new(), &BTreeMap::new(), CheckStage::Validate,).len(), 1,);
 }
 
@@ -181,6 +182,7 @@ fn rm_10_the_kinds_are_registered_under_radio_with_their_defaults() {
         ("radio.COMMAND_REJECTED", Severity::Error, Reaction::MarkArtifact),
         ("radio.START_LEAD_SHORT", Severity::Warning, Reaction::Continue),
         ("radio.RX_UNREAD", Severity::Warning, Reaction::MarkArtifact),
+        ("radio.START_RESULT", Severity::Info, Reaction::Continue),
     ];
     let declarations = ezsdr_radio::vocabulary().event_kinds;
     assert_eq!(declarations.len(), expected.len());
@@ -284,6 +286,87 @@ fn rm_19_rf_envelope_cases() {
     assert!(violations[0].reason.starts_with("RM-19: bad_radio: "));
 }
 
+/// One transmit and one receive channel, both in stream 0, with every key the envelope can read. The rate of 0 leaves the carrier to judge.
+fn whole_channels() -> Vec<(&'static str, Value)> {
+    let mut values = tx_values(1, 2_450_000_000.0, 10.0);
+    values.extend([("radio.rx.c0.stream", Value::from(0_i64)), ("radio.rx.c0.antenna", Value::from("RX2"))]);
+    values
+}
+
+const ALL_STAGES: [CheckStage; 3] = [CheckStage::Validate, CheckStage::Prepare, CheckStage::Runtime];
+
+#[test]
+fn rm_19_a_key_the_envelope_limits_and_the_configuration_lacks_is_a_violation() {
+    let empty = BTreeMap::new();
+    let bare = json!({"allowed_bands": [{"lo_hz": 2_400_000_000.0, "hi_hz": 2_500_000_000.0}]});
+    // (the key left out, whether `bare` limits it too, the reason); `base_rf_envelope` limits each of them.
+    let cases = [
+        ("radio.tx.c0.stream", true, "transmit channel 0: radio.tx.c0.stream is not in the configuration, so whether it is in use is unknown"),
+        ("radio.tx.c0.frequency_hz", true, "transmit channel 0: radio.tx.c0.frequency_hz is not in the configuration, so the range it radiates is unknown"),
+        ("radio.tx.c0.gain_db", false, "transmit channel 0: radio.tx.c0.gain_db is not in the configuration, so its gain is unknown"),
+        ("radio.tx.c0.antenna", false, "transmit channel 0: radio.tx.c0.antenna is not in the configuration, so its antenna is unknown"),
+        ("radio.rx.c0.stream", false, "receive channel 0: radio.rx.c0.stream is not in the configuration, so whether it is in use is unknown"),
+        ("radio.rx.c0.antenna", false, "receive channel 0: radio.rx.c0.antenna is not in the configuration, so its antenna is unknown"),
+    ];
+    for stage in ALL_STAGES {
+        assert!(run_check(base_rf_envelope(), &radio_configuration(&whole_channels()), &empty, stage).is_empty(), "{stage:?}");
+        for (left_out, bare_limits, reason) in cases {
+            let mut values = whole_channels();
+            values.retain(|(key, _)| *key != left_out);
+            for (envelope, limited) in [(base_rf_envelope(), true), (bare.clone(), bare_limits)] {
+                let violations = run_check(envelope.clone(), &radio_configuration(&values), &empty, stage);
+                // At `validate` an unwritten key waits for `prepare`.
+                if stage == CheckStage::Validate || !limited {
+                    assert!(violations.is_empty(), "{left_out} {stage:?} {envelope}: {violations:?}");
+                    continue;
+                }
+                assert_eq!(violations.len(), 1, "{left_out} {stage:?} {envelope}: {violations:?}");
+                assert_eq!(violations[0].key.as_ref().unwrap().as_str(), left_out);
+                assert_eq!(violations[0].reason, format!("RM-19: radio: {reason}"));
+                assert!(violations[0].requested.is_none(), "{violations:?}");
+            }
+            // The same channel in no stream is not judged.
+            if !left_out.ends_with(".stream") {
+                for (key, value) in &mut values {
+                    if key.ends_with(".stream") {
+                        *value = Value::from(-1_i64);
+                    }
+                }
+                let violations = run_check(base_rf_envelope(), &radio_configuration(&values), &empty, stage);
+                assert!(violations.is_empty(), "{left_out} {stage:?} idle: {violations:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rm_19_a_stream_that_is_no_integer_is_a_violation_where_the_envelope_limits_the_channel() {
+    let empty = BTreeMap::new();
+    let bare = json!({"allowed_bands": [{"lo_hz": 2_400_000_000.0, "hi_hz": 2_500_000_000.0}]});
+    for (broken, bare_limits, channel) in [("radio.tx.c0.stream", true, "transmit channel 0"), ("radio.rx.c0.stream", false, "receive channel 0")] {
+        let mut values = whole_channels();
+        for (key, value) in &mut values {
+            if *key == broken {
+                *value = Value::from("0");
+            }
+        }
+        for stage in ALL_STAGES {
+            for (envelope, limited) in [(base_rf_envelope(), true), (bare.clone(), bare_limits)] {
+                let violations = run_check(envelope, &radio_configuration(&values), &empty, stage);
+                if !limited {
+                    assert!(violations.is_empty(), "{broken} {stage:?}: {violations:?}");
+                    continue;
+                }
+                assert_eq!(violations.len(), 1, "{broken} {stage:?}: {violations:?}");
+                assert_eq!(violations[0].key.as_ref().unwrap().as_str(), broken);
+                assert_eq!(violations[0].reason, format!(r#"RM-19: radio: {channel}: {broken} is not an integer: "0""#));
+                let asked = if stage == CheckStage::Validate { json!("0") } else { json!(null) };
+                assert_eq!(value_json(&violations[0].requested), asked, "{broken} {stage:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn rm_19_a_malformed_section_is_one_violation() {
     let empty = BTreeMap::new();
@@ -381,19 +464,25 @@ fn rm_19_a_prepare_violation_records_no_requested_and_names_the_reported_value()
     assert!(violations[0].requested.is_none(), "{violations:?}");
     assert!(violations[0].reason.contains("antenna J1 is not allowed"), "{}", violations[0].reason);
 
-    let string_frequency = radio_configuration(&[("radio.tx.c0.stream", Value::from(0_i64)), ("radio.tx.c0.frequency_hz", Value::from("2.45 GHz"))]);
+    let mut string_frequency = tx_values(1, 2_450_000_000.0, 10.0);
+    string_frequency[1].1 = Value::from("2.45 GHz");
+    let string_frequency = radio_configuration(&string_frequency);
     let violations = run_check(base_rf_envelope(), &string_frequency, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
     assert!(violations[0].reason.contains(r#""2.45 GHz""#), "{}", violations[0].reason);
 
-    let string_gain = radio_configuration(&[("radio.tx.c0.stream", Value::from(0_i64)), ("radio.tx.c0.gain_db", Value::from("10 dB"))]);
+    let mut string_gain = tx_values(1, 2_450_000_000.0, 10.0);
+    string_gain[2].1 = Value::from("10 dB");
+    let string_gain = radio_configuration(&string_gain);
     let violations = run_check(base_rf_envelope(), &string_gain, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
     assert!(violations[0].reason.contains(r#""10 dB""#), "{}", violations[0].reason);
 
-    let non_string_tx_antenna = radio_configuration(&[("radio.tx.c0.stream", Value::from(0_i64)), ("radio.tx.c0.antenna", Value::from(0_i64))]);
+    let mut non_string_tx_antenna = tx_values(1, 2_450_000_000.0, 10.0);
+    non_string_tx_antenna[3].1 = Value::from(0_i64);
+    let non_string_tx_antenna = radio_configuration(&non_string_tx_antenna);
     let violations = run_check(base_rf_envelope(), &non_string_tx_antenna, &empty, CheckStage::Prepare);
     assert_eq!(violations.len(), 1);
     assert!(violations[0].requested.is_none(), "{violations:?}");
@@ -781,6 +870,25 @@ fn rm_19_a_gain_exactly_at_the_limit_and_integer_values_are_admitted() {
 }
 
 #[test]
+fn rm_13_the_mark_stands_alone() {
+    // RM-13: the on-time mark is for a repeat under `send_asap_and_flag` and a finite burst under `drop_and_flag`, and for nothing else.
+    let mark = |name: &str| BTreeMap::from([(Key::parse(name).unwrap(), Value::from("on_time".to_owned()))]);
+    let policies = [LatePolicy::SendAsapAndFlag, LatePolicy::DropAndFlag, LatePolicy::RejectAtPlan];
+    let taken: Vec<_> = [true, false]
+        .into_iter()
+        .flat_map(|repeat| policies.map(|policy| (repeat, policy)))
+        .filter(|&(repeat, policy)| ezsdr_radio::staging::is_on_time(repeat, policy, &mark("radio.tx.start")))
+        .collect();
+    assert_eq!(taken, [(true, LatePolicy::SendAsapAndFlag), (false, LatePolicy::DropAndFlag)]);
+    for (repeat, policy) in taken {
+        assert!(!ezsdr_radio::staging::is_on_time(repeat, policy, &mark("radio.repeat_operation")));
+        let mut two = mark("radio.tx.start");
+        two.extend(mark("radio.other"));
+        assert!(!ezsdr_radio::staging::is_on_time(repeat, policy, &two));
+    }
+}
+
+#[test]
 fn rm_14_the_on_time_refusal_rounds_the_lateness_up_to_the_microsecond() {
     for (late_ns, ms) in [(1, "0.001"), (1_000, "0.001"), (1_001, "0.002"), (1_000_000, "1.000")] {
         assert!(ezsdr_radio::staging::on_time_refusal(late_ns).contains(&format!("the radio is {ms} ms too late")), "{late_ns}");
@@ -949,4 +1057,130 @@ fn rm_19_bands_are_merged_exactly_in_any_order() {
     // A gap within the Kernel's tolerance is still a gap, at `validate` too.
     let gap = bands(&[(2.4e9, 2.44e9), (2.44e9 + 1e-3, 2.48e9)]);
     assert_eq!(reasons(gap, &radiating(2.44e9, Some(20e6)), CheckStage::Validate).len(), 1);
+}
+
+#[test]
+fn rm_44_every_state_by_every_word() {
+    use StartOutcome::{NotStarted, Planned, Refused, Started, Uncertain};
+    #[derive(Clone, Copy, Debug)]
+    enum Word {
+        Book,
+        Doubt,
+        End,
+        Begin,
+        Plan,
+        Lose,
+        EndReceived,
+    }
+    const A: ActionId = ActionId(7);
+    // The words that lead to each state; `None`: the Action never asked.
+    let received: Option<&[Word]> = Some(&[]);
+    let booked: Option<&[Word]> = Some(&[Word::Book]);
+    let doubt: Option<&[Word]> = Some(&[Word::Book, Word::Doubt]);
+    let unasked: Option<&[Word]> = None;
+    fn say(starts: &mut AskedStarts, word: Word) -> Option<StartOutcome> {
+        match word {
+            Word::Book => starts.book(A),
+            Word::Doubt => starts.doubt(A),
+            Word::End => return starts.end(A),
+            Word::Begin => return starts.begin(A),
+            Word::Plan => return starts.plan(A),
+            Word::EndReceived => return starts.end_received(A),
+            Word::Lose => {
+                let taken = starts.lose();
+                assert!(taken.is_empty() || taken == [A], "{taken:?}");
+                return taken.first().map(|_| Uncertain);
+            }
+        }
+        None
+    }
+    // (state, word, its answer, what an `end` afterwards answers: that shows the state left).
+    let cases = [
+        (received, Word::Book, None, Some(NotStarted)),
+        (received, Word::EndReceived, Some(Refused), None),
+        (booked, Word::EndReceived, None, Some(NotStarted)),
+        (doubt, Word::EndReceived, None, Some(Uncertain)),
+        (unasked, Word::EndReceived, None, None),
+        (received, Word::Doubt, None, Some(Refused)),
+        (received, Word::End, Some(Refused), None),
+        (received, Word::Begin, None, Some(Refused)),
+        (received, Word::Plan, Some(Planned), None),
+        (received, Word::Lose, None, Some(Refused)),
+        (booked, Word::Book, None, Some(NotStarted)),
+        (booked, Word::Doubt, None, Some(Uncertain)),
+        (booked, Word::End, Some(NotStarted), None),
+        (booked, Word::Begin, Some(Started), None),
+        (booked, Word::Plan, None, Some(NotStarted)),
+        (booked, Word::Lose, Some(Uncertain), None),
+        (doubt, Word::Book, None, Some(Uncertain)),
+        (doubt, Word::Doubt, None, Some(Uncertain)),
+        (doubt, Word::End, Some(Uncertain), None),
+        (doubt, Word::Begin, Some(Started), None),
+        (doubt, Word::Plan, None, Some(Uncertain)),
+        (doubt, Word::Lose, Some(Uncertain), None),
+        (unasked, Word::Book, None, None),
+        (unasked, Word::Doubt, None, None),
+        (unasked, Word::End, None, None),
+        (unasked, Word::Begin, None, None),
+        (unasked, Word::Plan, None, None),
+        (unasked, Word::Lose, None, None),
+    ];
+    for (row, (path, word, answer, left)) in cases.into_iter().enumerate() {
+        let mut starts = AskedStarts::default();
+        if let Some(path) = path {
+            starts.ask(A);
+            for &step in path {
+                assert_eq!(say(&mut starts, step), None, "row {row}: the way to the state answers nothing");
+            }
+        }
+        assert_eq!(say(&mut starts, word), answer, "row {row}: {word:?}");
+        assert_eq!(starts.end(A), left, "row {row}: the state after {word:?}");
+    }
+
+    let [received, booked, doubt, unasked, answered] = [1, 2, 3, 4, 5].map(ActionId);
+    let mut starts = AskedStarts::default();
+    for action in [received, booked, doubt, answered] {
+        starts.ask(action);
+    }
+    for action in [booked, doubt, unasked, answered] {
+        starts.book(action);
+    }
+    starts.doubt(doubt);
+    assert_eq!(starts.begin(answered), Some(Started));
+    assert_eq!(starts.lose(), [booked, doubt]);
+    assert_eq!(starts.lose(), []);
+    assert_eq!([received, booked, doubt, unasked, answered].map(|action| starts.end(action)), [Some(Refused), None, None, None, None]);
+}
+
+#[test]
+fn rm_44_the_question_is_a_bool() {
+    let key = |name: &str| Key::parse(name).unwrap();
+    let mark = (key("radio.tx.start"), Value::from("switch".to_owned()));
+    let samples = (key("radio.rx.samples"), Value::from(10));
+    for other in [None, Some(mark), Some(samples)] {
+        for (question, expected) in [(Some(Value::from(true)), true), (Some(Value::from(false)), false), (None, false)] {
+            let rest: BTreeMap<Key, Value> = other.iter().cloned().collect();
+            let mut params = rest.clone();
+            params.extend(question.map(|value| (key("radio.report_start"), value)));
+            assert_eq!(take_report_start(&mut params), Ok(expected), "{params:?}");
+            assert_eq!(params, rest, "only the question is taken out");
+        }
+    }
+    let refusal = "RM-44: radio.report_start must be a Bool: write true to be told what became of the start, or false, or leave it out";
+    for bad in [Value::from(1), Value::from("true".to_owned())] {
+        let mut params = BTreeMap::from([(key("radio.report_start"), bad.clone())]);
+        assert_eq!(take_report_start(&mut params), Err(refusal.to_owned()), "{bad:?}");
+    }
+}
+
+#[test]
+fn rm_44_the_answer_s_form() {
+    let at = TimePoint::new(ClockDomainId::UTC, 9);
+    let at_json = serde_json::to_value(at).unwrap();
+    assert_payload_round_trip(StartResultPayload { action: ActionId(7), outcome: StartOutcome::Started, at: Some(at) }, json!({"action": 7, "outcome": "started", "at": at_json}));
+    for (outcome, text) in [(StartOutcome::Planned, "planned"), (StartOutcome::Refused, "refused"), (StartOutcome::NotStarted, "not_started"), (StartOutcome::Uncertain, "uncertain")] {
+        assert_payload_round_trip(StartResultPayload { action: ActionId(7), outcome, at: None }, json!({"action": 7, "outcome": text}));
+    }
+    let schema = &ezsdr_radio::document_schemas()["start_result_payload"];
+    assert_eq!(schema["required"], json!(["action", "outcome"]), "{schema}");
 }

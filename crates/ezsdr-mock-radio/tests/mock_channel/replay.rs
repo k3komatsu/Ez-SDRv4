@@ -368,7 +368,7 @@ fn mr_16_s6_a_switch_on_a_replay_radio_is_refused() {
         for wave in [wave, odd] {
             let mut switch = rig.book_with(0, wave, 40_000, true, LatePolicy::SendAsapAndFlag);
             if let Action::TxBurst { metadata, .. } = &mut switch {
-                metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+                metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")));
             }
             rig.radio.push(switch);
         }
@@ -1283,7 +1283,7 @@ fn mr_42_a_loss_between_a_stop_and_a_switch_boundary_cancels_the_switch() {
     rig.step(T0 + 4_000_000);
     let mut switch = rig.book_with(0, second, 4_000, true, LatePolicy::SendAsapAndFlag);
     if let Action::TxBurst { metadata, .. } = &mut switch {
-        metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+        metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")));
     }
     rig.radio.push(switch);
     rig.step(T0 + 4_000_000);
@@ -1313,7 +1313,7 @@ fn mr_42_n1_an_omitted_switch_is_applied_at_a_stop_then_cancelled_by_a_loss() {
     let switch_of = |rig: &Rig, wave: InputRef, at: i64| {
         let mut switch = rig.book_with(0, wave, at, true, LatePolicy::SendAsapAndFlag);
         if let Action::TxBurst { metadata, .. } = &mut switch {
-            metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+            metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")));
         }
         switch
     };
@@ -1357,7 +1357,7 @@ fn mr_42_a_loss_does_not_settle_another_stream_s_switch_that_shares_a_sample_num
     let mut rig = rig_in(environment, 10, false, false, &extra, &[], 1_000_000_000, T0, 2_000_000);
     let (domain0, domain1) = (rig.domain(0), rig.domain(1));
     let burst = |stream: usize, wave: InputRef, domain: ClockDomainId, at: i64, repeat: bool, policy: LatePolicy, switch: bool| {
-        let metadata = if switch { BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() };
+        let metadata = if switch { BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() };
         Action::TxBurst {
             target: tgt(&format!("mock/tx/s{stream}")),
             waveform: wave.into(),

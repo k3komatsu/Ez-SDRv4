@@ -566,7 +566,7 @@
   "id": "U15",
   "name": "SendAsap does not move the start",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let Some(mut start) = bound else {\n                    let Ok(held) = self.drop_unless_halted(held) else { return None };\n                    self.refuse(&held, late_by, &clock_range_reason(end_tick));\n                    return None;\n                };",
+  "old": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let Some(mut start) = bound else {\n                    let Ok((held, refusal)) = self.refuse_unless_halted(held) else { return None };\n                    self.refuse(&held, refusal, late_by, &clock_range_reason(end_tick));\n                    return None;\n                };",
   "new": "            Ok(late @ LateOutcome::SendAsap { late_by }) => {\n                let mut start = held.k;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -834,7 +834,7 @@
   "new": "if false {\n            core.command_rejected(None, \"tx_burst\", reason);\n        } else {\n            core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": reason }));\n        }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
-  "filter": "ur_22_underflow_close_failure_reopens_before_the_next_payload"
+  "filter": "rm_44_a_begun_repeat_of_a_failed_reopen_is_a_note"
  },
  {
   "id": "R08",
@@ -860,8 +860,8 @@
   "id": "R10",
   "name": "UR-29's silence bound 3 s instead of 1 s (L14)",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "&& self.host.now().saturating_sub(self.last_samples) > Wall::from_secs(1)",
-  "new": "&& self.host.now().saturating_sub(self.last_samples) > Wall::from_secs(3)",
+  "old": "<= Wall::from_secs(1) ||",
+  "new": "<= Wall::from_secs(3) ||",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
   "filter": "ur_29_a_silent_stream_is_a_lost_device"
@@ -1203,8 +1203,8 @@
       "id": "B31",
   "name": "a held sample's failed send ahead of a continuation not abandoned (Review R, TG-R1); since E2a-2a the failed tail is taken as sent, so the payload follows it: base's literal `return true` would leave the send in flight, and the next `issue` panics",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-      "old": "Err(error) => { self.core.device_failed(None, \"tx_burst\", &error); false }",
-      "new": "Err(error) => { self.core.device_failed(None, \"tx_burst\", &error); true }",
+      "old": "failed = Some(error);\n                        }\n                        false",
+      "new": "failed = Some(error);\n                        }\n                        true",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_23_a_continuation_whose_held_sample_is_not_taken_is_abandoned"
@@ -1425,8 +1425,8 @@
   "id": "U13",
   "name": "uhd-control takes the next Action before finishing the current",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "            while let Some(dispatched) = self.actions.recv() {\n                if !self.core.is_lost() {\n                    self.book(dispatched);\n                } else if matches!(dispatched.action, Action::UpdateParameter { .. }) {\n                    self.refuse_lost(dispatched.id);\n                }\n            }",
-  "new": "            let mut taken = Vec::new();\n            while let Some(dispatched) = self.actions.recv() {\n                taken.push(dispatched);\n            }\n            for dispatched in taken {\n                if !self.core.is_lost() {\n                    self.book(dispatched);\n                } else if matches!(dispatched.action, Action::UpdateParameter { .. }) {\n                    self.refuse_lost(dispatched.id);\n                }\n            }",
+  "old": "while let Some(dispatched) = self.actions.recv() {\n                self.book(dispatched);\n            }",
+  "new": "let mut taken = Vec::new();\n            while let Some(dispatched) = self.actions.recv() {\n                taken.push(dispatched);\n            }\n            for dispatched in taken {\n                self.book(dispatched);\n            }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_14_each_action_is_booked_before_the_next_recv"

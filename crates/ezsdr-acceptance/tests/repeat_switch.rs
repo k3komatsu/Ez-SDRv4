@@ -31,7 +31,7 @@ fn play_then_repeat(test: &str, params: BTreeMap<Key, Value>) -> Manifest {
 
 #[test]
 fn ea_16_a_marked_start_repeat_switches_and_an_unmarked_one_is_refused() {
-    let mark = BTreeMap::from([(Key::parse("radio.repeat_operation").unwrap(), Value::Scalar(Scalar::from("switch")))]);
+    let mark = BTreeMap::from([(Key::parse("radio.tx.start").unwrap(), Value::Scalar(Scalar::from("switch")))]);
     let marked = play_then_repeat("ea-16-switch-marked", mark);
     let rows = section(&marked, "mock", "ezsdr.radio.mock.switches").as_array().unwrap();
     assert_eq!(rows.len(), 1, "the marked burst is a switch");

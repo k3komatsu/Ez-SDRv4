@@ -1740,7 +1740,7 @@ fn off_grid_channel_one() -> Vec<(f32, f32)> {
 fn burst_on(radio: &Radio, world: &World, waveform: InputRef, at: i64, switch: bool) -> Action {
     let mut action = burst(radio, world, waveform, at, true);
     if let (true, Action::TxBurst { metadata, .. }) = (switch, &mut action) {
-        metadata.insert(key("radio.repeat_operation"), ezsdr_kernel::spec::Value::Scalar(Scalar::from("switch")));
+        metadata.insert(key("radio.tx.start"), ezsdr_kernel::spec::Value::Scalar(Scalar::from("switch")));
     }
     action
 }

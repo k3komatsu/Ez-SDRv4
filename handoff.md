@@ -1,4 +1,4 @@
-# Ez-SDR v4 — Handoff (2026-12-28)
+# Ez-SDR v4 — Handoff (2026-12-29)
 
 次のセッション（人間・AI どちらでも）が最初に読む現状メモ．**今のことだけ**を書く：どこに何があるか，何が未解決か，owner の判断待ち，次に何をするか．終わった作業の記録はその置き場（`plan/phaseN/00-overview.md` か各計画ファイル）に書き，ここには 1 行の参照だけ残す（[AGENTS.md](AGENTS.md) §9．`rules.py` が 300 行・25,000 byte を超えると落ちる）．
 
@@ -8,18 +8,18 @@
 
 - **Gate X 受理済み**：Phase 1〜7（[plan/phase7/00-overview.md](plan/phase7/00-overview.md)），Phase 8（Mock ↔ X310 parity，2026-12-08，[plan/phase8/00-overview.md](plan/phase8/00-overview.md)），Phase 10（Component 実行エンジン，2026-12-11，B10 40/40 PASS，[plan/phase10/00-overview.md](plan/phase10/00-overview.md)）．
 - **凍結前監査・文書整備**：項目 1〜8（[24-prefreeze-audit.md](plan/maintenance/24-prefreeze-audit.md)）および spec 22 DA-3 手順 2（spec 07・09・18）は完了．Phase 8 の締めの振り返りは [52-phase8-end-review.md](plan/phase8/52-phase8-end-review.md)（D1〜D7 決定済み，2026-11-20）．
-- **直近の着地（12-25〜28，凍結前の見直し）**：Kernel（表 A）と利用者向け（表 B・D）の指摘を直した．`fc14e007`（実機の送信の安全），`ad96f9a2`（受信開始の遅れ，Component への統一），その後に A20（後から欄を足せる型，[43](plan/maintenance/43-growable-types.md)）．中身と commit は [prefreeze-findings](plan/maintenance/reviews/prefreeze-findings.md) の各行．
+- **直近の着地（12-25〜28，凍結前の見直し）**：Kernel（表 A）と利用者向け（表 B・D）の指摘を直した．`fc14e007`（実機の送信の安全），`ad96f9a2`（受信開始の遅れ，Component への統一），その後に A20（後から欄を足せる型，[43](plan/maintenance/43-growable-types.md)），**12-29：Python の呼び出しは効いてから戻る**（`wait=False` と `aligned` の中は予約だけ，過ぎた `at` は断る，`tx.send`，radio は開始ごとに `radio.START_RESULT` で 1 回答える．設計と owner の決定は [44](plan/maintenance/44-when-a-call-returns.md)，レビューは `reviews/44-*`）．中身と commit は [prefreeze-findings](plan/maintenance/reviews/prefreeze-findings.md) の各行．
 - **それより前の着地（12-16〜24）**：
   - **12-18〜24**：受信 Replay の RX-1〜RX-5，plan 36 の S1a・S1b・U・C・S2，[plan 37](plan/maintenance/37-untimed-devices.md) の段 K（`1a5daff2`）．中身は §2．レビュー体制の試行（段の終わりは Astra だけ，直しの再確認は Neon だけ．owner 12-21，[分析](plan/maintenance/reviews/2026-12-21-reviewer-analysis.md)，経過は [workflow-ops.md](plan/maintenance/workflow-ops.md) §1）．
   - **#151**（12-16，owner 決定：1 本の装置 burst が名指しするつながった burst は `record_rows_per_kind` 本まで，残りは `stats.tx_late_unnamed`）と **OV-12a**（凍結後に Kernel minor で外してよい拒否，owner 12-16）．
   - それより前（#155〜#161，8c-3 Q10，全規則の確認の後半，#153，#154，#150，#152 の索引の半分，note 55 段 A・B，#144〜#149，8c-2c，運用ルールの変更）は各記録と [plan/phase8/00-overview.md](plan/phase8/00-overview.md)・`git log` を見る．
 - **実装規模**：13 crate（`crates/`），schema（`schemas/`），Python package（`python/ezsdr`）．
-- **open issue（2026-12-28）**：
+- **open issue（2026-12-29）**：
   - **#130**：RM-32 を装置ごとに（先に 2 台の実機で測る）．
   - **#133**：`raw=True`（需要が出たら）．
   - **#168**：`rx.start()` の返す記録をタグにして，予約した受信区間を 1 つ取り消す（凍結の後．owner 12-25）．
   - **#169**：UHD からは操作できる未対応の USRP・盤を，範囲を先に読み出して「未確認」として使う（凍結の後．owner 12-25）．
-  - 凍結の後（owner 12-27）：**#170** XG の 10 GbE 2 本，**#171** LO の位相の再現，**#172** DC 除去の設定，**#173** SigMF の周波数と日時，**#174** 大きな Replay の準備時間の警告，**#175** 回線の速さの読み取り．
+  - 凍結の後（owner 12-27）：**#170** XG の 10 GbE 2 本，**#171** LO の位相の再現，**#172** DC 除去の設定，**#173** SigMF の周波数と日時，**#174** 大きな Replay の準備時間の警告，**#175** 回線の速さの読み取り，**#176** 受信を止めずに gain を変える（先に実機で測る．owner 12-28）．
 
 ## 2. 次にすること
 
@@ -35,7 +35,8 @@
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - RX-3 の実装は Sonnet 5.6（`sonnet`）で行った．試験は review なしでは通せない：作業指示に「番号は全部違う値に」「飛ばさず assert」「試験の時計を止める」を書く．brief で変える所と試験が決まる段は DeepSeek（RX-5：約 50 分，Blocking 0，review の Major は timeout と拒否の端の場合と試験）．
    - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0），`vh_8_an_overrun_across_a_bound_tails_alike`（CPU を埋めた 400 回で 13 回，すべて試験自身の T0 のずれの確認．「UHD の始まりが 1 sample 遅い」は試験の T0 と poll の位相が原因で，2026-12-27 に直した）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
-   - 走っている作業：A20 の次は，送信の操作が効くまで待つ件（owner の判断待ち）と，仕様を見せない予想で見つかった文の直し（[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md)）．
+   - 次の作業：仕様を見せない予想の残り（Spec の予定で録る `run()`，模擬の書き方）と，[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md) の残り．その後が凍結レビュー．
+   - note 44 で実機で測っていないもの（次の bench）：`Stop` の終わりが 11.05 ms に入るか（20 回），周波数を変えた後の LO の lock までの時間（待ちの上限 100 ms は推定），返事の壊れた Replay の play の後の STOP，未確認の port が接続し直しで黙るか，1 秒無音の規則，`bench_8c3.py` の組．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 受信側の Replay（済み．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：紙の調査は済み：HackRF・bladeRF・N3xx/X4xx の事実と当てはめ〈2026-10-25〉，時刻なし模型〈[37](plan/maintenance/37-untimed-devices.md)，段 K も着地〉．残り：(a) は 2026-12-24 に済み：Kernel は Spec の予定時刻の丸めだけを直した〈SB-16，切り下げ〉．残った点：F1 時刻指定 retune は `SetParameter` の `at` を足せば凍結の後に作れる〈[38](plan/maintenance/38-timed-retune.md)，owner 12-24〉，F2 安全枠の欄は凍結後に別の section で足す〈owner 決定 12-24〉，F8 T0 の格子が大きくなりすぎる rate の組は KL-65 に書いた〈owner 12-24〉．N3xx・X4xx は手元にないが，公開するのでどの機種も対象〈owner 2026-12-24〉．(b) BP4b 混在構成と BP4c XG は凍結の条件から外し，KL-6 に未確認のまま残す〈owner 12-24〉．**点検は済み**）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
 5. **持ち越し負債・bench 前提**：

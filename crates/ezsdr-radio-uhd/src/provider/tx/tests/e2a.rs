@@ -414,6 +414,7 @@ fn e2a_f1_a_sequence_error_cancels_a_switch_whose_payload_is_unread() {
     assert!(cursor < 15_000, "the cursor {cursor} is before the boundary");
     rig.tx.report(crate::device::TxReport { code: crate::device::TxCode::SeqError, tick: None, channel: 0 });
     rig.tx.read_list();
+    assert_eq!(refused_ids(&rig.events), [2], "S is refused by name");
     assert!(!held_keys(&rig.tx).contains(&15_000), "S's payload went with S: {:?}", held_keys(&rig.tx));
     assert_eq!(switch_notes(&rig.core), 1, "{:?}", lock(&rig.core.rec).rejected);
     assert_eq!(switch_row(&rig.core, 0)["outcome"], "cancelled");
@@ -451,7 +452,9 @@ fn e2a_f1_a_failed_send_with_a_switch_received_in_flight_cancels_it() {
     let mut rig = SwitchRig { core, device, time, events, control, tx, clock, waves, _guard };
     let failed = rig.device.calls().into_iter().filter(|call| call.starts_with("tx_send 0 ")).nth(3).expect("the fourth send");
     assert!(failed.contains(&format!("at={}", rig.clock.instant(9_500))), "the failing send is the intended one: {:?}", rig.device.calls());
-    assert!(!refused_ids(&rig.events).contains(&2), "S was accepted: {:?}", lock(&rig.core.rec).rejected);
+    // Its own send's failure names nothing; S, accepted at receipt, is refused once, when it is cancelled.
+    let named: Vec<_> = rejected(&rig.events).iter().filter(|event| event.payload["action"] == 2).map(|event| event.payload["reason"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(named, ["UR-22: the repeat switch was cancelled with the repeat it replaces"], "{:?}", lock(&rig.core.rec).rejected);
     assert_eq!(switch_row(&rig.core, 0)["boundary"], 15_000);
     run(&mut rig, 3, 30);
     assert_eq!(switch_row(&rig.core, 0)["outcome"], "cancelled");

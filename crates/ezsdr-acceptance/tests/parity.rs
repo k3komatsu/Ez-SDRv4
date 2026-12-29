@@ -3890,7 +3890,7 @@ fn o1_asap(pair: &CancellationPair, wave: &ezsdr_kernel::manifest::InputRef, rel
         at: ezsdr_kernel::time::AbsoluteDeadline::new(tx_samples_after(clocks, 0, root + ms(relative), 0)),
         requested_at: None,
         late_policy: ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag,
-        metadata: if switch { BTreeMap::from([(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() },
+        metadata: if switch { BTreeMap::from([(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")))]) } else { BTreeMap::new() },
     };
     (action(&pair.mock.clocks, pair.t0), action(&pair.uhd.clocks, pair.uhd_t0))
 }
@@ -4742,7 +4742,7 @@ fn rp_s5_parity_a_send_is_refused_at_admission_alike() {
     assert!(tx_refusals(&ended.mock_events)[0].contains("transmits a repeat only"), "{:?}", tx_refusals(&ended.mock_events));
 }
 
-/// S6 (RM-37, MR-16, UR-21): a repeat switch on a Replay radio is refused at admission and the repeat that plays is unchanged. A repeat is booked first; the switch (the same Action with `radio.repeat_operation = switch`) is refused on both
+/// S6 (RM-37, MR-16, UR-21): a repeat switch on a Replay radio is refused at admission and the repeat that plays is unchanged. A repeat is booked first; the switch (the same Action with `radio.tx.start = switch`) is refused on both
 /// with one wording but for the rule id, and the repeat goes on as one burst from its `at` until the Stop. Not compared: the Manifest's `switches` section (empty on both here, by the refusal).
 #[test]
 fn rp_s6_parity_a_switch_is_refused_and_the_playing_repeat_is_unchanged() {
@@ -4759,7 +4759,7 @@ fn rp_s6_parity_a_switch_is_refused_and_the_playing_repeat_is_unchanged() {
         let (mut mock, mut uhd) = repeat_booking(pair, &switch_to, 150, SEND_ASAP);
         for action in [&mut mock, &mut uhd] {
             if let Action::TxBurst { metadata, .. } = action {
-                metadata.insert(key("radio.repeat_operation"), Value::Scalar(Scalar::from("switch")));
+                metadata.insert(key("radio.tx.start"), Value::Scalar(Scalar::from("switch")));
             }
         }
         vec![(mock, uhd)]
@@ -6377,4 +6377,56 @@ fn rm_25_parity_a_receive_replay_start_behind_a_readout_is_told() {
     assert_eq!(told.len(), 1, "{:?}", side.events);
     assert_eq!((told[0].0.0.as_str(), told[0].1.len()), ("radio/rx/s0", 1), "{told:?}");
     assert!(told[0].1[0].contains(&format!("\"requested\":{}", ms(241))), "{told:?}");
+}
+
+/// Note 44 RM-44 on the Replay radio: one script of bookings that ask gives each Action the same answer, with a refusal before it or not, on both Providers. No switch is set; no repeat is booked before the one before it has
+/// started or ended, which only the Mock takes.
+#[test]
+fn rm_44_one_script_on_both_radios() {
+    let ask = |(mock, uhd): (Action, Action)| {
+        let ask = |mut action: Action| {
+            if let Action::TxBurst { metadata, .. } = &mut action {
+                metadata.insert(key("radio.report_start"), Value::from(true));
+            }
+            action
+        };
+        (ask(mock), ask(uhd))
+    };
+    let mut pair = replay_pair(&[(1, 1000)]);
+    let wave = pair.ramp(1, 1000).clone();
+    // Before its earliest start, and its own policy drops it; then a burst that is no repeat, which this radio refuses.
+    rsubmit(&mut pair, 301, 91, |pair| {
+        let (mock, uhd) = repeat_booking(pair, &wave, 95, DROP);
+        let once = |action: Action| match action {
+            Action::TxBurst { target, waveform, at, requested_at, late_policy, metadata, .. } => Action::TxBurst { target, waveform, repeat: false, at, requested_at, late_policy, metadata },
+            _ => unreachable!(),
+        };
+        vec![ask((mock.clone(), uhd.clone())), ask((once(mock), once(uhd)))]
+    });
+    rsubmit(&mut pair, 302, 100, |pair| vec![ask(repeat_booking(pair, &wave, 130, SEND_ASAP))]);
+    rsubmit(&mut pair, 303, 159, |_| vec![stop_both("tx/s0")]);
+    // Stopped before its issue.
+    rsubmit(&mut pair, 304, 200, |pair| vec![ask(repeat_booking(pair, &wave, 400, SEND_ASAP))]);
+    rsubmit(&mut pair, 305, 210, |_| vec![stop_both("tx/s0")]);
+    let (ended, _) = end_replay(pair, 500);
+    let told = |events: &[Event]| {
+        let mut by_action = BTreeMap::<u64, Vec<String>>::new();
+        for event in events {
+            let line = match event.kind.as_str() {
+                ezsdr_radio::kinds::COMMAND_REJECTED => "refusal".to_owned(),
+                ezsdr_radio::kinds::START_RESULT => event.payload["outcome"].as_str().unwrap().to_owned(),
+                _ => continue,
+            };
+            if let Some(action) = event.payload["action"].as_u64() {
+                if event.payload["kind"] != "set_timer" {
+                    by_action.entry(action).or_default().push(line);
+                }
+            }
+        }
+        // In the order booked: the two rigs may number their Actions from different origins.
+        by_action.into_values().collect::<Vec<_>>()
+    };
+    let expected: Vec<Vec<&str>> = vec![vec!["refused"], vec!["refusal", "refused"], vec!["started"], vec!["not_started"]];
+    assert_eq!(told(&ended.mock_events), expected, "Mock");
+    assert_eq!(told(&ended.uhd_events), expected, "UHD");
 }

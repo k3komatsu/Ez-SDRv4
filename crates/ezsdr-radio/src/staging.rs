@@ -834,6 +834,17 @@ pub enum Outcome {
     TailShort,
 }
 
+impl Carried {
+    /// What a send of `device_count` samples that ended with `outcome` carried of its first sample.
+    pub fn of(outcome: Outcome, device_count: i64) -> Carried {
+        match outcome {
+            Outcome::Accepted(accepted) if accepted >= 1 || accepted == device_count => Carried::Sent,
+            Outcome::Accepted(_) | Outcome::TailShort => Carried::Unissued,
+            Outcome::Failed => Carried::Unknown,
+        }
+    }
+}
+
 /// How a transmit streamer's reopen ended (UR-22, RM-25).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reopen {
@@ -1209,11 +1220,14 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
 
     /// UR-22: a repeat switch the gap passed replaces the repeat at its resume point: its new waveform's first send is the part's, still to come.
     /// The switch's boundary moves with the resume point ([`TxBook::move_switch`]).
-    pub fn replace_paused(&mut self, booking: P) {
+    /// Returns the booking it replaces, to be dropped outside any lock: its payload may be large.
+    #[must_use]
+    pub fn replace_paused(&mut self, booking: P) -> P {
         assert!(self.ops.inflight.is_none(), "a paused booking is replaced with an operation in flight");
         let open = self.open.as_mut().expect("a booking is open");
         let paused = open.paused.expect("the booking is paused");
-        *open = Open { booking, next: open.next, first: true, paused: Some(paused) };
+        let replacement = Open { booking, next: open.next, first: true, paused: Some(paused) };
+        std::mem::replace(open, replacement).booking
     }
 
     /// UR-22: the pending switch `id` moves to the boundary `to`, past the gap of the repeat it replaces: its new waveform's lattice starts there.
@@ -1287,12 +1301,7 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
     pub fn complete(&mut self, id: OpId, outcome: Outcome, device: Option<DeviceSend<T>>) -> Settle {
         let send = self.finish(id, "Send", |op| if let TxOp::Send(send) = op { Some(send) } else { None });
         if let Some(booking) = self.open.as_ref().expect("a booking is open").booking.id() {
-            let carried = match outcome {
-                Outcome::Accepted(accepted) if accepted >= 1 || accepted == send.device_count => Carried::Sent,
-                Outcome::Accepted(_) | Outcome::TailShort => Carried::Unissued,
-                Outcome::Failed => Carried::Unknown,
-            };
-            self.record.carried(booking, carried);
+            self.record.carried(booking, Carried::of(outcome, send.device_count));
         }
         let open = self.open.as_mut().expect("a booking is open");
         let handed = match outcome {
@@ -1452,38 +1461,48 @@ impl<P: Booked, T: Copy> TxBook<P, T> {
     /// the list: a Stop or `Provider::stop` the record already holds ended every chain it had (RM-16), and so did a device's loss (published before the
     /// Provider can abandon), so the abandon finds no chain to end then. The playing repeat
     /// stops being one only when it is the abandoned booking or a switch the abandon settled; each switch it cancelled goes through
-    /// [`TxBook::cancel_switch`]. Returns the number of switch payloads removed, each of which the Provider reports with one note.
-    pub fn abandon(&mut self, repeat: bool, id: Option<ActionId>, cursor_k: i64, now_k: i64, bound: i64, finite_end: Option<i64>) -> usize {
+    /// [`TxBook::cancel_switch`]. Returns the switches whose payload was removed, each of which the Provider reports.
+    /// The bookings removed come with them, to be dropped outside any lock.
+    pub fn abandon(&mut self, repeat: bool, id: Option<ActionId>, cursor_k: i64, now_k: i64, bound: i64, finite_end: Option<i64>) -> (Vec<ActionId>, Vec<P>) {
         if !repeat {
             if let Some(e) = finite_end.filter(|_| !self.list.halted()) {
                 self.record.end_finite(e);
                 self.record.clip_piece(e, close_front(cursor_k, CLOSE_SAMPLES, CLOSE_GAP));
             }
-            return 0;
+            return (Vec::new(), Vec::new());
         }
         let settled = self.record.abandon(cursor_k, now_k, bound);
         let waiting = self.record.pending_switch();
         if self.playing.is_some_and(|playing| Some(playing.id) == id || settled.iter().any(|s| s.id == playing.id) || waiting == Some(playing.id)) {
             self.playing = None;
         }
-        settled.iter().filter(|s| s.outcome == SwitchOutcome::Cancelled).filter(|s| self.cancel_switch(s.id)).count()
+        let mut removed = Vec::new();
+        let cancelled = settled.iter().filter(|s| s.outcome == SwitchOutcome::Cancelled && self.cancel_switch(s.id, &mut removed)).map(|s| s.id).collect();
+        (cancelled, removed)
     }
 
     /// RM-37, UR-22 (A1): the book's side of the cancellation of the switch `id`, which the record has settled cancelled
     /// ([`Bookings::abandon`]): it stops being the playing repeat, and its payload leaves the held bookings and the unread receipts, so its
     /// new waveform is never sent. [`TxBook::abandon`] finds the switch in the record's settled switches, which the Provider drains (`take_settled`)
     /// at each transmit turn and when it writes its sections. Returns whether a payload was removed, which the Provider reports with one note.
-    pub fn cancel_switch(&mut self, id: ActionId) -> bool {
+    /// What is removed goes to `removed`, to be dropped outside any lock.
+    pub fn cancel_switch(&mut self, id: ActionId, removed: &mut Vec<P>) -> bool {
         if self.playing.is_some_and(|playing| playing.id == id) {
             self.playing = None;
         }
         let ours = |booking: &P| booking.is_switch() && booking.id() == Some(id);
         // A switch the gap of a repeat made the open booking, with none of it sent (UR-22), is cancelled with it: the owner's abandon ends the open booking.
         let open = self.open.as_ref().is_some_and(|open| open.first && open.paused.is_some() && ours(&open.booking));
-        let before = self.list.held.len() + self.list.unread.len();
-        self.list.held.retain(|_, booking| !ours(booking));
-        self.list.unread.retain(|arrival| !matches!(arrival, Arrival::Booking(booking) if ours(booking)));
-        open || self.list.held.len() + self.list.unread.len() < before
+        let before = removed.len();
+        let held: Vec<i64> = self.list.held.iter().filter(|(_, booking)| ours(booking)).map(|(k, _)| *k).collect();
+        removed.extend(held.iter().filter_map(|k| self.list.held.remove(k)));
+        for arrival in std::mem::take(&mut self.list.unread) {
+            match arrival {
+                Arrival::Booking(booking) if ours(&booking) => removed.push(booking),
+                other => self.list.unread.push_back(other),
+            }
+        }
+        open || removed.len() > before
     }
 
     /// RM-37: the record applies a pending switch once device time `now_k` reaches its boundary.
@@ -2472,28 +2491,25 @@ pub fn repeat_boundary(origin: i64, period: i64, bound: i64) -> Option<i64> {
     i64::try_from(origin + (wait + period - 1) / period * period).ok().filter(|&boundary| boundary < i64::MAX)
 }
 
-/// RM-13: whether a burst is a repeat switch: a repeat under `send_asap_and_flag` whose metadata is exactly the mark `radio.repeat_operation = "switch"`.
+/// RM-13: whether a burst is a repeat switch: a repeat under `send_asap_and_flag` whose metadata is exactly the mark `radio.tx.start = "switch"`.
 pub fn is_switch(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key, Value>) -> bool {
-    is_marked(repeat, late_policy, metadata, "switch")
+    repeat && late_policy == LatePolicy::SendAsapAndFlag && is_mark(metadata, "switch")
 }
 
-/// RM-14: whether a burst's metadata is the mark `radio.repeat_operation = "on_time"` of a repeat under `send_asap_and_flag`: one that is refused when it cannot start at its instant
-/// (and, found late only at dispatch, starts at a later period counted from it). A Provider takes it on a timed burst only.
+/// RM-14: whether a burst's metadata is the mark `radio.tx.start = "on_time"` of a repeat under `send_asap_and_flag` or of a finite burst under `drop_and_flag`: one that is refused when it
+/// cannot start at its instant (a repeat found late only at dispatch starts at a later period counted from it). A Provider takes it on a timed burst only.
 pub fn is_on_time(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key, Value>) -> bool {
-    is_marked(repeat, late_policy, metadata, "on_time")
+    late_policy == if repeat { LatePolicy::SendAsapAndFlag } else { LatePolicy::DropAndFlag } && is_mark(metadata, "on_time")
 }
 
-fn is_marked(repeat: bool, late_policy: LatePolicy, metadata: &BTreeMap<Key, Value>, mark: &str) -> bool {
-    repeat
-        && late_policy == LatePolicy::SendAsapAndFlag
-        && metadata.len() == 1
-        && metadata.get(&Key::parse("radio.repeat_operation").expect("a declared metadata key")) == Some(&Value::Scalar(Scalar::from(mark)))
+fn is_mark(metadata: &BTreeMap<Key, Value>, mark: &str) -> bool {
+    metadata.len() == 1 && metadata.get(&Key::parse("radio.tx.start").expect("a declared metadata key")) == Some(&Value::Scalar(Scalar::from(mark)))
 }
 
-/// RM-14: the refusal of an on-time repeat its radio would start `late_by_ns` after its instant.
+/// RM-14: the refusal of an on-time transmission its radio would start `late_by_ns` after its instant.
 pub fn on_time_refusal(late_by_ns: i64) -> String {
     let us = late_by_ns.max(1).unsigned_abs().div_ceil(1_000);
-    format!("RM-14: the repeat cannot start at its instant: the radio is {}.{:03} ms too late for it; give a later at, or none to start as soon as possible", us / 1_000, us % 1_000)
+    format!("RM-14: the transmission cannot start at its instant: the radio is {}.{:03} ms too late for it; give a later at, or none to start as soon as possible", us / 1_000, us % 1_000)
 }
 
 /// RM-13: the refusal of a `TxBurst` whose input states a contract other than cf32, or another channel count than the `channels` transmit stream `k` holds. Both Providers call it at receipt, before the size check.

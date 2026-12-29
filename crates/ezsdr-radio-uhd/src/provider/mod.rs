@@ -12,6 +12,8 @@ mod mode;
 mod replay;
 mod rx;
 #[cfg(test)]
+mod starts_tests;
+#[cfg(test)]
 mod test_support;
 mod tx;
 

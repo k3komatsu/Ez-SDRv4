@@ -10,7 +10,7 @@ cargo build -p ezsdr-server         # the Mock
 TARGET_DIR="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 PYTHONDONTWRITEBYTECODE=1 EZSDR_SERVER="$TARGET_DIR/debug/ezsdr-server" PYTHONPATH=python python3 python/examples/timed_loopback.py
 ```
-What the simulated radio hears by default, how to change a gain, and which exception to catch: [the first five minutes](../../README.md#the-first-five-minutes). (The examples that ask for a channel of their own merge it from `env/`.)
+What the simulated radio hears by default, when a call returns, how to change a gain, and which exception to catch: [the first five minutes](../../README.md#the-first-five-minutes). (The examples that ask for a channel of their own merge it from `env/`.)
 
 *(Using `cargo metadata` resolves the absolute binary path even when `.cargo/config.toml` sets a custom `target-dir`.)*
 
@@ -25,8 +25,8 @@ A profile that lets an example transmit on a USRP must say where it may (without
 everything a channel radiates, centre plus and minus half its sample rate: at 1 GHz (the default frequency is the board's own: 1 GHz, CBX 2.45 GHz, Basic and LF 0 Hz) and 1 MS/s that is 999.5 to 1000.5 MHz,
 and `replay_capture.py`, which transmits 200 MS/s, needs 100 MHz on each side of its centre.
 
-**`timed_loopback.py`: sample-exact timing.** Books a transmit burst of a chirp and a capture for the same device instant
-(`sdr.after(...)`, `at=`), ten times, and prints the sample index where the correlation peaks. On the Mock that index is the channel
+**`timed_loopback.py`: sample-exact timing.** Books a transmitted chirp and a capture for the same device instant
+(one `with sdr.aligned(sdr.after(0.05)):` block), ten times, and prints the sample index where the correlation peaks. On the Mock that index is the channel
 delay (25 samples) plus the simulated radio's own 45-sample path delay, ten times the same: 70. On a USRP it is the loopback's latency, again
 the same every time (a spread of 0). Saves `timed_loopback.png`: the ten captures' magnitudes, which all step up at the same sample.
 
@@ -45,8 +45,8 @@ transmit gain of 100 dB (no profile accepts it): the UBX allows 0 to 31.5 dB, an
 
 **`replay_capture.py`: a receive Replay segment.** Two receive channels record 200 MS/s into the device memory (`rx_replay: true`,
 `link_gbps: [10]`; on the Mock the example adds both to the default profile's selector) while the same radio's host transmitter sends
-a chirp on channel 0 at the same instant, then the segment is read out after the record. `start(at=t, samples=n)` books 2 ms
-(quick) or 20 ms of samples a channel; `capture(n, at=t)` waits for the readout (the default timeout counts it) and the correlation
+a chirp on channel 0 at the same instant, then the segment is read out after the record. In one `aligned` block, `start(samples=n)` books 2 ms
+(quick) or 20 ms of samples a channel and `request(n)` asks for them; `result` after the block waits for the readout (the default timeout counts it) and the correlation
 finds the marker at the simulated radio's transmit path delay (45 samples). With `EZSDR_PROFILE` set the profile is used as
 written: its selector needs `"rx_replay": true`, `"link_gbps": [10]`, two receive channels and a transmit channel on the same
 device as receive channel 0; it transmits, so put at least 30 dB of attenuation in the loopback. Saves `replay_capture.png`.

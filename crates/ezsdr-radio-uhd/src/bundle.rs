@@ -612,7 +612,7 @@ impl Bundle {
     /// A call on device `i`: the mapping refusal of a device no leaf is comes first, not lost and not counted as a refused call, as for the indexed calls of UR-2.
     fn replay_call<T>(&self, i: usize, f: impl FnOnce(&dyn Device) -> Result<T, DeviceError>) -> Result<T, DeviceError> {
         if i >= self.leaves.len() {
-            return Err(DeviceError::failed(format!("UR-2: no device {i} among the {} of this Bundle", self.leaves.len())));
+            return Err(DeviceError::failed(format!("UR-2: no device {i} among the {} of this Bundle", self.leaves.len())).unsent());
         }
         self.call(i, f)
     }

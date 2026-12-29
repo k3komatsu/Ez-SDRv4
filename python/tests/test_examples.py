@@ -77,7 +77,8 @@ class Examples(unittest.TestCase):
         np.testing.assert_allclose(peaks, [0.25, 0.5, 1.0], rtol=0.01)
         seconds = [float(line.split()[0]) for line in out.getvalue().splitlines() if line.endswith(" s")]
         self.assertEqual(len(seconds), 1)
-        self.assertGreaterEqual(seconds[0], 0.001)  # 1000 samples at 1 MS/s
+        # 1000 samples at 1 MS/s, the first at the call's own instant: 999 sample periods to the last.
+        self.assertGreaterEqual(seconds[0], 0.000999)
 
     def test_timed_loopback_finds_the_chirp_at_the_same_sample_every_time(self) -> None:
         r = example("timed_loopback")

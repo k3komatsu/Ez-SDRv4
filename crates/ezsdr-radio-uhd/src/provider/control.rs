@@ -19,12 +19,13 @@ use ezsdr_kernel::time::{AbsoluteDeadline, Duration, Rational, TimeError, TimePo
 use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{ClockLostPayload, ClockReference, TimeErrorCause, TimeErrorOutcome, TimeErrorPayload};
 use ezsdr_radio::staging::{Overlap, Staging, SwitchRefusal, handover_horizon, ordinary_k};
+use ezsdr_radio::start_result::take_report_start;
 use ezsdr_radio::timeline::{self, Channels, Config, Item, Kind, Line, Segment, StreamKey};
 use serde_json::json;
 
 #[cfg(test)]
 use super::core::booked_stream;
-use super::core::{Clock, Core, lock, stream_key};
+use super::core::{Clock, Core, StartMark, lock, stream_key};
 use super::mode::DescriptionExt;
 use super::tx::Held;
 use crate::device::{Device, DeviceError, Dir, Iq, Settings, decimation};
@@ -32,6 +33,8 @@ use crate::host::HostClock;
 use crate::profile::{DELIVERY_ALLOWANCE_NS, DEVICE_LEAD_NS};
 use ezsdr_radio::Addressed;
 
+/// UR-29: why a start taken after the loss is refused.
+const LOST: &str = "UR-29: the device is lost";
 const POLL: Wall = Wall::from_millis(1);
 const CHECK: Wall = Wall::from_millis(500);
 
@@ -404,11 +407,7 @@ impl Control {
             }
             // MA-14b: each Action is booked before the next `recv()`.
             while let Some(dispatched) = self.actions.recv() {
-                if !self.core.is_lost() {
-                    self.book(dispatched);
-                } else if matches!(dispatched.action, Action::UpdateParameter { .. }) {
-                    self.refuse_lost(dispatched.id);
-                }
+                self.book(dispatched);
             }
             self.poll();
             self.host.sleep(POLL);
@@ -417,7 +416,7 @@ impl Control {
 
     /// UR-29: refuses an update taken after the loss was published, so it leaves the Kernel's configuration (MA-14). Never under the streams' lock.
     fn refuse_lost(&self, id: ActionId) {
-        self.core.command_rejected(Some(id), "update_parameter", "UR-29: the device is lost");
+        self.core.command_rejected(Some(id), "update_parameter", LOST);
     }
 
     /// The poll begins now: its first turn is one period from this instant (UR-14).
@@ -434,9 +433,34 @@ impl Control {
         }
     }
 
+    /// Books one Action; a start that asked and is still only received after its arm was refused (RM-44).
+    pub(super) fn book(&mut self, mut dispatched: Dispatched) {
+        let id = dispatched.id;
+        let (params, kind) = match &mut dispatched.action {
+            Action::TxBurst { metadata, .. } => (Some(metadata), "tx_burst"),
+            Action::Command { ns, verb, params, .. } if ezsdr_radio::is_start_rx(ns, verb) => (Some(params), "command"),
+            _ => (None, ""),
+        };
+        let mut asks = false;
+        if let Some(params) = params {
+            asks = match take_report_start(params) {
+                Ok(asks) => asks,
+                Err(why) => return self.core.command_rejected(Some(id), kind, &why),
+            };
+        }
+        if asks {
+            lock(&self.core.streams).asked.ask(id);
+        }
+        self.carry_out(dispatched);
+        if asks {
+            let outcome = lock(&self.core.streams).asked.end_received(id);
+            self.core.tell(None, id, outcome, None);
+        }
+    }
+
     /// `node` is what the Kernel resolved the target to (KC-23), which is what a
     /// Provider matches on.
-    pub(super) fn book(&mut self, dispatched: Dispatched) {
+    fn carry_out(&mut self, dispatched: Dispatched) {
         let id = dispatched.id;
         let node = dispatched.node.as_ref();
         let addressed = self.addressed(node);
@@ -536,10 +560,10 @@ impl Control {
                 if !rx.is_empty() {
                     let mut streams = lock(&self.core.streams);
                     let now = self.core.now();
-                    // RM-40: before the Stop is booked, so that what it removes leaves the queue behind it where it stands.
-                    super::replay::rx::release(&self.core, &mut streams, now);
                     // UR-26: each stream's receipt is ordered against the loss in its own section: a receive Stop received after the loss is dropped as the transmit one is.
                     if streams.lost_at.is_none() {
+                        // RM-40: before the Stop is booked, so that what it removes leaves the queue behind it where it stands.
+                        super::replay::rx::release(&self.core, &mut streams, now);
                         for k in rx {
                             let stream = stream_key(Dir::Rx, k);
                             let seq = streams.next_seq();
@@ -570,6 +594,10 @@ impl Control {
                 // One critical section takes the instant and the arrival order and books the
                 // start, so that nothing pruned meanwhile takes effect after them (#63).
                 let mut streams = lock(&self.core.streams);
+                if streams.lost_at.is_some() {
+                    drop(streams);
+                    return self.core.command_rejected(Some(id), "command", LOST);
+                }
                 let stream = stream_key(Dir::Rx, k);
                 // RM-21: a stream that is streaming (a booked start not yet begun counts) takes no start; the line is unchanged.
                 let snapshot = match self.staging.start(k as u32, streams.line(stream).is_some_and(Line::streaming)) {
@@ -586,10 +614,27 @@ impl Control {
                 // The configuration is kept only for a start the line booked (#145): none for an unlinked stream or an instant that overflows.
                 // RM-40: a receive Replay's next segment is ready after the readout and the sweep of the one before it.
                 let ready = super::replay::rx::ready(&self.core, &streams, stream, now);
-                if streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id)) {
+                let booked = streams.book(&self.core, stream, Item { e, seq, ready, delivered: None, refused: false, kind: Kind::Start { bound } }, Some(id));
+                if booked {
                     streams.stream_mut(stream).configs.insert(seq, Arc::new(ColdConfig { asked, ..ColdConfig::of(snapshot, id) }));
                 }
+                // RM-44: a finite segment, and a stream that reads nothing (no line, or no channel), are only planned; a start the line refused stays received.
+                let mut planned = None;
+                if streams.asked.asked(id) {
+                    let line = streams.line(stream);
+                    let read = line.is_some_and(|line| !line.stream.config.channels.is_empty());
+                    if !read || (booked && bound.is_some()) {
+                        let origin = line.filter(|_| read).and_then(|line| line.plan.iter().find(|segment| segment.by == Some(seq))).map(|segment| segment.origin);
+                        planned = Some((streams.asked.plan(id), origin));
+                    } else if booked {
+                        streams.asked.book(id);
+                        streams.stream_mut(stream).asking.insert(seq, id);
+                    }
+                }
                 self.core.release_streams(streams);
+                if let Some((outcome, at)) = planned {
+                    self.core.tell(None, id, outcome, at);
+                }
             }
             Action::Command { .. } => self.core.command_rejected(Some(id), "command", "UR-26: not supported by this Provider"),
             Action::Emit { .. } => self.core.command_rejected(Some(id), "emit", "UR-26: not supported by this Provider"),
@@ -662,6 +707,10 @@ impl Control {
         // KC-21a: the transmit clock registered at `arm`, while its segment has not ended.
         let current = {
             let streams = lock(&self.core.streams);
+            if streams.lost_at.is_some() {
+                drop(streams);
+                return reject(LOST);
+            }
             let stream = stream_key(Dir::Tx, k);
             let last = streams.line(stream).and_then(|line| line.plan.last()).filter(|segment| segment.cut.is_none());
             streams.stream(stream).clock.zip(last.map(|segment| (segment.config.channels.count() as usize, segment.config.channels.iter().next().unwrap_or(0) as usize)))
@@ -688,7 +737,7 @@ impl Control {
         }
         // The order MockRadio's MR-16/MR-32 refuse in, metadata, repeat length (each Provider its own limits), then the bytes (RM-13).
         if !(metadata.is_empty() || switch || on_time) {
-            return reject("UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)");
+            return reject("UR-21: TxBurst.metadata must be empty or one mark (RM-13)");
         }
         // RM-13, MR-16: a Replay radio plays a repeated waveform only, and does not switch one (RM-37).
         if replay.is_some() && (switch || !repeat) {
@@ -736,6 +785,13 @@ impl Control {
         let mut send_asap = None;
         let early: Result<Option<Cow<'static, str>>, Early> = 'section: {
             let mut streams = lock(&self.core.streams);
+            if streams.lost_at.is_some() {
+                break 'section Err(Early::Reject(LOST.into()));
+            }
+            // UR-26: a burst booked behind `Provider::stop`'s halt could still be sent before the owner's `Shutdown`: past the clock's origin the stop cuts no segment.
+            if streams.stop.is_some() {
+                break 'section Err(Early::Reject("UR-26: the Run is being stopped".into()));
+            }
             // The cut was checked above in another section: a `Provider::stop` cut may have come in between, and a booking after a cut is refused.
             if streams.line(stream_key(Dir::Tx, k)).and_then(|line| line.plan.last()).is_none_or(|segment| segment.cut.is_some()) {
                 break 'section Err(Early::Reject("UR-21: no transmit channel is configured".into()));
@@ -787,7 +843,7 @@ impl Control {
             let mut requested = requested_at.map(|d| d.time_point);
             match outcome {
                 LateOutcome::OnTime {} => {}
-                LateOutcome::SendAsap { late_by } if on_time => {
+                LateOutcome::SendAsap { late_by } | LateOutcome::Drop { late_by } if on_time => {
                     break 'section Err(Early::Reject(ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX))));
                 }
                 LateOutcome::SendAsap { late_by } => {
@@ -807,6 +863,7 @@ impl Control {
             let window = self.core.ticks(self.core.description.timing.tx_in_flight_ns);
             // fits (#155): UR-40 bounds the device tick; adding a timing window (under 2^61 ticks) neither saturates nor leaves 2^63 of the origin.
             let horizon = handover_horizon(receipt, window, |t| clock.at_or_after(t));
+            let asks = streams.asked.asked(id);
             let refusal = {
                 let stream = streams.stream_mut(stream_key(Dir::Tx, k));
                 let playing = stream.book.playing;
@@ -925,12 +982,17 @@ impl Control {
                         moved_from: None,
                         order,
                         generated,
+                        asked: asks.then(|| StartMark::new(id, stream)),
                     };
                     stream.book.play(repeat, id, start, len as i64);
                     stream.book.book(held, end.flatten());
                 }
                 refusal
             };
+            // RM-44: booked in the section that puts it on the list, so that uhd-tx finds it booked.
+            if refusal.is_none() {
+                streams.asked.book(id);
+            }
             if let (None, Some(floor), Some(order)) = (refusal.as_ref(), floor, order) {
                 streams.replay.admit(order, device, k, start, &floor, receipt);
                 // The order joins the device's link queue in the same section as the ledger.
@@ -1163,7 +1225,7 @@ mod tests {
 
     #[test]
     fn ur_29_an_update_taken_after_a_loss_is_refused() {
-        // UR-29, MA-14: the loop drops what it takes after a published loss, except an update, which it refuses by name, so it leaves the Kernel's configuration; no device call.
+        // UR-29, MA-14: what the loop takes after a published loss is refused by name, so an update leaves the Kernel's configuration; no device call.
         let (core, device, _time, _events, _log, routes) = crate::provider::test_support::rig_with_links_tapped(vec![Arc::new(NoLink)]);
         let queue = Arc::new(Scripted { queue: std::sync::Mutex::new(std::collections::VecDeque::new()), empty_polls: std::sync::atomic::AtomicUsize::new(0) });
         let config = core.description.defaults();
@@ -1199,14 +1261,14 @@ mod tests {
         }
         lock(&core.streams).stop = Some((core.now(), ezsdr_kernel::module_api::StopMode::Orderly));
         handle.join().unwrap();
-        assert_eq!(*routes.lock().unwrap(), [(format!("refusal:{}", ezsdr_radio::kinds::COMMAND_REJECTED), Some(ActionId(4)))]);
+        let refusal = |id| (format!("refusal:{}", ezsdr_radio::kinds::COMMAND_REJECTED), Some(ActionId(id)));
+        assert_eq!(*routes.lock().unwrap(), [refusal(4), refusal(5)]);
         assert_eq!(device.calls(), calls, "no new device call");
     }
 
     #[test]
-    fn ur_26_a_start_taken_after_a_loss_is_dropped_by_the_loop() {
-        // #145: `Control::run` drops every Action it takes once a loss is published (MA-14b), so a `start_rx` that arrives after it leaves the line, the configurations and the events as
-        // they were: no item, no configuration, no segment, no `COMMAND_REJECTED`. The loop runs on its own thread; the receiver says when it has been asked again after the start,
+    fn ur_26_a_start_taken_after_a_loss_is_refused_by_name() {
+        // UR-26, UR-29: a `start_rx` that arrives after a published loss is refused by name and leaves the line and the configurations as they were: no item, no configuration, no segment. The loop runs on its own thread; the receiver says when it has been asked again after the start,
         // that is, when the loop has dealt with it.
         let (core, _device, time, events) = crate::provider::test_support::rig_with(crate::device::FakeConfig::default(), vec![Arc::new(NoLink)]);
         let queue = Arc::new(Scripted { queue: std::sync::Mutex::new(std::collections::VecDeque::new()), empty_polls: std::sync::atomic::AtomicUsize::new(0) });
@@ -1229,7 +1291,7 @@ mod tests {
         queue.queue.lock().unwrap().push_back(Dispatched::new(ActionId(1), Action::Stop { target: Some(rx_target.clone()) }, Some(core.rx_id.clone())));
         let booked = core.clone();
         wait_for("the Stop was booked", Box::new(move || lock(&booked.streams).line(key).unwrap().items.iter().any(|item| item.kind == Kind::Stop)));
-        // The clock is past the Stop, so a start the loop took would be booked (as the test below shows): only the loop's drop leaves the line as it was.
+        // The clock is past the Stop, so a start the loop took before the loss would be booked: only the refusal leaves the line as it was.
         time.advance_to(core.at(core.ticks(10_000_000))).unwrap();
         core.device_lost(Some(0), "scripted");
         let before = lock(&core.streams).line(key).unwrap().items.clone();
@@ -1261,14 +1323,13 @@ mod tests {
         assert!(!streams.stream(key).configs.contains_key(&2), "no configuration");
         assert!(line.plan.iter().all(|segment| segment.by != Some(2)), "no segment");
         drop(streams);
-        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "the Action was dropped, not refused");
+        let refused = events_of(&events, kinds::COMMAND_REJECTED);
+        assert_eq!(refused.iter().map(|event| (event.payload["action"].as_u64(), event.payload["reason"].as_str())).collect::<Vec<_>>(), [(Some(2), Some("UR-29: the device is lost"))]);
     }
 
     #[test]
-    fn ur_26_a_start_in_control_when_the_loss_lands_leaves_one_item_and_one_configuration() {
-        // #145: a `start_rx` that passed the loop's loss check before the loss was published is booked (`Control::book` does not look again): one item at the loss's instant and its
-        // configuration, no segment (the end rule) and no event. Nothing removes them: uhd-rx never begins a segment once the loss is published, so no idle turn prunes, and every
-        // later Action is dropped by the loop (test above), so it is one item and one configuration for the Run, not growth.
+    fn ur_26_a_start_booked_after_the_loss_lands_leaves_no_item_and_no_configuration() {
+        // UR-26, UR-29: `book` looks at the loss in the start's own section, so a start that reaches it after the loss is refused by name: no item, no configuration.
         let (core, device, time, events) = crate::provider::test_support::rig_with(crate::device::FakeConfig::default(), vec![Arc::new(NoLink)]);
         let _guard = hold(&core, &time, &device);
         let mut control = control(&core, &[Dir::Rx]);
@@ -1279,13 +1340,11 @@ mod tests {
         let before = lock(&core.streams).line(key).unwrap().items.clone();
         book_start(&mut control, &core, 2, None);
         let streams = lock(&core.streams);
-        let line = streams.line(key).unwrap();
-        assert_eq!(line.items.len(), before.len() + 1, "the start is one item");
-        assert!(line.items.iter().any(|item| item.seq == 2 && matches!(item.kind, Kind::Start { .. })), "{:?}", line.items);
-        assert_eq!(streams.stream(key).configs.keys().copied().collect::<Vec<_>>(), [2], "and one configuration");
-        assert!(line.plan.iter().all(|segment| segment.by != Some(2)), "the start makes no segment");
+        assert_eq!(streams.line(key).unwrap().items, before, "no item");
+        assert!(streams.stream(key).configs.is_empty(), "no configuration");
         drop(streams);
-        assert!(events_of(&events, kinds::COMMAND_REJECTED).is_empty(), "booked, not refused");
+        let refused = events_of(&events, kinds::COMMAND_REJECTED);
+        assert_eq!(refused.iter().map(|event| event.payload["action"].as_u64()).collect::<Vec<_>>(), [Some(2)], "refused by name");
     }
 
     #[test]
@@ -1412,7 +1471,7 @@ mod tests {
             .filter(|e| e.kind.as_str() == kinds::COMMAND_REJECTED)
             .map(|e| e.payload["reason"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(reasons, ["UR-21: TxBurst.metadata must be empty or one mark of a repeat (RM-13)"]);
+        assert_eq!(reasons, ["UR-21: TxBurst.metadata must be empty or one mark (RM-13)"]);
     }
 
     #[test]
@@ -1981,7 +2040,7 @@ mod tests {
     #[test]
     fn rm_14_the_on_time_mark_refuses_a_late_or_displaced_repeat_at_receipt() {
         // RM-14: with the mark, a move past the Stop region and a late start are refusals with no `TIME_ERROR` and nothing handed to uhd-tx; an on-time repeat past the region is booked, marked.
-        let mark = BTreeMap::from([(Key::parse("radio.repeat_operation").unwrap(), Value::Scalar(Scalar::from("on_time")))]);
+        let mark = BTreeMap::from([(Key::parse("radio.tx.start").unwrap(), Value::Scalar(Scalar::from("on_time")))]);
         let (mut control, clock, waveform, events, core) = stopped_repeat(ezsdr_kernel::stream::LatePolicy::SendAsapAndFlag);
         let mut id = 10;
         let mut book = |control: &mut Control, at: i64, repeat: bool, untimed: bool| {
@@ -2006,13 +2065,29 @@ mod tests {
         booked(&core);
         for (what, at) in [("in the Stop region", 2_010), ("late", -1)] {
             let reasons = book(&mut control, at, true, false);
-            assert!(reasons.len() == 1 && reasons[0].starts_with("RM-14: the repeat cannot start at its instant: the radio is "), "{what}: {reasons:?}");
+            assert!(reasons.len() == 1 && reasons[0].starts_with("RM-14: the transmission cannot start at its instant: the radio is "), "{what}: {reasons:?}");
         }
         for (what, repeat, untimed) in [("finite", false, false), ("untimed", true, true)] {
             let reasons = book(&mut control, 20_000, repeat, untimed);
             assert!(reasons.len() == 1 && reasons[0].starts_with("UR-21: TxBurst.metadata"), "{what}: {reasons:?}");
         }
         assert!(booked(&core).is_empty());
+        // A finite burst under `send`'s policy takes the mark too.
+        control.book(Dispatched::new(
+            ActionId(40),
+            Action::TxBurst {
+                target: super::super::test_support::target_of(&core.tx_id),
+                waveform: waveform.clone().into(),
+                repeat: false,
+                at: AbsoluteDeadline::new(TimePoint::new(clock.domain, 15_000)),
+                requested_at: None,
+                late_policy: ezsdr_kernel::stream::LatePolicy::DropAndFlag,
+                metadata: mark.clone(),
+            },
+            Some(core.tx_id.clone()),
+        ));
+        let held = booked(&core);
+        assert!(held.iter().any(|held| !held.repeat && held.on_time && held.k == 15_000), "{:?}", events.drain(ezsdr_kernel::time::TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)));
         assert_eq!(book(&mut control, 20_000, true, false), Vec::<String>::new());
         let held = booked(&core);
         assert!(held.len() == 1 && held[0].on_time && held[0].k == 20_000);
