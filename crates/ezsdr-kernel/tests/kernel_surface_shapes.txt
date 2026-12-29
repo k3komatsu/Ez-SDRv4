@@ -47,7 +47,7 @@ coordinator::Assembly.spec_source
 coordinator::RunHandleError::Ended{termination}
 coordinator::RunHandleError::NotOnPrimaryRoot{t}
 coordinator::RunHandleError::NotSession
-event::Action = TxBurst{target waveform repeat at requested_at late_policy metadata}, SetTimer{target at token}, UpdateParameter{target key value class at}, Command{target ns verb params at}, Emit{target event}, Stop{target}, Abort{cause}
+event::Action = TxBurst{target waveform repeat at requested_at late_policy metadata}, SetTimer{target at token}, UpdateParameter{target key value class at}, Command{target ns verb params at}, Emit{target event}, Stop{target}, Abort{message}
 event::ActionId = (1)
 event::ActionTemplate = TxBurst{target waveform repeat late_policy metadata}, SetTimer{target token}, UpdateParameter{target key value}, Command{target ns verb params}, Stop{target}
 event::ComponentActionRefusedPayload = {action violations check}
@@ -94,7 +94,10 @@ manifest::ArtifactRef.size_bytes
 manifest::ArtifactRef.uri
 manifest::BindingSection.body
 manifest::BindingSection.hash
-manifest::BuildInfo = {program version revision modified}
+manifest::BuildInfo.modified
+manifest::BuildInfo.program
+manifest::BuildInfo.revision
+manifest::BuildInfo.version
 manifest::ChildRecord.manifest
 manifest::ChildRecord.run
 manifest::ChildRecord.seq

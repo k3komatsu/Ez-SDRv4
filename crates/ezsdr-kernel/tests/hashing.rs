@@ -11,6 +11,15 @@ fn canon(v: serde_json::Value) -> String {
 }
 
 #[test]
+fn ov_15_a_tie_between_two_shortest_decimals_takes_the_even_digit() {
+    let base = (1u64 << 50) as f64;
+    // As V8 and CPython print them; Rust's own shortest form ends the first in 3.
+    assert_eq!(canon(json!([base + 0.25, -base - 0.25, base + 0.75])), "[1125899906842624.2,-1125899906842624.2,1125899906842624.8]");
+    // 2^-1074 and 2^-44, whose neighbours below stand nearer than those above.
+    assert_eq!(canon(json!([5e-324, 5.684341886080802e-14])), "[5e-324,5.684341886080802e-14]");
+}
+
+#[test]
 fn ov_15_integer_profile_is_exact_at_every_magnitude() {
     // Through a strict RFC 8785 double these lose their last bits, which is why the
     // integer profile is a named deviation (OV-15a).

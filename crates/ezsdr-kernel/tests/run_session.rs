@@ -972,7 +972,7 @@ fn rs_48_action_set_is_closed_and_schematised() {
             event: Event { source: support::node_source("radio"), time: t(1), severity: Severity::Info, kind: EventKind::parse("test.custom").expect("parses"), payload: serde_json::json!({}) },
         },
         Action::Stop { target: None },
-        Action::Abort { cause: StopCause::Client {} },
+        Action::Abort { message: "test".to_owned() },
     ];
     assert_eq!(actions.len(), Action::MEMBERS, "the set has exactly seven members");
     for a in &actions {
@@ -1181,6 +1181,16 @@ fn rs_39_a_module_section_with_a_non_ascii_key_is_recorded_and_the_manifest_read
     assert_eq!(section["\u{3c1}"], serde_json::json!(1), "{section}");
     let back = Manifest::from_json(&serde_json::to_value(&m).expect("serialises")).expect("a sealed Manifest reads back");
     assert_eq!(back, m);
+}
+
+#[test]
+fn rs_38_a_manifest_has_the_types_its_schema_gives() {
+    let mut m = manifest_fixture(Termination::Completed {});
+    m.seal().expect("seals");
+    let mut doc = serde_json::to_value(&m).expect("serialises");
+    let links = doc["clocks"].clone();
+    doc["clocks"] = serde_json::json!([links["domains"], links["relations"], links["sample_clocks"]]);
+    assert_eq!(Manifest::from_json(&doc).expect_err("a list is no section").to_string(), "OV-10: /clocks is not of type \"object\", which the schema asks for");
 }
 
 #[test]

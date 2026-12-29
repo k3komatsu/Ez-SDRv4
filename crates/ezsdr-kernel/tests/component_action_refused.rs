@@ -7,7 +7,6 @@ use ezsdr_kernel::event::{Action, ComponentActionRefusedPayload, Event, EventSou
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::manifest::ingest_input;
 use ezsdr_kernel::module_api::UpdateClass;
-use ezsdr_kernel::run::StopCause;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
 use ezsdr_kernel::time::{AbsoluteDeadline, TimePoint};
 
@@ -47,7 +46,7 @@ fn actions() -> Vec<Action> {
             },
         },
         Action::Stop { target: None },
-        Action::Abort { cause: StopCause::Client {} },
+        Action::Abort { message: "test".to_owned() },
     ]
 }
 

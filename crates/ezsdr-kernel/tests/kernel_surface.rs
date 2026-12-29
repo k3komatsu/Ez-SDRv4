@@ -1268,3 +1268,184 @@ fn ov_12c_the_shapes_see_a_new_member() {
     assert_eq!(shapes("#[cfg_attr(feature = \"testing\", non_exhaustive)] pub struct S { pub a: u8 }"), ["a::S = {a}"], "only the one spelling opens a type");
     assert!(shapes("pub struct S { a: u8 }").is_empty(), "a private field already stops a literal");
 }
+
+/// The source text of a parsed node, spaces normalised.
+fn text(node: &impl quote::ToTokens) -> String {
+    let mut out = node.to_token_stream().to_string();
+    for (from, to) in [(" :: ", "::"), (":: ", "::"), (" ,", ","), (" ;", ";"), (" :", ":"), (" (", "("), ("( ", "("), (" )", ")"), ("& ", "&"), (" <", "<"), ("< ", "<"), (" >", ">"), ("' ", "'")] {
+        out = out.replace(from, to);
+    }
+    out
+}
+
+/// The key of a line no name of the surface selects.
+const ALWAYS: &str = "";
+
+/// OV-12c: what a caller or an implementer compiles against and `frozen_shapes` does not hold, one line each, as `(type or item, line)`: the signature of each
+/// public function, method and constant; the type of each field; a type's generics, derives and trait implementations; a trait's supertraits and items, each
+/// `required` or `provided`; and the public modules and re-exports. Names stand as the source writes them, so a line can change with an import and no change of the surface; the reader of the diff judges.
+fn signatures(path: &Path, items: &[syn::Item], inline: &[String], out: &mut Vec<(String, String)>) {
+    let public = |vis: &syn::Visibility| matches!(vis, syn::Visibility::Public(_));
+    let named = |generics: &syn::Generics| format!("{}{}", text(generics), generics.where_clause.as_ref().map_or_else(String::new, |w| format!(" {}", text(w))));
+    let derives = |key: &str, attrs: &[syn::Attribute], out: &mut Vec<(String, String)>| {
+        for attr in attrs.iter().filter(|a| a.path().is_ident("derive")) {
+            let list = attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated).expect("a derive list");
+            out.extend(list.iter().map(|path| (key.to_owned(), format!("impl {} for {key}", text(&path.segments.last().expect("a name").ident)))));
+        }
+    };
+    let fields = |key: &str, at: &str, fields: &syn::Fields, all: bool, out: &mut Vec<(String, String)>| {
+        for (i, f) in fields.iter().enumerate().filter(|(_, f)| all || public(&f.vis)) {
+            out.push((key.to_owned(), format!("{at}.{}: {}", f.ident.as_ref().map_or_else(|| i.to_string(), ToString::to_string), text(&f.ty))));
+        }
+    };
+    let key_of = |ident: &syn::Ident| allow_key(path, inline, &ident.to_string());
+    for item in items {
+        match item {
+            syn::Item::Fn(f) if public(&f.vis) => out.push((key_of(&f.sig.ident), format!("{}: {}", key_of(&f.sig.ident), text(&f.sig)))),
+            syn::Item::Const(c) if public(&c.vis) => out.push((key_of(&c.ident), format!("{}: const {}", key_of(&c.ident), text(&c.ty)))),
+            syn::Item::Static(c) if public(&c.vis) => out.push((key_of(&c.ident), format!("{}: static {}", key_of(&c.ident), text(&c.ty)))),
+            syn::Item::Type(t) if public(&t.vis) => out.push((key_of(&t.ident), format!("{}: type{} = {}", key_of(&t.ident), named(&t.generics), text(&t.ty)))),
+            syn::Item::Struct(s) if public(&s.vis) => {
+                let key = key_of(&s.ident);
+                out.push((key.clone(), format!("{key}: struct{}", named(&s.generics))));
+                derives(&key, &s.attrs, out);
+                fields(&key, &key, &s.fields, false, out);
+            }
+            syn::Item::Enum(e) if public(&e.vis) => {
+                let key = key_of(&e.ident);
+                out.push((key.clone(), format!("{key}: enum{}", named(&e.generics))));
+                derives(&key, &e.attrs, out);
+                for v in &e.variants {
+                    fields(&key, &format!("{key}::{}", v.ident), &v.fields, true, out);
+                }
+            }
+            syn::Item::Trait(t) if public(&t.vis) => {
+                let key = key_of(&t.ident);
+                out.push((key.clone(), format!("{key}: trait{}: {}", named(&t.generics), text(&t.supertraits))));
+                for item in t.items.iter() {
+                    let (given, line) = match item {
+                        syn::TraitItem::Fn(f) => (f.default.is_some(), text(&f.sig)),
+                        syn::TraitItem::Const(c) => (c.default.is_some(), format!("const {}: {}", c.ident, text(&c.ty))),
+                        other => (false, text(other)),
+                    };
+                    out.push((key.clone(), format!("{key}::{line} ({})", if given { "provided" } else { "required" })));
+                }
+            }
+            // Keyed by the type's own name: an implementation may stand in another file than its type.
+            syn::Item::Impl(i) if !is_testing_gated(&i.attrs) => {
+                let key = match &*i.self_ty {
+                    syn::Type::Path(of) => of.path.segments.last().expect("a name").ident.to_string(),
+                    other => text(other),
+                };
+                let head = format!("impl{} {}", named(&i.generics), text(&i.self_ty));
+                if let Some((path, _)) = &i.trait_ {
+                    // Under both names too: a Kernel trait may be implemented for a type of another crate.
+                    let line = format!("impl{} {} for {}", named(&i.generics), text(path), text(&i.self_ty));
+                    let given = i.items.iter().filter_map(|item| match item {
+                        syn::ImplItem::Type(t) => Some(format!("{line}: type {} = {}", t.ident, text(&t.ty))),
+                        syn::ImplItem::Const(c) => Some(format!("{line}: const {}: {}", c.ident, text(&c.ty))),
+                        _ => None,
+                    });
+                    out.extend(given.flat_map(|line| [(key.clone(), line.clone()), (format!("{} for {key}", path.segments.last().expect("a name").ident), line)]));
+                    out.push((format!("{} for {key}", path.segments.last().expect("a name").ident), line.clone()));
+                    out.push((key, line));
+                    continue;
+                }
+                for item in &i.items {
+                    match item {
+                        syn::ImplItem::Fn(f) if public(&f.vis) && !is_testing_gated(&f.attrs) => out.push((key.clone(), format!("{head}: {}", text(&f.sig)))),
+                        syn::ImplItem::Const(c) if public(&c.vis) && !is_testing_gated(&c.attrs) => out.push((key.clone(), format!("{head}: const {}: {}", c.ident, text(&c.ty)))),
+                        _ => {}
+                    }
+                }
+            }
+            // The paths users write: what a module exports, and which modules are public. Items an invoked macro writes stand as its call.
+            syn::Item::Use(u) if public(&u.vis) && !is_testing_gated(&u.attrs) => {
+                let mut leaves = Vec::new();
+                use_leaves(&u.tree, "", &mut leaves);
+                assert!(!text(&u.tree).contains(" as "), "OV-12c: `use_leaves` gives no `as` name; list it before exporting under one");
+                out.extend(leaves.into_iter().map(|(from, name)| (ALWAYS.to_owned(), format!("{}: use {from}::{name}", allow_key(path, inline, &name)))));
+            }
+            syn::Item::Macro(m) if m.ident.is_none() && !m.mac.path.is_ident("thread_local") => {
+                out.push((ALWAYS.to_owned(), format!("{}!({})", key_of(&m.mac.path.segments.last().expect("a name").ident), text(&m.mac.tokens))))
+            }
+            syn::Item::Mod(m) if !is_testing_gated(&m.attrs) => {
+                if public(&m.vis) {
+                    out.push((ALWAYS.to_owned(), format!("{}: mod", key_of(&m.ident))));
+                }
+                if let Some((_, inner)) = &m.content {
+                    signatures(path, inner, &[inline, &[m.ident.to_string()]].concat(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn ov_12c_what_outside_code_compiles_against_is_listed() {
+    let surface = module_level_public_items();
+    let names: BTreeSet<&str> = surface.keys().map(|key| key.rsplit("::").next().expect("a name")).collect();
+    // Words after `struct` and `enum`: every type this crate defines, public or not.
+    let own: BTreeSet<String> = sources()
+        .iter()
+        .flat_map(|(_, s)| {
+            s.split_whitespace()
+                .zip(s.split_whitespace().skip(1))
+                .filter(|(a, _)| matches!(*a, "struct" | "enum"))
+                .map(|(_, b)| b.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let kept = |key: &str| match key.split_once(" for ") {
+        _ if key == ALWAYS => true,
+        Some((of, on)) => names.contains(of) && !own.contains(on),
+        None if key.contains("::") => surface.contains_key(key),
+        None => names.contains(key),
+    };
+    let mut found = Vec::new();
+    for (path, source) in sources() {
+        signatures(&path, &syn::parse_file(&source).expect("parses").items, &[], &mut found);
+    }
+    let found: BTreeSet<String> = found.into_iter().filter(|(key, _)| kept(key)).map(|(_, line)| line).collect();
+    let file = crate_dir().join("tests/kernel_surface_signatures.txt");
+    let head = "# OV-12c: what outside code compiles against. After the freeze a line that goes or changes is a Kernel major, and so is a new `(required)` one of a trait that was there; any other new line is a minor's. Rewrite with EZSDR_UPDATE_SURFACE=1.\n";
+    if std::env::var_os("EZSDR_UPDATE_SURFACE").is_some() {
+        std::fs::write(&file, format!("{head}{}\n", found.iter().cloned().collect::<Vec<_>>().join("\n"))).expect("the list is written");
+    }
+    let listed = std::fs::read_to_string(&file).expect("the list of signatures is committed (OV-12c)");
+    let listed: BTreeSet<String> = listed.lines().filter(|l| !l.starts_with('#')).map(str::to_owned).collect();
+    let (gone, new): (Vec<_>, Vec<_>) = (listed.difference(&found).collect(), found.difference(&listed).collect());
+    assert!(
+        gone.is_empty() && new.is_empty(),
+        "OV-12c: tests/kernel_surface_signatures.txt is not what src/ holds.\nListed and not in src/ (a Kernel major): {gone:#?}\nIn src/ and not listed: {new:#?}"
+    );
+}
+
+#[test]
+fn ov_12c_the_signatures_see_a_change_of_type() {
+    let lines = |source: &str| {
+        let mut out = Vec::new();
+        signatures(&crate_dir().join("src/a.rs"), &syn::parse_file(source).expect("the fixture parses").items, &[], &mut out);
+        out.into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    for (source, expected) in [
+        ("pub fn f<T: Clone>(x: &T, n: u32) -> Option<u8> { None }", vec!["a::f: fn f<T: Clone>(x: &T, n: u32) -> Option<u8>"]),
+        (
+            "#[derive(Clone, serde::Serialize)] pub struct S<T> where T: Copy { pub a: u64, b: T }",
+            vec!["a::S: struct<T> where T: Copy", "impl Clone for a::S", "impl Serialize for a::S", "a::S.a: u64"],
+        ),
+        ("pub enum E { A, B { x: u8 }, C(u16) }", vec!["a::E: enum", "a::E::B.x: u8", "a::E::C.0: u16"]),
+        ("pub trait T: Send { fn m(&self, x: u32) -> u8; fn n(&self) {} }", vec!["a::T: trait: Send", "a::T::fn m(&self, x: u32) -> u8 (required)", "a::T::fn n(&self) (provided)"]),
+        ("impl S { pub const K: u8 = 1; pub fn m(&self) {} fn hidden() {} #[cfg(feature = \"testing\")] pub fn t() {} }", vec!["impl S: const K: u8", "impl S: fn m(&self)"]),
+        ("impl From<u8> for S { fn from(x: u8) -> S { S } }", vec!["impl From<u8> for S", "impl From<u8> for S"]),
+        ("pub use x::{B, y::C}; use z::E; pub mod m {} mod n {} shown!(F);", vec!["a::B: use x::B", "a::C: use x::y::C", "a::m: mod", "a::shown!(F)"]),
+        (
+            "impl BitOr for S { type Output = u8; fn bitor(self, o: S) -> u8 { 0 } }",
+            vec!["impl BitOr for S: type Output = u8", "impl BitOr for S: type Output = u8", "impl BitOr for S", "impl BitOr for S"],
+        ),
+        ("pub type A = Vec<u8>; pub const C: u32 = 1; type Hidden = u8;", vec!["a::A: type = Vec<u8>", "a::C: const u32"]),
+    ] {
+        assert_eq!(lines(source), expected);
+    }
+}

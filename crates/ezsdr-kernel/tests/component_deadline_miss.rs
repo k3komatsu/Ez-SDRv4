@@ -165,6 +165,21 @@ fn rs_32d_a_hot_record_no_decoder_reads_is_kept_under_undecoded() {
 }
 
 #[test]
+fn rs_32d_a_decoder_that_panics_loses_no_body() {
+    fn faulty(bytes: &[u8]) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "second": bytes[1] }))
+    }
+    let plain = EventKind::parse("test.PLAIN").unwrap();
+    let mut kinds = EventKindRegistry::with_kernel_kinds();
+    kinds.register(None, ezsdr_kernel::policy::EventKindDecl { kind: plain.clone(), default: ezsdr_kernel::policy::Reaction::Continue, severity: Severity::Info }).unwrap();
+    kinds.register_hot_decoder(None, &plain, faulty).unwrap();
+    let policy = kinds.compile(&BTreeMap::new()).unwrap();
+    let source = component(0, "a");
+    let events = EventCollector::new(&[(source.clone(), plain.clone())], &kinds.kinds(), 4, &policy).decoding(&kinds);
+    assert_eq!(drained(&events, &[(source.clone(), plain.clone(), &[7]), (source, plain, &[1, 2])]), [serde_json::json!({ "undecoded": [7] }), serde_json::json!({ "second": 2 })]);
+}
+
+#[test]
 fn rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one() {
     fn named(bytes: &[u8]) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!({ "length": bytes.len() }))

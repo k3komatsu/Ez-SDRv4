@@ -159,6 +159,8 @@ impl RunHandle {
         cleanup_failures.extend(self.shared.cleanup_failures.lock().clone());
         cleanup_failures.extend(manifest_failures);
         let termination_host_utc = run.transitions.last().map_or(0, |t| t.host_utc_nanos);
+        // One reading: a clock ended between two would run in one section and have ended in the other.
+        let (domains, sample_clocks) = self.shared.ctx.clocks.snapshot();
         let mut manifest = Manifest {
             version: 1,
             run,
@@ -174,7 +176,7 @@ impl RunHandle {
             components: self.components.clone(),
             inputs: self.inputs.clone(),
             generated_waveforms: crate::manifest::GeneratedWaveformsSection { admitted, kept: sealed.kept, not_kept: sealed.not_kept },
-            clocks: ClocksSection { domains: self.shared.ctx.clocks.domains(), relations, sample_clocks: self.shared.ctx.clocks.sample_clock_records() },
+            clocks: ClocksSection { domains, relations, sample_clocks },
             links,
             events,
             action_log: self.log.entries().to_vec(),

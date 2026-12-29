@@ -55,7 +55,8 @@ impl EventKindDecl {
 }
 
 /// Turns a hot-path record's bytes into the named object its kind's schema describes. The drain
-/// calls it on the control path; the hot path never does (RS-32d).
+/// calls it on the control path; the hot path never does (RS-32d). It computes its answer from the
+/// bytes alone and never waits: the Kernel calls it with its event queues held.
 ///
 /// Rule: RS-32d.
 pub type HotDecoder = fn(&[u8]) -> Result<serde_json::Value, String>;

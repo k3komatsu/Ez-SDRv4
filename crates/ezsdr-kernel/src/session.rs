@@ -298,7 +298,10 @@ impl SessionSpec {
     pub fn from_json(doc: &serde_json::Value) -> Result<SessionSpec, SpecError> {
         crate::spec::check_version(doc, &[1])?;
         crate::spec::check_top_level(doc, SESSION_SPEC_TOP_LEVEL)?;
-        serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })
+        let read = serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })?;
+        static SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        crate::schema::check_types::<SessionSpec>(&SCHEMA, doc)?;
+        Ok(read)
     }
 }
 

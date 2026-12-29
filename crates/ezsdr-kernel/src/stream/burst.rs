@@ -379,7 +379,8 @@ impl BurstTracker {
     /// The late outcome of the open burst, for a burst opened by a time jump in a
     /// block without `START_OF_BURST`. Such a burst has no [`BurstOpen`], but SC-24a
     /// still requires the Provider to evaluate SC-27's policy for it; this is the
-    /// second path SC-29a names for that one field (SC-24a, SC-27, SC-29a).
+    /// second path SC-29a names for that one field (SC-24a, SC-27, SC-29a). When the same block also
+    /// ended that burst, its record is already in the step's `then_ended`: set `late_by` there.
     pub fn set_late(&mut self, late: LateOutcome) {
         if let Some(o) = self.open.as_mut() {
             o.late_by = match late {

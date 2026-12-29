@@ -16,7 +16,6 @@ use ezsdr_kernel::module_api::{
 };
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::policy::EventKindRegistry;
-use ezsdr_kernel::run::StopCause;
 use ezsdr_kernel::spec::{Coercion, Ident, Key, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockRef, ContinuityMap, DataLink, DataLinkDecl, DropCarry, PublishOutcome};
 use ezsdr_kernel::time::{ClockDomain, ClockEstimate, EpochRef, ManualTimeAuthority, Rational, SampleClockHandle, ScheduleHandle, TimeAuthority, TimeError, TimePoint};
@@ -850,7 +849,7 @@ impl Provider for SteppedProvider {
     fn prepare(&mut self, f: &Fragment, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
         self.record(format!("prepare:{}", f.id));
         if let Some(cause) = self.prepare_abort.take() {
-            ctx.actions_out.submit(Action::Abort { cause: StopCause::Abort { message: cause } }).map_err(|violations| ModuleError::rejected(format!("test: Abort refused: {violations:?}")))?;
+            ctx.actions_out.submit(Action::Abort { message: cause }).map_err(|violations| ModuleError::rejected(format!("test: Abort refused: {violations:?}")))?;
         }
         self.time = Some(ctx.time.clone());
         self.clocks = Some(ctx.clocks.clone());
@@ -1853,7 +1852,7 @@ impl Executor for ProbeExecutor {
         self.record(format!("stop:{mode:?}"));
         if mode == StopMode::Orderly {
             if let (Some(message), Some(out)) = (self.abort_in_stop.take(), &self.out) {
-                let _ = out.submit(Action::Abort { cause: StopCause::Abort { message } });
+                let _ = out.submit(Action::Abort { message });
             }
         }
         Ok(())

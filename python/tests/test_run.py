@@ -139,6 +139,7 @@ class RunRequests(unittest.TestCase):
             # The request's own encoding (what `Connection.call` writes) is tried too: nothing is sent, so nothing is spawned.
             "a spec that is not JSON": {"spec": {"x": object()}}, "a NaN in the profile": {"profile": {"x": float("nan")}},
             "a lone surrogate": {"spec": {"x": "\ud800"}},
+            "an integer above 64 bits": {"spec": {"x": [2**64]}}, "an integer below 64 bits": {"spec": {"x": -(2**63) - 1}},
         }
         for what, kwargs in cases.items():
             with self.subTest(what), unittest.mock.patch("ezsdr.session.Connection") as connection:

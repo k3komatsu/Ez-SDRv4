@@ -163,7 +163,7 @@ fn ma_03_no_module_crate_depends_on_another() {
         let expected = expected_normal.get(package_name).unwrap_or_else(|| panic!("unexpected workspace crate {package_name}"));
         assert_eq!(&normal, expected, "{package_name} normal dependencies must match plan/phase2/00-overview.md §5");
         let expected_dev = if package_name == "ezsdr-kernel" {
-            BTreeSet::from(["ezsdr-kernel", "syn"])
+            BTreeSet::from(["ezsdr-kernel", "quote", "syn"])
         } else if package_name == "ezsdr-server" {
             // Its own `test-support` seams (#89's watch) and `ezsdr-sink-capture`'s (the store of a Session, #73), which only its tests enable (plan/phase2/00-overview.md §5).
             BTreeSet::from(["ezsdr-kernel", "ezsdr-server", "ezsdr-sink-capture"])
@@ -188,18 +188,23 @@ fn ma_03_no_module_crate_depends_on_another() {
 }
 
 /// How one package of `cargo metadata` would turn the Kernel's `testing` feature on in a shipped build, which strips `non_exhaustive` from its structs for every
-/// crate of the workspace (OV-12c, OV-20): a feature named on a normal dependency, or a `[features]` entry that forwards or implies it.
+/// crate of the workspace (OV-12c, OV-20): a feature named on a normal or a build dependency, or a `[features]` entry that forwards or implies it.
 fn testing_leaks(package: &serde_json::Value) -> Vec<String> {
     let name = package["name"].as_str().expect("a package name");
     let strings = |value: &serde_json::Value| value.as_array().expect("an array").iter().map(|v| v.as_str().expect("a string").to_owned()).collect::<Vec<_>>();
     let mut out = Vec::new();
+    let mut names = vec!["ezsdr-kernel".to_owned()];
     for dependency in package["dependencies"].as_array().expect("package dependencies") {
-        if dependency["name"] == "ezsdr-kernel" && dependency["kind"].is_null() && !strings(&dependency["features"]).is_empty() {
-            out.push(format!("{name}: a normal dependency on ezsdr-kernel enables a feature"));
+        if dependency["name"] != "ezsdr-kernel" {
+            continue;
+        }
+        names.extend(dependency["rename"].as_str().map(str::to_owned));
+        if dependency["kind"] != "dev" && !strings(&dependency["features"]).is_empty() {
+            out.push(format!("{name}: a shipped dependency on ezsdr-kernel enables a feature"));
         }
     }
     for (feature, values) in package["features"].as_object().expect("a features table") {
-        let forwards = strings(values).iter().any(|v| v.starts_with("ezsdr-kernel") && v.ends_with("/testing"));
+        let forwards = strings(values).iter().any(|v| v.strip_suffix("/testing").is_some_and(|of| names.iter().any(|name| of.trim_end_matches('?') == name)));
         if forwards || (name == "ezsdr-kernel" && strings(values).iter().any(|v| v == "testing")) {
             out.push(format!("{name}: the feature `{feature}` enables ezsdr-kernel/testing"));
         }
@@ -220,6 +225,10 @@ fn ov_12c_no_shipped_build_enables_the_kernel_testing_feature() {
     assert_eq!(testing_leaks(&package("a", None, &[], serde_json::json!({ "x": ["ezsdr-kernel/testing"] }))).len(), 1);
     assert_eq!(testing_leaks(&package("a", None, &[], serde_json::json!({ "x": ["ezsdr-kernel?/testing"] }))).len(), 1);
     assert_eq!(testing_leaks(&package("ezsdr-kernel", Some("dev"), &["testing"], serde_json::json!({ "default": ["testing"] }))).len(), 1);
+    assert_eq!(testing_leaks(&package("a", Some("build"), &["testing"], serde_json::json!({}))).len(), 1);
+    let mut renamed = package("a", None, &[], serde_json::json!({ "x": ["k/testing"] }));
+    renamed["dependencies"][0]["rename"] = serde_json::json!("k");
+    assert_eq!(testing_leaks(&renamed).len(), 1);
     assert!(testing_leaks(&package("a", Some("dev"), &["testing"], serde_json::json!({ "uhd": ["ezsdr-radio-uhd/uhd"] }))).is_empty());
 }
 

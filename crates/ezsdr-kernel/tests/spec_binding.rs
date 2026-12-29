@@ -222,6 +222,59 @@ fn sb_09_unknown_top_level_field_refused() {
 }
 
 #[test]
+fn sb_09_a_document_has_the_types_its_schema_gives() {
+    // serde alone reads a list as a struct's members in order, and `{"word": null}` as the word.
+    let refused = |doc: serde_json::Value| ExperimentSpec::from_json(&doc).expect_err("refused").to_string();
+    assert_eq!(refused(serde_json::json!({ "version": 1, "graph": [{}, []] })), "OV-10: /graph is not of type \"object\", which the schema asks for");
+    let mut spec = serde_json::to_value(minimal_spec()).unwrap();
+    assert!(ExperimentSpec::from_json(&spec).is_ok());
+    spec["resources"]["radio"]["requires"]["test.count"] = serde_json::json!(["eq", 2]);
+    assert!(refused(spec.clone()).contains("/resources/radio/requires/test.count"));
+    spec["resources"]["radio"] = serde_json::json!(["test.device", {}]);
+    assert!(refused(spec).contains("/resources/radio"));
+    let profile = serde_json::json!({ "version": 1, "bindings": { "radio": { "module": ["ezsdr.test.provider", null] } }, "authority": "radio" });
+    let told = BindingProfile::from_json(&profile).expect_err("refused").to_string();
+    assert!(told.starts_with("OV-10: /bindings/radio/module"), "{told}");
+    let mut spec = serde_json::to_value(minimal_spec()).unwrap();
+    spec["resources"]["radio"]["requires"]["test.count"] = serde_json::json!({ "kind": "eq", "value": 2 });
+    assert!(ExperimentSpec::from_json(&spec).is_ok());
+    spec["resources"]["radio"]["requires"]["test.count"] = serde_json::json!({ "kind": "range", "max": [] });
+    // A scalar's own reader refuses this one, before the types are checked.
+    assert!(refused(spec).contains("invalid type: sequence"));
+    let session = serde_json::json!({ "version": 1, "graph": [{}, []] });
+    assert!(ezsdr_kernel::session::SessionSpec::from_json(&session).expect_err("refused").to_string().starts_with("OV-10: /graph"));
+    // What the schema leaves open stays open.
+    let open = serde_json::json!({ "version": 1, "extensions": { "lab.notes": [1, [2, null]] } });
+    assert!(ExperimentSpec::from_json(&open).is_ok());
+}
+
+#[test]
+fn sb_30_a_check_that_panics_refuses() {
+    use ezsdr_kernel::binding::{AdmissionCheck, AdmissionCheckRegistry, CheckStage, Violation};
+    use ezsdr_kernel::spec::Namespace;
+    use std::collections::BTreeMap;
+    type Values = BTreeMap<ezsdr_kernel::spec::Ident, BTreeMap<ezsdr_kernel::spec::Key, Value>>;
+    struct Panics(Namespace);
+    impl AdmissionCheck for Panics {
+        fn section(&self) -> &Namespace {
+            &self.0
+        }
+        fn stages(&self) -> &[CheckStage] {
+            &[CheckStage::Runtime]
+        }
+        fn check(&self, _: &serde_json::Value, _: &Values, _: &Values, _: CheckStage) -> Vec<Violation> {
+            panic!("a check's own fault")
+        }
+    }
+    let name = Namespace::parse("test.panics").unwrap();
+    let mut checks = AdmissionCheckRegistry::new();
+    checks.register(std::sync::Arc::new(Panics(name.clone())));
+    let environment = BTreeMap::from([(name.clone(), serde_json::json!({}))]);
+    let found = checks.run(&environment, &Values::new(), &Values::new(), CheckStage::Runtime);
+    assert_eq!(found.iter().map(|v| (&v.check, v.reason.as_str())).collect::<Vec<_>>(), [(&name, "SB-30: the check panicked, so the values are not known to be allowed")]);
+}
+
+#[test]
 fn sb_09_inputs_is_a_top_level_field() {
     // SB-20a (Phase 5, KE-1): `inputs` joins the closed top-level set; its entries are
     // `InputRef`s, refused by the deserialiser when they are not, and absent is empty.
@@ -630,6 +683,8 @@ fn sb_06_constraint_match_table() {
     assert_eq!(satisfies(&Constraint::Eq { value: Scalar::from(5) }, &any), Ok(false));
 
     let r = Constraint::Range { min: Some(Scalar::from(3)), max: Some(Scalar::from(5)) };
+    let inverted = CapabilityValue::Range { min: Scalar::from(8), max: Scalar::from(2) };
+    assert_eq!(satisfies(&Constraint::Range { min: Some(Scalar::from(0)), max: Some(Scalar::from(10)) }, &inverted), Ok(false), "a declared range in the wrong order holds nothing");
     assert_eq!(satisfies(&r, &one), Ok(true));
     assert_eq!(satisfies(&r, &range), Ok(true), "overlapping ranges");
     assert_eq!(satisfies(&r, &any), Ok(true));
@@ -3466,6 +3521,23 @@ fn sb_04_a_number_is_finite() {
     }
     assert_eq!(Finite::new(1.5).map(Finite::get), Some(1.5));
     assert_eq!(Value::num(-0.0), Some(Value::Scalar(Scalar::try_from(0.0).unwrap())));
+}
+
+#[test]
+fn sb_04_an_integer_a_value_cannot_hold_is_refused() {
+    let read = |text: &str| serde_json::from_str::<Value>(text).map_err(|e| e.to_string());
+    assert_eq!(read("9223372036854775807"), Ok(Value::from(i64::MAX)));
+    assert_eq!(read("-9223372036854775808"), Ok(Value::from(i64::MIN)));
+    assert_eq!(read("1e19"), Ok(Value::num(1e19).unwrap()), "a float as large is a float");
+    for text in ["9223372036854775808", "18446744073709551615", "[1, 9223372036854775808]", r#"{"a": 9223372036854775808}"#] {
+        let refused = read(text).expect_err(text);
+        assert!(refused.contains("is above 9223372036854775807, the largest one a value holds"), "{text}: {refused}");
+    }
+    assert!(serde_json::from_str::<Scalar>("9223372036854775808").is_err());
+    // Read out of a buffered document too, as an internally tagged one is (OV-13).
+    let action = r#"{"kind": "command", "target": {"kind": "resource", "resource": "radio"}, "ns": "test", "verb": "v", "params": {"test.seed": 9223372036854775808}, "at": null}"#;
+    let refused = serde_json::from_str::<ezsdr_kernel::event::Action>(action).expect_err("refused").to_string();
+    assert!(refused.contains("the largest one a value holds"), "{refused}");
 }
 
 #[test]

@@ -252,18 +252,18 @@
           "additionalProperties": false,
           "description": "End the Run immediately (RS-49).",
           "properties": {
-            "cause": {
-              "$ref": "#/$defs/StopCause",
-              "description": "Why (RS-3)."
-            },
             "kind": {
               "const": "abort",
+              "type": "string"
+            },
+            "message": {
+              "description": "Why, uninterpreted: the Run ends `Stopped { abort { message } }` (RS-3).",
               "type": "string"
             }
           },
           "required": [
             "kind",
-            "cause"
+            "message"
           ],
           "type": "object"
         }
@@ -643,77 +643,6 @@
           "const": "fatal",
           "description": "The Run cannot continue.",
           "type": "string"
-        }
-      ]
-    },
-    "StopCause": {
-      "description": "Why a Run stopped (RS-3, RS-26, KC-36).",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "The client asked (RS-3).",
-          "properties": {
-            "kind": {
-              "const": "client",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The client went away (spec 06 KC-36).",
-          "properties": {
-            "kind": {
-              "const": "client_disconnect",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "The Policy table reacted to an event (RS-26).",
-          "properties": {
-            "event": {
-              "$ref": "#/$defs/EventKind",
-              "description": "Which event kind triggered it."
-            },
-            "kind": {
-              "const": "policy",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "event"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Something aborted the Run (RS-9).",
-          "properties": {
-            "kind": {
-              "const": "abort",
-              "type": "string"
-            },
-            "message": {
-              "description": "Why, uninterpreted.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "message"
-          ],
-          "type": "object"
         }
       ]
     },

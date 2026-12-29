@@ -422,6 +422,10 @@ impl ClockRegistry {
     /// [`RATIO_TERM_CAP`], and `Stopped` when the domain is already ended: [`end`](Self::end)
     /// is the only way to end one (TM-3, TM-11, TM-12).
     pub fn register(&self, domain: ClockDomain) -> Result<(), TimeError> {
+        Self::insert(&mut self.write(), domain)
+    }
+
+    fn insert(inner: &mut Inner, domain: ClockDomain) -> Result<(), TimeError> {
         if domain.ended_at.is_some() {
             return Err(TimeError::Stopped);
         }
@@ -429,7 +433,6 @@ impl ClockRegistry {
             // TM-11: the top id is reserved as the allocation-exhaustion sentinel.
             return Err(TimeError::LimitExceeded);
         }
-        let mut inner = self.write();
         if inner.domains.contains_key(&domain.id) {
             return Err(TimeError::DuplicateDomain { id: domain.id });
         }
@@ -552,9 +555,10 @@ impl ClockRegistry {
     }
 
     fn register_record(&self, handle: &SampleClockHandle, origin: i64, estimate: Option<ClockEstimate>) -> Result<ClockDomainId, TimeError> {
-        self.register(ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;
-        let nominal_rate = self.nominal_rate(handle.id)?;
+        // One hold of the lock: an `end` between the domain and its record would leave the record running (TM-12, TM-13d).
         let mut inner = self.write();
+        Self::insert(&mut inner, ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;
+        let nominal_rate = Self::rate_in(&inner, handle.id)?;
         let position = inner.records.len();
         inner.records.push(SampleClockRecord {
             owner: handle.owner.clone(),
@@ -577,6 +581,12 @@ impl ClockRegistry {
         inner.records.get(position).cloned()
     }
 
+    /// [`domains`](Self::domains) and [`sample_clock_records`](Self::sample_clock_records) of one instant, for the Manifest (KC-45).
+    pub(crate) fn snapshot(&self) -> (Vec<ClockDomain>, Vec<SampleClockRecord>) {
+        let inner = self.read();
+        (inner.domains.values().cloned().collect(), inner.records.clone())
+    }
+
     /// Every SampleClock the registry has seen, in registration order (TM-13d).
     pub fn sample_clock_records(&self) -> Vec<SampleClockRecord> {
         self.read().records.clone()
@@ -585,7 +595,10 @@ impl ClockRegistry {
     /// Ticks per second. A `Derived` domain's rate is its root's divided by
     /// `root_ticks_per_tick` (TM-10).
     pub fn nominal_rate(&self, id: ClockDomainId) -> Result<Rational, TimeError> {
-        let inner = self.read();
+        Self::rate_in(&self.read(), id)
+    }
+
+    fn rate_in(inner: &Inner, id: ClockDomainId) -> Result<Rational, TimeError> {
         let domain = inner.domains.get(&id).ok_or(TimeError::UnknownDomain { id })?;
         match &domain.kind {
             ClockDomainKind::Root { tick_rate, .. } => Ok(*tick_rate),

@@ -4806,7 +4806,7 @@ fn ea_10e_a_receive_replay_feed_is_lengthened() {
     });
     assert_eq!(refusals[0].kind, refusals[1].kind);
     assert!(format!("{:?}", refusals[0]).contains("SB-17"), "{:?}", refusals[0]);
-    // A binding or a feed written as an array parses, but cannot be lengthened: refused with the capacity, not a panic; one long enough connects.
+    // A feed written as an array of its members is no feed (SB-9), whatever its capacity.
     let connect = |profile| {
         let mut server = greeted(&temp.0);
         let request = Request::Connect { profile: Some(profile), initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None };
@@ -4819,12 +4819,11 @@ fn ea_10e_a_receive_replay_feed_is_lengthened() {
         profile["bindings"]["rec"]["feed"] = json!([feed["port"], feed["policy"], feed["capacity"]]);
         profile
     };
-    let (_server, reply) = connect(as_array(64));
-    let error = err(reply);
-    assert_eq!(error.kind, ErrorKind::Refused);
-    assert!(error.message.starts_with("EA-10e: rec:") && error.message.contains("capacity of 264"), "{error:?}");
-    let (_server, reply) = connect(as_array(300));
-    ok(reply);
+    for capacity in [64, 300] {
+        let (_server, reply) = connect(as_array(capacity));
+        let error = err(reply);
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Refused, "OV-10: /bindings/rec/feed is not of type \"object\", which the schema asks for"));
+    }
     // A feed whose port is not one of the radio's receive ports is left alone: the connect fails at plan, and the binding it records keeps 64.
     let profile = feed_profile(&temp.0, json!({ "rx_replay": true, "link_gbps": [10] }), 64, "tx0");
     let mut server = greeted(&temp.0);

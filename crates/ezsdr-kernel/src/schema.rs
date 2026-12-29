@@ -116,6 +116,68 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     out
 }
 
+/// Refuses a document whose JSON has another type somewhere than `T`'s schema gives there. `serde` alone reads a list as a struct's members in order
+/// and `{"stop": null}` as the word `stop`, which the schema, the contract, refuses. Run it on a document `T` has been read from: it checks types,
+/// fixed words and the members' schemas, and leaves the rest to `T`.
+///
+/// Rule: OV-10, SB-9.
+pub(crate) fn check_types<T: JsonSchema>(schema: &std::sync::OnceLock<serde_json::Value>, doc: &serde_json::Value) -> Result<(), crate::spec::SpecError> {
+    let root = schema.get_or_init(schema_of::<T>);
+    match misfit(root, root, doc, "") {
+        None => Ok(()),
+        Some((at, wanted)) => Err(crate::spec::SpecError::Structural { reason: format!("OV-10: {at} is not {wanted}, which the schema asks for") }),
+    }
+}
+
+/// The place in `value` and the type wanted there, where `value` does not fit `schema`.
+fn misfit(root: &serde_json::Value, schema: &serde_json::Value, value: &serde_json::Value, at: &str) -> Option<(String, String)> {
+    use serde_json::Value;
+    let Value::Object(schema) = schema else {
+        return (schema == &Value::Bool(false)).then(|| (at.to_owned(), "absent".to_owned()));
+    };
+    if let Some(name) = schema.get("$ref").and_then(Value::as_str) {
+        let target = root.pointer(name.trim_start_matches('#')).expect("a generated schema refers within itself");
+        if let Some(found) = misfit(root, target, value, at) {
+            return Some(found);
+        }
+    }
+    if let Some(wanted) = schema.get("type") {
+        let is = |name: &Value| match name.as_str() {
+            Some("null") => value.is_null(),
+            Some("boolean") => value.is_boolean(),
+            Some("integer" | "number") => value.is_number(),
+            Some("string") => value.is_string(),
+            Some("array") => value.is_array(),
+            _ => value.is_object(),
+        };
+        if !wanted.as_array().map_or_else(|| is(wanted), |names| names.iter().any(is)) {
+            return Some((at.to_owned(), format!("of type {wanted}")));
+        }
+    }
+    if let Some(wanted) = schema.get("const").filter(|wanted| *wanted != value) {
+        return Some((at.to_owned(), wanted.to_string()));
+    }
+    for alternatives in ["anyOf", "oneOf"].iter().filter_map(|name| schema.get(*name)?.as_array()) {
+        let found: Option<Vec<_>> = alternatives.iter().map(|schema| misfit(root, schema, value, at)).collect();
+        // Every alternative refuses it. One refused for its type says more than one that knows no such member, and that one more than one whose fixed word differs; then the one that read furthest, the first of equals.
+        let says = |(at, wanted): &(String, String)| (if wanted.starts_with("of type") { 2 } else { u8::from(wanted == "absent") }, at.matches('/').count());
+        if let Some(found) = found.and_then(|found| found.into_iter().rev().max_by_key(says)) {
+            return Some(found);
+        }
+    }
+    match value {
+        Value::Object(members) => members.iter().find_map(|(name, value)| {
+            let schema = schema.get("properties").and_then(|known| known.get(name)).or_else(|| schema.get("additionalProperties"))?;
+            misfit(root, schema, value, &format!("{at}/{name}"))
+        }),
+        Value::Array(items) => {
+            let schema = schema.get("items")?;
+            items.iter().enumerate().find_map(|(i, value)| misfit(root, schema, value, &format!("{at}/{i}")))
+        }
+        _ => None,
+    }
+}
+
 /// The committed form of a schema: pretty-printed JSON with a trailing newline, so
 /// that a diff is readable and `schema_freeze`'s byte comparison is stable (OV-10).
 pub fn render(schema: &serde_json::Value) -> String {
@@ -164,5 +226,27 @@ fn strip_annotations(schema: &mut serde_json::Value) {
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(strip_annotations),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn ov_10_the_alternative_with_the_documents_own_word_is_judged() {
+        // `b` takes a list where `a` takes an object: a list under the word `a` fits neither.
+        let of = |word: &str, x: &str| json!({ "type": "object", "properties": { "kind": { "const": word }, "x": { "type": x } }, "additionalProperties": false });
+        let schema = json!({ "oneOf": [of("a", "object"), of("b", "array")] });
+        let at = |doc: serde_json::Value| misfit(&schema, &schema, &doc, "").map(|(at, _)| at);
+        assert_eq!(at(json!({ "kind": "a", "x": {} })), None);
+        assert_eq!(at(json!({ "kind": "b", "x": [] })), None);
+        assert_eq!(at(json!({ "kind": "a", "x": [] })).as_deref(), Some("/x"));
+        // `kind` sorts after `c`, which only the second alternative knows.
+        let schema = json!({ "oneOf": [of("a", "object"), { "type": "object", "properties": { "kind": { "const": "b" }, "c": { "type": "object" } }, "additionalProperties": false }] });
+        assert_eq!(misfit(&schema, &schema, &json!({ "kind": "b", "c": [] }), ""), Some(("/c".to_owned(), "of type \"object\"".to_owned())));
+        assert_eq!(at(json!({ "kind": "b", "y": 1 })).as_deref(), Some("/y"));
+        assert_eq!(at(json!({ "kind": "c", "x": {} })).as_deref(), Some("/kind"));
     }
 }

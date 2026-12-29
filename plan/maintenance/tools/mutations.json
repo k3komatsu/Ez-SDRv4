@@ -1553,8 +1553,8 @@
   "id": "J153",
   "name": "item 1a (TM-11): ClockRegistry::register accepts a domain already ended",
   "file": "crates/ezsdr-kernel/src/time/domain.rs",
-  "old": "    pub fn register(&self, domain: ClockDomain) -> Result<(), TimeError> {\n        if domain.ended_at.is_some() {",
-  "new": "    pub fn register(&self, domain: ClockDomain) -> Result<(), TimeError> {\n        if false {",
+  "old": "    fn insert(inner: &mut Inner, domain: ClockDomain) -> Result<(), TimeError> {\n        if domain.ended_at.is_some() {",
+  "new": "    fn insert(inner: &mut Inner, domain: ClockDomain) -> Result<(), TimeError> {\n        if false {",
   "crate": "ezsdr-kernel",
   "test_bin": "time_model",
   "filter": "tm_12_register_refuses_an_ended_domain"
@@ -2201,6 +2201,174 @@
   "filter": "sc_29a_a_time_jump_takes_the_requested_target_of_its_own_open_only",
   "old": "self.begin(t, end, h.len, open.unwrap_or_default());\n                let then_ended",
   "new": "self.begin(t, end, h.len, BurstOpen::default());\n                let then_ended"
+ },
+ {
+  "id": "FZR-1",
+  "name": "an integer above i64 becomes a float again",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "i64::try_from(x).map(|x| Value::Scalar(Scalar::Int(x))).map_err(",
+  "new": "i64::try_from(x).map(|x| Value::Scalar(Scalar::Int(x))).or_else(|_| Value::num(x as f64).ok_or(())).map_err(",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_04_an_integer_a_value_cannot_hold_is_refused"
+ },
+ {
+  "id": "FZR-2",
+  "name": "the hash keeps Rust's digit at a tie",
+  "file": "crates/ezsdr-kernel/src/hash.rs",
+  "old": "if even.parse() == Ok(x.abs()) { even } else { shortest }",
+  "new": "if even.parse() == Ok(x.abs()) { shortest } else { even }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "hashing",
+  "filter": "ov_15_a_tie_between_two_shortest_decimals_takes_the_even_digit"
+ },
+ {
+  "id": "FZR-3",
+  "name": "the hash takes the nearest decimal though it reads back as another number",
+  "file": "crates/ezsdr-kernel/src/hash.rs",
+  "old": "if even.parse() == Ok(x.abs()) { even } else { shortest }",
+  "new": "if !even.is_empty() { even } else { shortest }",
+  "crate": "ezsdr-kernel",
+  "test_bin": "hashing",
+  "filter": "ov_15_a_tie_between_two_shortest_decimals_takes_the_even_digit"
+ },
+ {
+  "id": "FZR-4",
+  "name": "a Spec's JSON types are not checked",
+  "file": "crates/ezsdr-kernel/src/spec.rs",
+  "old": "        crate::schema::check_types::<ExperimentSpec>(&SCHEMA, doc)?;\n",
+  "new": "        let _ = &SCHEMA;\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_09_a_document_has_the_types_its_schema_gives"
+ },
+ {
+  "id": "FZR-5",
+  "name": "a profile's JSON types are not checked",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "        crate::schema::check_types::<BindingProfile>(&SCHEMA, doc)?;\n",
+  "new": "        let _ = &SCHEMA;\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_09_a_document_has_the_types_its_schema_gives"
+ },
+ {
+  "id": "FZR-6",
+  "name": "a Manifest's JSON types are not checked",
+  "file": "crates/ezsdr-kernel/src/manifest.rs",
+  "old": "        crate::schema::check_types::<Manifest>(&SCHEMA, doc)?;\n",
+  "new": "        let _ = &SCHEMA;\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "run_session",
+  "filter": "rs_38_a_manifest_has_the_types_its_schema_gives"
+ },
+ {
+  "id": "FZR-7",
+  "name": "a decoder's panic escapes",
+  "file": "crates/ezsdr-kernel/src/event.rs",
+  "old": "std::panic::catch_unwind(|| decode(bytes)).ok()?.ok()",
+  "new": "decode(bytes).ok()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "component_deadline_miss",
+  "filter": "rs_32d_a_decoder_that_panics_loses_no_body"
+ },
+ {
+  "id": "FZR-8",
+  "name": "a panicking check admits",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "out.extend(found.unwrap_or_else(|_| {\n                    vec![Violation { check: name.clone(), key: None, requested: None, reason: \"SB-30: the check panicked, so the values are not known to be allowed\".to_owned() }]\n                }));",
+  "new": "out.extend(found.unwrap_or_default());",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_30_a_check_that_panics_refuses"
+ },
+ {
+  "id": "FZR-9",
+  "name": "an inverted declared range overlaps",
+  "file": "crates/ezsdr-kernel/src/binding.rs",
+  "old": "let declared = cmp(cmin, cmax)? != Greater;",
+  "new": "let declared = cmp(cmin, cmax).is_ok();",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_06_constraint_match_table"
+ },
+ {
+  "id": "FZR-10",
+  "name": "a clock and its record appear apart",
+  "file": "crates/ezsdr-kernel/src/time/domain.rs",
+  "old": "        let mut inner = self.write();\n        Self::insert(&mut inner, ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;",
+  "new": "        Self::insert(&mut self.write(), ClockDomain::derived(handle.id, handle.root, handle.root_ticks_per_tick, origin))?;\n        let mut inner = self.write();",
+  "crate": "ezsdr-kernel",
+  "test_bin": "time_model",
+  "filter": "tm_12_a_clock_ended_as_it_is_registered_is_ended_in_its_record"
+ },
+ {
+  "id": "FZR-11",
+  "name": "a refused entry is not followed by the round and the settling",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "    let (entry, end) = admit_entry(run, now, action, waveform);\n",
+  "new": "    let (entry, end) = admit_entry(run, now, action, waveform);\n    if matches!(entry.outcome, Outcome::Rejected { .. }) {\n        return entry;\n    }\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_28_a_refused_entry_settles_an_end_requested_before_it"
+ },
+ {
+  "id": "FZR-12",
+  "name": "the client sends an integer the server would round",
+  "file": "python/ezsdr/_client.py",
+  "old": "    _check_integers(request)\n",
+  "new": "",
+  "python": "test_run.RunRequests.test_bad_arguments_raise_before_any_server_starts"
+ },
+ {
+  "id": "FZR-13",
+  "name": "an alternative whose fixed word differs still fits",
+  "file": "crates/ezsdr-kernel/src/schema.rs",
+  "old": "filter(|wanted| *wanted != value)",
+  "new": "filter(|_| false)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "ov_10_the_alternative_with_the_documents_own_word_is_judged"
+ },
+ {
+  "id": "FZR-14",
+  "name": "a session_spec's JSON types are not checked",
+  "file": "crates/ezsdr-kernel/src/session.rs",
+  "old": "        crate::schema::check_types::<SessionSpec>(&SCHEMA, doc)?;\n",
+  "new": "        let _ = &SCHEMA;\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "spec_binding",
+  "filter": "sb_09_a_document_has_the_types_its_schema_gives"
+ },
+ {
+  "id": "FZR-15",
+  "name": "a refused child leaves a requested end pending",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "vec![violation(\"ezsdr.run_child\", reason)]);\n            run.settle();\n",
+  "new": "vec![violation(\"ezsdr.run_child\", reason)]);\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_29_a_refused_child_settles_an_end_requested_before_it"
+ },
+ {
+  "id": "FZR-16",
+  "name": "no round after a refused entry",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "    } else {\n        super::stepping::round(&run.shared, now, false);\n    }\n    run.settle();\n    entry\n",
+  "new": "    } else if !matches!(entry.outcome, Outcome::Rejected { .. }) {\n        super::stepping::round(&run.shared, now, false);\n    }\n    run.settle();\n    entry\n",
+  "crate": "ezsdr-kernel",
+  "test_bin": "coordinator",
+  "filter": "kc_28_a_refused_entry_is_followed_by_a_round"
+ },
+ {
+  "id": "FZR-17",
+  "name": "a type refusal is named as another alternative's word",
+  "file": "crates/ezsdr-kernel/src/schema.rs",
+  "old": "(if wanted.starts_with(\"of type\") { 2 } else { u8::from(wanted == \"absent\") }, at",
+  "new": "(u8::from(wanted.starts_with(\"of type\") || wanted == \"absent\"), at",
+  "crate": "ezsdr-kernel",
+  "test_bin": "lib",
+  "filter": "ov_10_the_alternative_with_the_documents_own_word_is_judged"
  },
  {
   "id": "SPR-1",
@@ -3488,8 +3656,8 @@
   "id": "T14",
   "name": "KC-28: a Spec Run admits a Session Action through `submit`",
   "file": "crates/ezsdr-kernel/src/coordinator/mod.rs",
-  "old": "        if self.kind() == RunKind::Spec {\n            return Err(RunHandleError::NotSession);\n        }\n        pipeline::submit(self, action, waveform)",
-  "new": "        pipeline::submit(self, action, waveform)",
+  "old": "        if self.kind() == RunKind::Spec {\n            return Err(RunHandleError::NotSession);\n        }\n        Ok(pipeline::submit(self, action, waveform))",
+  "new": "        Ok(pipeline::submit(self, action, waveform))",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kc_28_submit_on_a_spec_run_is_not_session"
@@ -66526,8 +66694,8 @@
   "id": "NL12",
   "name": "RS-38: the server program names no build",
   "file": "crates/ezsdr-server/src/process.rs",
-  "old": "config.build = Some(BuildInfo {",
-  "new": "let _ = Some(BuildInfo {",
+  "old": "config.build = Some(build);",
+  "new": "let _ = Some(build);",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "rs_38_the_shipped_server"

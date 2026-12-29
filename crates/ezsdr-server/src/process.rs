@@ -96,12 +96,10 @@ pub fn run_process(program: &str, args: impl Iterator<Item = String>, implementa
     // The lab server's own default profile (EA-9, VE-5); the library's `Config` reads no environment.
     config.default_profile = std::env::var_os("EZSDR_PROFILE").filter(|path| !path.is_empty()).map(PathBuf::from);
     // RS-38: `revision` and `modified` come from `build.rs`; the version is this library's, which every server binary is built with.
-    config.build = Some(BuildInfo {
-        program: program.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        revision: option_env!("EZSDR_GIT_REVISION").map(str::to_owned),
-        modified: option_env!("EZSDR_GIT_MODIFIED").map(|modified| modified == "true"),
-    });
+    let mut build = BuildInfo::new(program.to_owned(), env!("CARGO_PKG_VERSION").to_owned());
+    build.revision = option_env!("EZSDR_GIT_REVISION").map(str::to_owned);
+    build.modified = option_env!("EZSDR_GIT_MODIFIED").map(|modified| modified == "true");
+    config.build = Some(build);
     let after = match std::env::var("EZSDR_SERVER_FAILSTOP_SECS") {
         Ok(secs) => match secs.parse() {
             Ok(secs) => Duration::from_secs(secs),

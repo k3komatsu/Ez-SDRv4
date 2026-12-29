@@ -22,7 +22,7 @@
       "type": "object"
     },
     "GapCause": {
-      "description": "What the **stream** lost or, for `Omitted`, left out on purpose. A closed, derived set (SC-31, decision S16).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
+      "description": "What the **stream** lost or, for `Omitted`, left out on purpose. A derived set, which a minor may extend (SC-31, decision S16, OV-12c).\n\nWhat the **link** lost is the separate `link_dropped` count, not a cause, so a\ndevice overflow inside an interval that also lost a block to the link is still\nreported as `OverflowRestart` with its sample count, beside a link-drop count of\none. Collapsing the two into a single cause loses the device's own diagnosis.",
       "oneOf": [
         {
           "additionalProperties": false,

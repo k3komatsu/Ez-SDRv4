@@ -26,9 +26,8 @@ pub enum Direction {
 
 /// Bit `c` set means channel `c` is valid in this block.
 ///
-/// Ceiling: 64 channels per stream, a deliberate limit (decision S1). The inner
-/// field is crate-private so that widening it stays an in-memory change with no
-/// schema impact and no public-API break, which decision S1 promises.
+/// Ceiling: 64 channels per stream, a deliberate limit (decision S1). A wider mask keeps
+/// `from_bits` and `bits` for the first 64 channels and adds functions beside them.
 ///
 /// Rule: SC-14.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -60,9 +59,8 @@ impl ChannelMask {
 /// an Executor mapping input blocks to output blocks one-to-one can propagate
 /// flags unchanged by default (SC-17, decision S17).
 ///
-/// The inner field is crate-private: the bit positions are public through the
-/// constants, and the width is not, so widening it is not a public-API break
-/// (decision S1).
+/// The bit positions are public through the constants. More than 16 flags keep
+/// `from_bits` and `bits` for the first 16 and add functions beside them (decision S1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct BlockFlags(pub(crate) u16);
 

@@ -135,7 +135,7 @@
   "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
   "old": "\"RS-25a: a child Run is created with `run_child`, which carries its documents and Modules\"",
   "new": "\"RS-25a: child Runs are Phase 6's\"",
-  "scope": "fn submit(run",
+  "scope": "fn admit_entry(",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kf_03_run_child_is_a_session_verb"
@@ -378,8 +378,8 @@
   "id": "G07",
   "name": "RS-25a every checked section binds the child",
   "file": "crates/ezsdr-kernel/src/binding.rs",
-  "old": ".filter(|check| check.stages().contains(&CheckStage::Runtime))",
-  "new": ".filter(|check| !check.stages().is_empty())",
+  "old": ".filter(|(_, stages, _)| stages.contains(&CheckStage::Runtime))",
+  "new": ".filter(|(_, stages, _)| !stages.is_empty())",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kf_03_rs_25a_refusals"
@@ -558,8 +558,8 @@
   "id": "G22",
   "name": "RS-25a prepare-stage sections bound",
   "file": "crates/ezsdr-kernel/src/binding.rs",
-  "old": ".filter(|check| check.stages().contains(&CheckStage::Runtime))",
-  "new": ".filter(|check| check.stages().contains(&CheckStage::Runtime) || check.stages().contains(&CheckStage::Prepare))",
+  "old": ".filter(|(_, stages, _)| stages.contains(&CheckStage::Runtime))",
+  "new": ".filter(|(_, stages, _)| stages.contains(&CheckStage::Runtime) || stages.contains(&CheckStage::Prepare))",
   "crate": "ezsdr-kernel",
   "test_bin": "coordinator",
   "filter": "kf_03_rs_25a_refusals"

@@ -11,7 +11,7 @@ use super::{BlockFlags, BlockHeader, DropCarry, StreamError};
 use crate::id::ClockDomainId;
 use crate::time::{Duration, TimeError, TimePoint};
 
-/// What the **stream** lost or, for `Omitted`, left out on purpose. A closed, derived set (SC-31, decision S16).
+/// What the **stream** lost or, for `Omitted`, left out on purpose. A derived set, which a minor may extend (SC-31, decision S16, OV-12c).
 ///
 /// What the **link** lost is the separate `link_dropped` count, not a cause, so a
 /// device overflow inside an interval that also lost a block to the link is still

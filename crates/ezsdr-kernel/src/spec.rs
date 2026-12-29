@@ -170,7 +170,7 @@ impl<'de> Deserialize<'de> for Finite {
 /// two-field object wrapping it.
 ///
 /// Rule: SB-4, SB-6, SC-2.
-#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Scalar {
     /// A boolean.
@@ -191,7 +191,7 @@ pub enum Scalar {
 /// that Vision §9 rejects.
 ///
 /// Rule: SB-4.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Value {
     /// A scalar.
@@ -200,6 +200,68 @@ pub enum Value {
     List(Vec<Scalar>),
     /// A map of scalars. A key is any string: the Kernel imposes no grammar on it (SB-4).
     Map(BTreeMap<String, Scalar>),
+}
+
+/// Reads a `Scalar`, and with `nested` a `Value`. By hand: `untagged` would take an integer that `Int` cannot hold as the nearest float (SB-4).
+struct ValueVisitor {
+    nested: bool,
+}
+
+impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.nested { "a boolean, a number, a string, or a list or map of them" } else { "a boolean, a number or a string" })
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, x: bool) -> Result<Value, E> {
+        Ok(Value::Scalar(Scalar::Bool(x)))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, x: i64) -> Result<Value, E> {
+        Ok(Value::Scalar(Scalar::Int(x)))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, x: u64) -> Result<Value, E> {
+        i64::try_from(x).map(|x| Value::Scalar(Scalar::Int(x))).map_err(|_| E::custom(format_args!("SB-4: the integer {x} is above {}, the largest one a value holds", i64::MAX)))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, x: f64) -> Result<Value, E> {
+        Value::num(x).ok_or_else(|| E::custom("SB-4: a number must be finite"))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, x: &str) -> Result<Value, E> {
+        Ok(Value::Scalar(Scalar::Str(x.to_owned())))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, list: A) -> Result<Value, A::Error> {
+        if !self.nested {
+            return Err(serde::de::Error::invalid_type(serde::de::Unexpected::Seq, &self));
+        }
+        Vec::deserialize(serde::de::value::SeqAccessDeserializer::new(list)).map(Value::List)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Value, A::Error> {
+        if !self.nested {
+            return Err(serde::de::Error::invalid_type(serde::de::Unexpected::Map, &self));
+        }
+        BTreeMap::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Value::Map)
+    }
+}
+
+impl<'de> Deserialize<'de> for Scalar {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match d.deserialize_any(ValueVisitor { nested: false })? {
+            Value::Scalar(scalar) => Ok(scalar),
+            Value::List(_) | Value::Map(_) => unreachable!("only a nested visitor builds one"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(ValueVisitor { nested: true })
+    }
 }
 
 /// The declared shape of a key's value (SB-2, MA-34).
@@ -1056,7 +1118,10 @@ impl ExperimentSpec {
     pub fn from_json(doc: &serde_json::Value) -> Result<ExperimentSpec, SpecError> {
         check_version(doc, &[1])?;
         check_top_level(doc, SPEC_TOP_LEVEL)?;
-        serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })
+        let read = serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-9: {e}") })?;
+        static SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        crate::schema::check_types::<ExperimentSpec>(&SCHEMA, doc)?;
+        Ok(read)
     }
 
     /// Refuses a key whose owner is not a Vocabulary this Spec declares in `requirements`,

@@ -1,0 +1,2813 @@
+# OV-12c: what outside code compiles against. After the freeze a line that goes or changes is a Kernel major, and so is a new `(required)` one of a trait that was there; any other new line is a minor's. Rewrite with EZSDR_UPDATE_SURFACE=1.
+binding: mod
+binding::AdmissionCheck: trait: Send + Sync
+binding::AdmissionCheck::fn check(&self, section: &serde_json::Value, effective: &BTreeMap<Ident, BTreeMap<Key, Value>>, proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>, stage: CheckStage) -> Vec<Violation> (required)
+binding::AdmissionCheck::fn section(&self) -> &Namespace (required)
+binding::AdmissionCheck::fn stages(&self) -> &[CheckStage] (required)
+binding::AdmissionCheckRegistry: struct
+binding::AdmissionResult.coercions_preview: Vec<PreviewedCoercion>
+binding::AdmissionResult.matched: BTreeMap<Ident, ResourceId>
+binding::AdmissionResult.rejected: Vec<RejectedConstraint>
+binding::AdmissionResult.violations: Vec<Violation>
+binding::AdmissionResult.warnings: Vec<Warning>
+binding::AdmissionResult: struct
+binding::Binding.feed: Option<crate::spec::SinkFeed>
+binding::Binding.module: ModuleReq
+binding::Binding.profile: Option<ProfileReq>
+binding::Binding.selector: BTreeMap<Ident, Value>
+binding::Binding: struct
+binding::BindingProfile.authority: Ident
+binding::BindingProfile.bindings: BTreeMap<Ident, Binding>
+binding::BindingProfile.environment: BTreeMap<Namespace, serde_json::Value>
+binding::BindingProfile.placements: Placements
+binding::BindingProfile.version: u32
+binding::BindingProfile: struct
+binding::CheckStage: enum
+binding::KERNEL_SECTIONS: const &[&str]
+binding::LinkPlacement.from: PortRef
+binding::LinkPlacement.link: ModuleReq
+binding::LinkPlacement.to: PortRef
+binding::LinkPlacement: struct
+binding::Placements.islands: Vec<IslandDecl>
+binding::Placements.links: Vec<LinkPlacement>
+binding::Placements: struct
+binding::PreviewedCoercion.coercion: Coercion
+binding::PreviewedCoercion.resource: Ident
+binding::PreviewedCoercion: struct
+binding::Violation.check: Namespace
+binding::Violation.key: Option<Key>
+binding::Violation.reason: String
+binding::Violation.requested: Option<Value>
+binding::Violation: struct
+binding::satisfies: fn satisfies(c: &Constraint, cap: &CapabilityValue) -> Result<bool, SpecError>
+binding::start_lead_ns: fn start_lead_ns(environment: &BTreeMap<Namespace, serde_json::Value>) -> Result<u64, SpecError>
+contract: mod
+contract::ContractRegistry: struct
+contract::DataContract.attributes: BTreeMap<String, Scalar>
+contract::DataContract.compatible_from: BTreeSet<DataContractId>
+contract::DataContract.id: DataContractId
+contract::DataContract: struct
+contract::DataContractId: struct
+contract::Port.contract: DataContractId
+contract::Port.direction: PortDirection
+contract::Port.name: crate::spec::Ident
+contract::Port: struct
+contract::PortDirection: enum
+contract::PortRef.component: crate::spec::Ident
+contract::PortRef.port: crate::spec::Ident
+contract::PortRef: struct
+contract::standard_contracts: fn standard_contracts() -> Vec<DataContract>
+coordinator: mod
+coordinator::Assembly.authority: Box<dyn Authority>
+coordinator::Assembly.build: Option<crate::manifest::BuildInfo>
+coordinator::Assembly.checks: AdmissionCheckRegistry
+coordinator::Assembly.clocks: Arc<ClockRegistry>
+coordinator::Assembly.contracts: ContractRegistry
+coordinator::Assembly.executors: BTreeMap<Ident, Box<dyn Executor>>
+coordinator::Assembly.host_clock: Arc<dyn crate::run::HostClock>
+coordinator::Assembly.inputs: BTreeMap<ContentHash, Vec<u8>>
+coordinator::Assembly.keeper: Option<Arc<dyn crate::module_api::WaveformKeeper>>
+coordinator::Assembly.kinds: EventKindRegistry
+coordinator::Assembly.links: BTreeMap<ModuleRef, Box<dyn Link>>
+coordinator::Assembly.providers: BTreeMap<Ident, Box<dyn Provider>>
+coordinator::Assembly.registry: ModuleRegistry
+coordinator::Assembly.sinks: BTreeMap<Ident, Box<dyn Sink>>
+coordinator::Assembly.spec_source: Option<ContentHash>
+coordinator::Assembly: struct
+coordinator::DEFAULT_HOST_BUDGET_NS: const i64
+coordinator::DRAIN_WAKEUP_CAP: const usize
+coordinator::EVENT_RING_DEPTH: const usize
+coordinator::GENERATED_IN_FLIGHT_BYTES: const u64
+coordinator::GENERATED_KEEP_BYTES: const u64
+coordinator::GENERATED_KEEP_COUNT: const u64
+coordinator::GENERATED_KEEP_UNWRITTEN_BYTES: const u64
+coordinator::GENERATED_KEEP_WAIT: const std::time::Duration
+coordinator::RunHandle: struct
+coordinator::RunHandleError: enum
+coordinator::RunHandleError::Ended.termination: Termination
+coordinator::RunHandleError::NotOnPrimaryRoot.t: TimePoint
+coordinator::connect: fn connect(profile_doc: &serde_json::Value, initial: &crate::session::InitialRequests, assembly: Assembly) -> Result<RunHandle, SpecError>
+coordinator::connect_session_spec: fn connect_session_spec(profile_doc: &serde_json::Value, initial: &crate::session::InitialRequests, session_spec: Option<&serde_json::Value>, assembly: Assembly) -> Result<RunHandle, SpecError>
+coordinator::start_spec_run: fn start_spec_run(spec_doc: &serde_json::Value, profile_doc: &serde_json::Value, assembly: Assembly) -> Result<RunHandle, SpecError>
+event: mod
+event::Action: enum
+event::Action::Abort.message: String
+event::Action::Command.at: Option<AbsoluteDeadline>
+event::Action::Command.ns: Namespace
+event::Action::Command.params: BTreeMap<Key, Value>
+event::Action::Command.target: Target
+event::Action::Command.verb: Ident
+event::Action::Emit.event: Event
+event::Action::Emit.target: Target
+event::Action::SetTimer.at: AbsoluteDeadline
+event::Action::SetTimer.target: Target
+event::Action::SetTimer.token: u64
+event::Action::Stop.target: Option<Target>
+event::Action::TxBurst.at: AbsoluteDeadline
+event::Action::TxBurst.late_policy: LatePolicy
+event::Action::TxBurst.metadata: BTreeMap<Key, Value>
+event::Action::TxBurst.repeat: bool
+event::Action::TxBurst.requested_at: Option<AbsoluteDeadline>
+event::Action::TxBurst.target: Target
+event::Action::TxBurst.waveform: WaveformRef
+event::Action::UpdateParameter.at: Option<AbsoluteDeadline>
+event::Action::UpdateParameter.class: UpdateClass
+event::Action::UpdateParameter.key: Key
+event::Action::UpdateParameter.target: Target
+event::Action::UpdateParameter.value: Value
+event::ActionId.0: u64
+event::ActionId: struct
+event::ActionTemplate: enum
+event::ActionTemplate::Command.ns: Namespace
+event::ActionTemplate::Command.params: BTreeMap<Key, Value>
+event::ActionTemplate::Command.target: Target
+event::ActionTemplate::Command.verb: Ident
+event::ActionTemplate::SetTimer.target: Target
+event::ActionTemplate::SetTimer.token: u64
+event::ActionTemplate::Stop.target: Option<Target>
+event::ActionTemplate::TxBurst.late_policy: LatePolicy
+event::ActionTemplate::TxBurst.metadata: BTreeMap<Key, Value>
+event::ActionTemplate::TxBurst.repeat: bool
+event::ActionTemplate::TxBurst.target: Target
+event::ActionTemplate::TxBurst.waveform: InputRef
+event::ActionTemplate::UpdateParameter.key: Key
+event::ActionTemplate::UpdateParameter.target: Target
+event::ActionTemplate::UpdateParameter.value: Value
+event::ComponentActionRefusedPayload.action: u8
+event::ComponentActionRefusedPayload.check: String
+event::ComponentActionRefusedPayload.violations: u8
+event::ComponentActionRefusedPayload: struct
+event::ComponentDeadlineMissPayload.budget_ns: u64
+event::ComponentDeadlineMissPayload.elapsed_ns: u64
+event::ComponentDeadlineMissPayload: struct
+event::CounterRow.count: u64
+event::CounterRow.dropped: u64
+event::CounterRow.kind: EventKind
+event::CounterRow.omitted: u64
+event::CounterRow.source: EventSource
+event::CounterRow: struct
+event::Event.kind: EventKind
+event::Event.payload: serde_json::Value
+event::Event.severity: Severity
+event::Event.source: EventSource
+event::Event.time: TimePoint
+event::Event: struct
+event::EventCollector: struct
+event::EventHandle: struct
+event::EventKind: struct
+event::EventRecord.kind: u32
+event::EventRecord.len: u8
+event::EventRecord.payload: [u8; HOT_PAYLOAD_BYTES]
+event::EventRecord.row: u32
+event::EventRecord.severity: Severity
+event::EventRecord.time: TimePoint
+event::EventRecord: struct
+event::EventSink: trait: Send + Sync
+event::EventSink::fn emit(&self, handle: EventHandle, time: TimePoint, severity: Severity, payload: &[u8]) -> Result<(), RunError> (required)
+event::EventSink::fn emit_answer(&self, action: ActionId, event: Event) -> Result<(), RunError> (required)
+event::EventSink::fn emit_control(&self, event: Event) -> Result<(), RunError> (required)
+event::EventSink::fn emit_refusal(&self, action: ActionId, event: Event) -> Result<(), RunError> (required)
+event::EventSink::fn resolve(&self, source: &EventSource, kind: &EventKind) -> Result<EventHandle, RunError> (required)
+event::EventSource: enum
+event::EventSource::Component.component: Ident
+event::EventSource::Component.island: IslandId
+event::EventSource::Island.island: IslandId
+event::EventSource::Node.node: ResourceId
+event::EventSource::Output.output: Ident
+event::HOT_PAYLOAD_BYTES: const usize
+event::Severity: enum
+event::Target: enum
+event::Target::Component.component: Ident
+event::Target::Output.output: Ident
+event::Target::Resource.path: String
+event::Target::Resource.resource: Ident
+event::WaveformRef: enum
+event::WaveformRef::Generated.hash: Option<ContentHash>
+event::WaveformRef::Generated.size_bytes: u64
+event::WaveformRef::Input.artifact: InputRef
+hash: mod
+hash::ContentHash: struct
+hash::ContentHasher: struct
+hash::HashError: enum
+hash::HashError::NotSerialisable.message: String
+hash::canonical_json: fn canonical_json(value: &serde_json::Value) -> Result<String, HashError>
+id: mod
+id::ClockDomainId.local: u32
+id::ClockDomainId.node: NodeId
+id::ClockDomainId: struct
+id::DataLinkId.local: u32
+id::DataLinkId.node: NodeId
+id::DataLinkId: struct
+id::IslandId.local: u32
+id::IslandId.node: NodeId
+id::IslandId: struct
+id::MemoryDomainId.local: u32
+id::MemoryDomainId.node: NodeId
+id::MemoryDomainId: struct
+id::ModuleId: struct
+id::NodeId: struct
+id::ResourceId: struct
+id::ResourceIdError: enum
+id::ResourceIdError::BadCharacter.0: char
+id::RunId: struct
+impl AbsoluteDeadline: const fn new(time_point: TimePoint) -> AbsoluteDeadline
+impl AbsoluteDeadline: fn remaining(self, now: TimePoint) -> Result<Duration, TimeError>
+impl Action: const MEMBERS: usize
+impl Action: fn target(&self) -> Option<&Target>
+impl ActionTemplate: fn is_timed(&self) -> bool
+impl ActionTemplate: fn target(&self) -> Option<&Target>
+impl AdmissionCheckRegistry: fn new() -> AdmissionCheckRegistry
+impl AdmissionCheckRegistry: fn register(&mut self, check: Arc<dyn AdmissionCheck>)
+impl AdmissionCheckRegistry: fn run(&self, environment: &BTreeMap<Namespace, serde_json::Value>, effective: &BTreeMap<Ident, BTreeMap<Key, Value>>, proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>, stage: CheckStage,) -> Vec<Violation>
+impl AdmissionResult: fn into_result(self) -> Result<AdmissionResult, SpecError>
+impl AdmissionResult: fn is_admitted(&self) -> bool
+impl ArtifactRef: fn new(id: Ident, kind: Namespace, uri: String, size_bytes: u64, partial: bool, continuity: Vec<ContinuityMap>) -> Self
+impl Assembly: fn new(authority: Box<dyn Authority>, clocks: Arc<ClockRegistry>) -> Assembly
+impl AuthorityDescriptor: fn new(module: ModuleRef, governs: Vec<ClockDomainId>, pacing: Pacing) -> Self
+impl BackPressure: fn is_drop_class(self) -> bool
+impl BindingProfile: fn for_child_run(&self) -> BindingProfile
+impl BindingProfile: fn from_json(doc: &serde_json::Value) -> Result<BindingProfile, SpecError>
+impl BindingProfile: fn section(&self, ns: &str) -> Option<&serde_json::Value>
+impl BindingSection: fn of(profile: &BindingProfile) -> Result<BindingSection, HashError>
+impl BitOr for BlockFlags
+impl BitOr for BlockFlags: type Output = BlockFlags
+impl BlockFlags: const ALIGNMENT: BlockFlags
+impl BlockFlags: const END_OF_BURST: BlockFlags
+impl BlockFlags: const GAP_BEFORE: BlockFlags
+impl BlockFlags: const LATE: BlockFlags
+impl BlockFlags: const NONE: BlockFlags
+impl BlockFlags: const OMITTED: BlockFlags
+impl BlockFlags: const PARTIAL_CHANNELS: BlockFlags
+impl BlockFlags: const RESERVED: BlockFlags
+impl BlockFlags: const RESTARTED: BlockFlags
+impl BlockFlags: const SEQ_DISCONTINUITY: BlockFlags
+impl BlockFlags: const START_OF_BURST: BlockFlags
+impl BlockFlags: fn bits(self) -> u16
+impl BlockFlags: fn contains(self, other: BlockFlags) -> bool
+impl BlockFlags: fn from_bits(bits: u16) -> BlockFlags
+impl BlockFlags: fn intersects(self, other: BlockFlags) -> bool
+impl BlockFlags: fn is_empty(self) -> bool
+impl BlockHeader: fn end_time(&self) -> Result<TimePoint, TimeError>
+impl BlockHeader: fn new(first_sample_time: TimePoint, len: u32, channels: u16, direction: Direction, contract: DataContractId) -> Self
+impl BuildInfo: fn new(program: String, version: String) -> BuildInfo
+impl BurstTracker: fn new(domain: ClockDomainId) -> BurstTracker
+impl BurstTracker: fn on_block(&mut self, h: &BlockHeader, open: Option<BurstOpen>) -> Result<BurstStep, StreamError>
+impl BurstTracker: fn set_actual_start(&mut self, t: TimePoint)
+impl BurstTracker: fn set_late(&mut self, late: LateOutcome)
+impl BurstTracker: fn state(&self) -> BurstState
+impl BurstTracker: fn stop(&mut self) -> Option<BurstRecord>
+impl ChannelMask: fn bits(self) -> u64
+impl ChannelMask: fn from_bits(bits: u64) -> ChannelMask
+impl ChannelMask: fn full(channels: u16) -> ChannelMask
+impl ChannelMask: fn is_set(self, c: u16) -> bool
+impl CleanupStep: fn is_per_fragment(self) -> bool
+impl ClockDomain: fn derived(id: ClockDomainId, root: ClockDomainId, root_ticks_per_tick: Rational, origin: i64) -> ClockDomain
+impl ClockDomain: fn root(id: ClockDomainId, tick_rate: Rational, epoch: EpochRef) -> ClockDomain
+impl ClockDomain: fn root_id(&self) -> ClockDomainId
+impl ClockDomainId: const FIRST_ALLOCATABLE: u32
+impl ClockDomainId: const HOST_MONOTONIC: ClockDomainId
+impl ClockDomainId: const UTC: ClockDomainId
+impl ClockDomainId: const fn local(local: u32) -> Self
+impl ClockRegistry: fn allocate_id(&self) -> Result<ClockDomainId, TimeError>
+impl ClockRegistry: fn compare_durations(&self, a: Duration, b: Duration) -> Result<Ordering, TimeError>
+impl ClockRegistry: fn conversion(&self, from: ClockDomainId, to: ClockDomainId) -> Result<ExactConversion, TimeError>
+impl ClockRegistry: fn convert(&self, t: TimePoint, to: ClockDomainId) -> Result<super::Converted, TimeError>
+impl ClockRegistry: fn declare_port_clock(&self, port: PortRef, root: ClockDomainId, root_ticks_per_tick: Rational) -> Result<SampleClockHandle, TimeError>
+impl ClockRegistry: fn declare_sample_clock(&self, stream: ResourceId, root: ClockDomainId, root_ticks_per_tick: Rational) -> Result<SampleClockHandle, TimeError>
+impl ClockRegistry: fn declared_sample_clocks(&self) -> Vec<SampleClockHandle>
+impl ClockRegistry: fn domains(&self) -> Vec<ClockDomain>
+impl ClockRegistry: fn end(&self, id: ClockDomainId, at: TimePoint) -> Result<(), TimeError>
+impl ClockRegistry: fn get(&self, id: ClockDomainId) -> Result<ClockDomain, TimeError>
+impl ClockRegistry: fn is_registered(&self, id: ClockDomainId) -> bool
+impl ClockRegistry: fn new() -> ClockRegistry
+impl ClockRegistry: fn nominal_rate(&self, id: ClockDomainId) -> Result<Rational, TimeError>
+impl ClockRegistry: fn register(&self, domain: ClockDomain) -> Result<(), TimeError>
+impl ClockRegistry: fn register_estimated_sample_clock(&self, handle: &SampleClockHandle, origin: i64, estimate: ClockEstimate) -> Result<ClockDomainId, TimeError>
+impl ClockRegistry: fn register_sample_clock(&self, handle: &SampleClockHandle, origin: i64) -> Result<ClockDomainId, TimeError>
+impl ClockRegistry: fn rescale(&self, d: Duration, to: ClockDomainId) -> Result<Rescaled, TimeError>
+impl ClockRegistry: fn sample_clock_record(&self, id: ClockDomainId) -> Option<SampleClockRecord>
+impl ClockRegistry: fn sample_clock_records(&self) -> Vec<SampleClockRecord>
+impl ClockRelation: fn convert(&self, registry: &ClockRegistry, t: TimePoint) -> Result<UncertainTimePoint, TimeError>
+impl ClockRelation: fn drift(&self) -> f64
+impl ClockRelation: fn drift_uncertainty(&self) -> f64
+impl ClockRelation: fn measured_at(&self) -> TimePoint
+impl ClockRelation: fn method(&self) -> &str
+impl ClockRelation: fn new(source: ClockDomainId, target: ClockDomainId, measured_at: TimePoint, offset: TimePoint, drift: f64, drift_uncertainty: f64, uncertainty: Duration, method: String, valid: Validity,) -> Result<ClockRelation, TimeError>
+impl ClockRelation: fn offset(&self) -> TimePoint
+impl ClockRelation: fn source(&self) -> ClockDomainId
+impl ClockRelation: fn target(&self) -> ClockDomainId
+impl ClockRelation: fn uncertainty(&self) -> Duration
+impl ClockRelation: fn valid(&self) -> Validity
+impl Clone for binding::AdmissionCheckRegistry
+impl Clone for binding::AdmissionResult
+impl Clone for binding::Binding
+impl Clone for binding::BindingProfile
+impl Clone for binding::CheckStage
+impl Clone for binding::LinkPlacement
+impl Clone for binding::Placements
+impl Clone for binding::PreviewedCoercion
+impl Clone for binding::Violation
+impl Clone for contract::DataContract
+impl Clone for contract::DataContractId
+impl Clone for contract::Port
+impl Clone for contract::PortDirection
+impl Clone for contract::PortRef
+impl Clone for coordinator::RunHandleError
+impl Clone for event::Action
+impl Clone for event::ActionId
+impl Clone for event::ActionTemplate
+impl Clone for event::ComponentActionRefusedPayload
+impl Clone for event::ComponentDeadlineMissPayload
+impl Clone for event::CounterRow
+impl Clone for event::Event
+impl Clone for event::EventHandle
+impl Clone for event::EventKind
+impl Clone for event::EventRecord
+impl Clone for event::EventSource
+impl Clone for event::Severity
+impl Clone for event::Target
+impl Clone for event::WaveformRef
+impl Clone for hash::ContentHash
+impl Clone for hash::ContentHasher
+impl Clone for hash::HashError
+impl Clone for id::ClockDomainId
+impl Clone for id::DataLinkId
+impl Clone for id::IslandId
+impl Clone for id::MemoryDomainId
+impl Clone for id::ModuleId
+impl Clone for id::NodeId
+impl Clone for id::ResourceId
+impl Clone for id::ResourceIdError
+impl Clone for id::RunId
+impl Clone for manifest::ArtifactMark
+impl Clone for manifest::ArtifactRef
+impl Clone for manifest::BindingSection
+impl Clone for manifest::BuildInfo
+impl Clone for manifest::ChildRecord
+impl Clone for manifest::ClocksSection
+impl Clone for manifest::EventsSection
+impl Clone for manifest::GeneratedWaveformsSection
+impl Clone for manifest::InputRef
+impl Clone for manifest::LinkRecord
+impl Clone for manifest::Manifest
+impl Clone for manifest::ModuleEntry
+impl Clone for manifest::ModuleSection
+impl Clone for manifest::PrepareSection
+impl Clone for manifest::RunKind
+impl Clone for manifest::RunSection
+impl Clone for manifest::ScheduledCoercions
+impl Clone for manifest::SpecSection
+impl Clone for manifest::TerminationSection
+impl Clone for module_api::AttachedPort
+impl Clone for module_api::AuthorityDescriptor
+impl Clone for module_api::CoerceReport
+impl Clone for module_api::CoercionFidelity
+impl Clone for module_api::CompileRule
+impl Clone for module_api::ComponentDescriptor
+impl Clone for module_api::ComponentImpl
+impl Clone for module_api::ComponentPlacement
+impl Clone for module_api::ComponentRequires
+impl Clone for module_api::ComponentTiming
+impl Clone for module_api::Dispatched
+impl Clone for module_api::Driving
+impl Clone for module_api::Endpoint
+impl Clone for module_api::EnvelopeFidelity
+impl Clone for module_api::ExecutionClass
+impl Clone for module_api::ExecutorDescriptor
+impl Clone for module_api::Factories
+impl Clone for module_api::Fidelity
+impl Clone for module_api::GeneratedWaveform
+impl Clone for module_api::IslandDecl
+impl Clone for module_api::LinkDescriptor
+impl Clone for module_api::ModuleDescriptor
+impl Clone for module_api::ModuleError
+impl Clone for module_api::ModuleErrorKind
+impl Clone for module_api::ModuleRef
+impl Clone for module_api::ModuleReq
+impl Clone for module_api::Pacing
+impl Clone for module_api::ParamDecl
+impl Clone for module_api::ProfileRef
+impl Clone for module_api::ProfileReq
+impl Clone for module_api::ProviderInstance
+impl Clone for module_api::RejectedRequest
+impl Clone for module_api::Requested
+impl Clone for module_api::Resource
+impl Clone for module_api::RfFidelity
+impl Clone for module_api::Role
+impl Clone for module_api::RtPolicy
+impl Clone for module_api::SinkDescriptor
+impl Clone for module_api::StepOutcome
+impl Clone for module_api::StopMode
+impl Clone for module_api::StopOutcome
+impl Clone for module_api::TransportFidelity
+impl Clone for module_api::UpdateClass
+impl Clone for module_api::VerbDecl
+impl Clone for module_api::Version
+impl Clone for module_api::VersionReq
+impl Clone for module_api::VocabularyDescriptor
+impl Clone for module_api::VocabularyRequirement
+impl Clone for plan::ExecutionPlan
+impl Clone for plan::Fragment
+impl Clone for plan::PrepareReport
+impl Clone for policy::EventKindDecl
+impl Clone for policy::Policy
+impl Clone for policy::Reaction
+impl Clone for run::CleanupFailure
+impl Clone for run::CleanupMode
+impl Clone for run::CleanupStep
+impl Clone for run::RunError
+impl Clone for run::RunState
+impl Clone for run::Stage
+impl Clone for run::StopCause
+impl Clone for run::Termination
+impl Clone for run::TransitionRecord
+impl Clone for session::LogEntry
+impl Clone for session::Outcome
+impl Clone for session::SessionAction
+impl Clone for session::SessionSpec
+impl Clone for spec::CapabilityValue
+impl Clone for spec::Coercion
+impl Clone for spec::CoercionPolicy
+impl Clone for spec::Constraint
+impl Clone for spec::ExperimentSpec
+impl Clone for spec::Finite
+impl Clone for spec::GeneratedWaveforms
+impl Clone for spec::Ident
+impl Clone for spec::Key
+impl Clone for spec::KeyDecl
+impl Clone for spec::LinkReq
+impl Clone for spec::Namespace
+impl Clone for spec::OutputReq
+impl Clone for spec::RejectedConstraint
+impl Clone for spec::Requirements
+impl Clone for spec::ResourceReq
+impl Clone for spec::Scalar
+impl Clone for spec::ScheduleEntry
+impl Clone for spec::SinkFeed
+impl Clone for spec::SpecError
+impl Clone for spec::SpecGraph
+impl Clone for spec::SpecPolicies
+impl Clone for spec::SpecTime
+impl Clone for spec::Value
+impl Clone for spec::ValueKind
+impl Clone for spec::VocabularyReq
+impl Clone for spec::Warning
+impl Clone for stream::StreamError
+impl Clone for stream::block::BlockFlags
+impl Clone for stream::block::BlockHeader
+impl Clone for stream::block::ChannelMask
+impl Clone for stream::block::Direction
+impl Clone for stream::block::SampleBlock
+impl Clone for stream::buffer::BufferRef
+impl Clone for stream::burst::BurstEnd
+impl Clone for stream::burst::BurstOpen
+impl Clone for stream::burst::BurstRecord
+impl Clone for stream::burst::BurstState
+impl Clone for stream::burst::BurstStep
+impl Clone for stream::burst::LateOutcome
+impl Clone for stream::burst::LatePolicy
+impl Clone for stream::continuity::ChannelGap
+impl Clone for stream::continuity::ContinuityMap
+impl Clone for stream::continuity::Gap
+impl Clone for stream::continuity::GapCause
+impl Clone for stream::continuity::Segment
+impl Clone for stream::link::BackPressure
+impl Clone for stream::link::DataLinkDecl
+impl Clone for stream::link::DropCarry
+impl Clone for stream::link::PublishOutcome
+impl Clone for time::TimeError
+impl Clone for time::authority::ScheduleHandle
+impl Clone for time::domain::ClockDomain
+impl Clone for time::domain::ClockDomainKind
+impl Clone for time::domain::ClockEstimate
+impl Clone for time::domain::EpochRef
+impl Clone for time::domain::SampleClockHandle
+impl Clone for time::domain::SampleClockOwner
+impl Clone for time::domain::SampleClockRecord
+impl Clone for time::point::AbsoluteDeadline
+impl Clone for time::point::Converted
+impl Clone for time::point::Duration
+impl Clone for time::point::ExactConversion
+impl Clone for time::point::RelativeBudget
+impl Clone for time::point::Rescaled
+impl Clone for time::point::TimePoint
+impl Clone for time::point::UncertainTimePoint
+impl Clone for time::rational::Rational
+impl Clone for time::relation::ClockRelation
+impl Clone for time::relation::Validity
+impl Coercion: fn is_no_change(&self) -> bool
+impl ComponentActionRefusedPayload: fn action_code(action: &Action) -> u8
+impl ComponentActionRefusedPayload: fn from_hot(bytes: &[u8]) -> Result<ComponentActionRefusedPayload, String>
+impl ComponentActionRefusedPayload: fn from_payload(payload: &serde_json::Value) -> Result<ComponentActionRefusedPayload, String>
+impl ComponentActionRefusedPayload: fn hot_of(action: u8, violations: &[crate::binding::Violation]) -> [u8; HOT_PAYLOAD_BYTES]
+impl ComponentActionRefusedPayload: fn to_hot(&self) -> [u8; HOT_PAYLOAD_BYTES]
+impl ComponentDeadlineMissPayload: fn from_hot(bytes: &[u8]) -> Result<ComponentDeadlineMissPayload, String>
+impl ComponentDeadlineMissPayload: fn from_payload(payload: &serde_json::Value) -> Result<ComponentDeadlineMissPayload, String>
+impl ComponentDeadlineMissPayload: fn to_hot(&self) -> [u8; COMPONENT_DEADLINE_MISS_HOT_BYTES]
+impl ComponentDescriptor: fn validate(&self, contracts: &[DataContractId]) -> Result<(), ModuleError>
+impl Constraint: fn values(&self) -> Vec<&Scalar>
+impl ContentHash: fn as_str(&self) -> &str
+impl ContentHash: fn digest(&self) -> [u8; 32]
+impl ContentHash: fn from_digest(digest: [u8; 32]) -> ContentHash
+impl ContentHash: fn of<T: Serialize>(value: &T) -> Result<ContentHash, HashError>
+impl ContentHash: fn of_bytes(bytes: &[u8]) -> ContentHash
+impl ContentHash: fn of_value(value: &serde_json::Value) -> Result<ContentHash, HashError>
+impl ContentHash: fn parse(s: &str) -> Result<ContentHash, HashError>
+impl ContentHasher: fn finish(self) -> ContentHash
+impl ContentHasher: fn new() -> ContentHasher
+impl ContentHasher: fn update(&mut self, bytes: &[u8])
+impl ContinuityBuilder: fn finish(mut self, carry: DropCarry) -> ContinuityMap
+impl ContinuityBuilder: fn new(domain: ClockDomainId, channels: u16, lossless: bool) -> ContinuityBuilder
+impl ContinuityBuilder: fn push(&mut self, h: &BlockHeader, carry: DropCarry) -> Result<(), StreamError>
+impl ContinuityBuilder: fn starting_at(domain: ClockDomainId, channels: u16, lossless: bool, start: TimePoint) -> ContinuityBuilder
+impl ContractRegistry: fn check_link(&self, from: &DataContractId, to: &DataContractId) -> Result<(), StreamError>
+impl ContractRegistry: fn get(&self, id: &DataContractId) -> Option<DataContract>
+impl ContractRegistry: fn ids(&self) -> Vec<DataContractId>
+impl ContractRegistry: fn new() -> ContractRegistry
+impl ContractRegistry: fn register(&self, contract: DataContract) -> Result<(), StreamError>
+impl ContractRegistry: fn with_standard_contracts() -> ContractRegistry
+impl Converted: fn floor(self) -> TimePoint
+impl Converted: fn remainder(self) -> Option<Rational>
+impl Copy for binding::CheckStage
+impl Copy for contract::PortDirection
+impl Copy for event::ActionId
+impl Copy for event::ComponentDeadlineMissPayload
+impl Copy for event::EventHandle
+impl Copy for event::EventRecord
+impl Copy for event::Severity
+impl Copy for id::ClockDomainId
+impl Copy for id::DataLinkId
+impl Copy for id::IslandId
+impl Copy for id::MemoryDomainId
+impl Copy for id::NodeId
+impl Copy for manifest::RunKind
+impl Copy for module_api::CoercionFidelity
+impl Copy for module_api::Driving
+impl Copy for module_api::EnvelopeFidelity
+impl Copy for module_api::ExecutionClass
+impl Copy for module_api::Factories
+impl Copy for module_api::Fidelity
+impl Copy for module_api::ModuleErrorKind
+impl Copy for module_api::Pacing
+impl Copy for module_api::RfFidelity
+impl Copy for module_api::Role
+impl Copy for module_api::StepOutcome
+impl Copy for module_api::StopMode
+impl Copy for module_api::TransportFidelity
+impl Copy for module_api::UpdateClass
+impl Copy for module_api::Version
+impl Copy for module_api::VersionReq
+impl Copy for policy::Reaction
+impl Copy for run::CleanupMode
+impl Copy for run::CleanupStep
+impl Copy for run::Stage
+impl Copy for spec::CoercionPolicy
+impl Copy for spec::Finite
+impl Copy for spec::GeneratedWaveforms
+impl Copy for spec::ValueKind
+impl Copy for stream::block::BlockFlags
+impl Copy for stream::block::ChannelMask
+impl Copy for stream::block::Direction
+impl Copy for stream::buffer::BufferRef
+impl Copy for stream::burst::BurstEnd
+impl Copy for stream::burst::BurstOpen
+impl Copy for stream::burst::BurstState
+impl Copy for stream::burst::LateOutcome
+impl Copy for stream::burst::LatePolicy
+impl Copy for stream::continuity::GapCause
+impl Copy for stream::continuity::Segment
+impl Copy for stream::link::BackPressure
+impl Copy for stream::link::DropCarry
+impl Copy for stream::link::PublishOutcome
+impl Copy for time::TimeError
+impl Copy for time::authority::ScheduleHandle
+impl Copy for time::domain::ClockEstimate
+impl Copy for time::point::AbsoluteDeadline
+impl Copy for time::point::Converted
+impl Copy for time::point::Duration
+impl Copy for time::point::ExactConversion
+impl Copy for time::point::RelativeBudget
+impl Copy for time::point::Rescaled
+impl Copy for time::point::TimePoint
+impl Copy for time::point::UncertainTimePoint
+impl Copy for time::rational::Rational
+impl Copy for time::relation::Validity
+impl DataContract: fn bytes_per_sample(&self) -> Option<u32>
+impl DataContractId: fn as_str(&self) -> &str
+impl DataContractId: fn parse(id: &str) -> Result<DataContractId, StreamError>
+impl DataLinkId: const fn local(local: u32) -> Self
+impl Debug for binding::AdmissionResult
+impl Debug for binding::Binding
+impl Debug for binding::BindingProfile
+impl Debug for binding::CheckStage
+impl Debug for binding::LinkPlacement
+impl Debug for binding::Placements
+impl Debug for binding::PreviewedCoercion
+impl Debug for binding::Violation
+impl Debug for contract::DataContract
+impl Debug for contract::DataContractId
+impl Debug for contract::Port
+impl Debug for contract::PortDirection
+impl Debug for contract::PortRef
+impl Debug for coordinator::RunHandleError
+impl Debug for event::Action
+impl Debug for event::ActionId
+impl Debug for event::ActionTemplate
+impl Debug for event::ComponentActionRefusedPayload
+impl Debug for event::ComponentDeadlineMissPayload
+impl Debug for event::CounterRow
+impl Debug for event::Event
+impl Debug for event::EventHandle
+impl Debug for event::EventKind
+impl Debug for event::EventRecord
+impl Debug for event::EventSource
+impl Debug for event::Severity
+impl Debug for event::Target
+impl Debug for event::WaveformRef
+impl Debug for hash::ContentHash
+impl Debug for hash::HashError
+impl Debug for id::ClockDomainId
+impl Debug for id::DataLinkId
+impl Debug for id::IslandId
+impl Debug for id::MemoryDomainId
+impl Debug for id::ModuleId
+impl Debug for id::NodeId
+impl Debug for id::ResourceId
+impl Debug for id::ResourceIdError
+impl Debug for id::RunId
+impl Debug for manifest::ArtifactMark
+impl Debug for manifest::ArtifactRef
+impl Debug for manifest::BindingSection
+impl Debug for manifest::BuildInfo
+impl Debug for manifest::ChildRecord
+impl Debug for manifest::ClocksSection
+impl Debug for manifest::EventsSection
+impl Debug for manifest::GeneratedWaveformsSection
+impl Debug for manifest::InputRef
+impl Debug for manifest::LinkRecord
+impl Debug for manifest::Manifest
+impl Debug for manifest::ModuleEntry
+impl Debug for manifest::ModuleSection
+impl Debug for manifest::PrepareSection
+impl Debug for manifest::RunKind
+impl Debug for manifest::RunSection
+impl Debug for manifest::ScheduledCoercions
+impl Debug for manifest::SpecSection
+impl Debug for manifest::TerminationSection
+impl Debug for module_api::AuthorityDescriptor
+impl Debug for module_api::CoerceReport
+impl Debug for module_api::CoercionFidelity
+impl Debug for module_api::CompileRule
+impl Debug for module_api::ComponentDescriptor
+impl Debug for module_api::ComponentImpl
+impl Debug for module_api::ComponentPlacement
+impl Debug for module_api::ComponentRequires
+impl Debug for module_api::ComponentTiming
+impl Debug for module_api::Dispatched
+impl Debug for module_api::Driving
+impl Debug for module_api::EnvelopeFidelity
+impl Debug for module_api::ExecutionClass
+impl Debug for module_api::ExecutorDescriptor
+impl Debug for module_api::Factories
+impl Debug for module_api::Fidelity
+impl Debug for module_api::IslandDecl
+impl Debug for module_api::LinkDescriptor
+impl Debug for module_api::ModuleDescriptor
+impl Debug for module_api::ModuleError
+impl Debug for module_api::ModuleErrorKind
+impl Debug for module_api::ModuleRef
+impl Debug for module_api::ModuleReq
+impl Debug for module_api::Pacing
+impl Debug for module_api::ParamDecl
+impl Debug for module_api::ProfileRef
+impl Debug for module_api::ProfileReq
+impl Debug for module_api::ProviderInstance
+impl Debug for module_api::RejectedRequest
+impl Debug for module_api::Requested
+impl Debug for module_api::Resource
+impl Debug for module_api::RfFidelity
+impl Debug for module_api::Role
+impl Debug for module_api::RtPolicy
+impl Debug for module_api::SinkDescriptor
+impl Debug for module_api::StepOutcome
+impl Debug for module_api::StopMode
+impl Debug for module_api::StopOutcome
+impl Debug for module_api::TransportFidelity
+impl Debug for module_api::UpdateClass
+impl Debug for module_api::VerbDecl
+impl Debug for module_api::Version
+impl Debug for module_api::VersionReq
+impl Debug for module_api::VocabularyDescriptor
+impl Debug for module_api::VocabularyRequirement
+impl Debug for plan::ExecutionPlan
+impl Debug for plan::Fragment
+impl Debug for plan::PrepareReport
+impl Debug for policy::EventKindDecl
+impl Debug for policy::Policy
+impl Debug for policy::Reaction
+impl Debug for run::CleanupFailure
+impl Debug for run::CleanupMode
+impl Debug for run::CleanupStep
+impl Debug for run::RunError
+impl Debug for run::RunState
+impl Debug for run::Stage
+impl Debug for run::StopCause
+impl Debug for run::Termination
+impl Debug for run::TransitionRecord
+impl Debug for session::LogEntry
+impl Debug for session::Outcome
+impl Debug for session::SessionAction
+impl Debug for session::SessionSpec
+impl Debug for spec::CapabilityValue
+impl Debug for spec::Coercion
+impl Debug for spec::CoercionPolicy
+impl Debug for spec::Constraint
+impl Debug for spec::ExperimentSpec
+impl Debug for spec::Finite
+impl Debug for spec::GeneratedWaveforms
+impl Debug for spec::Ident
+impl Debug for spec::Key
+impl Debug for spec::KeyDecl
+impl Debug for spec::LinkReq
+impl Debug for spec::Namespace
+impl Debug for spec::OutputReq
+impl Debug for spec::RejectedConstraint
+impl Debug for spec::Requirements
+impl Debug for spec::ResourceReq
+impl Debug for spec::Scalar
+impl Debug for spec::ScheduleEntry
+impl Debug for spec::SinkFeed
+impl Debug for spec::SpecError
+impl Debug for spec::SpecGraph
+impl Debug for spec::SpecPolicies
+impl Debug for spec::SpecTime
+impl Debug for spec::Value
+impl Debug for spec::ValueKind
+impl Debug for spec::VocabularyReq
+impl Debug for spec::Warning
+impl Debug for stream::StreamError
+impl Debug for stream::block::BlockFlags
+impl Debug for stream::block::BlockHeader
+impl Debug for stream::block::ChannelMask
+impl Debug for stream::block::Direction
+impl Debug for stream::block::SampleBlock
+impl Debug for stream::buffer::BufferRef
+impl Debug for stream::burst::BurstEnd
+impl Debug for stream::burst::BurstOpen
+impl Debug for stream::burst::BurstRecord
+impl Debug for stream::burst::BurstState
+impl Debug for stream::burst::BurstStep
+impl Debug for stream::burst::LateOutcome
+impl Debug for stream::burst::LatePolicy
+impl Debug for stream::continuity::ChannelGap
+impl Debug for stream::continuity::ContinuityMap
+impl Debug for stream::continuity::Gap
+impl Debug for stream::continuity::GapCause
+impl Debug for stream::continuity::Segment
+impl Debug for stream::link::BackPressure
+impl Debug for stream::link::DataLinkDecl
+impl Debug for stream::link::DropCarry
+impl Debug for stream::link::PublishOutcome
+impl Debug for time::TimeError
+impl Debug for time::authority::ScheduleHandle
+impl Debug for time::domain::ClockDomain
+impl Debug for time::domain::ClockDomainKind
+impl Debug for time::domain::ClockEstimate
+impl Debug for time::domain::EpochRef
+impl Debug for time::domain::SampleClockHandle
+impl Debug for time::domain::SampleClockOwner
+impl Debug for time::domain::SampleClockRecord
+impl Debug for time::point::AbsoluteDeadline
+impl Debug for time::point::Converted
+impl Debug for time::point::Duration
+impl Debug for time::point::ExactConversion
+impl Debug for time::point::RelativeBudget
+impl Debug for time::point::Rescaled
+impl Debug for time::point::TimePoint
+impl Debug for time::point::UncertainTimePoint
+impl Debug for time::rational::Rational
+impl Debug for time::relation::ClockRelation
+impl Debug for time::relation::Validity
+impl Default for ClockRegistry
+impl Default for binding::AdmissionCheckRegistry
+impl Default for binding::AdmissionResult
+impl Default for binding::Placements
+impl Default for contract::ContractRegistry
+impl Default for hash::ContentHasher
+impl Default for manifest::ClocksSection
+impl Default for manifest::EventsSection
+impl Default for manifest::GeneratedWaveformsSection
+impl Default for manifest::PrepareSection
+impl Default for module_api::CoerceReport
+impl Default for module_api::ComponentTiming
+impl Default for module_api::Driving
+impl Default for module_api::Factories
+impl Default for module_api::ModuleRegistry
+impl Default for policy::EventKindRegistry
+impl Default for policy::Policy
+impl Default for run::SystemHostClock
+impl Default for session::SessionSpec
+impl Default for spec::ExperimentSpec
+impl Default for spec::GeneratedWaveforms
+impl Default for spec::Requirements
+impl Default for spec::SpecGraph
+impl Default for spec::SpecPolicies
+impl Default for stream::block::BlockFlags
+impl Default for stream::block::ChannelMask
+impl Default for stream::burst::BurstOpen
+impl Default for stream::link::DropCarry
+impl Default for time::domain::ClockEstimate
+impl Deserialize for binding::AdmissionResult
+impl Deserialize for binding::Binding
+impl Deserialize for binding::BindingProfile
+impl Deserialize for binding::CheckStage
+impl Deserialize for binding::LinkPlacement
+impl Deserialize for binding::Placements
+impl Deserialize for binding::PreviewedCoercion
+impl Deserialize for binding::Violation
+impl Deserialize for contract::DataContract
+impl Deserialize for contract::Port
+impl Deserialize for contract::PortDirection
+impl Deserialize for contract::PortRef
+impl Deserialize for event::Action
+impl Deserialize for event::ActionId
+impl Deserialize for event::ActionTemplate
+impl Deserialize for event::ComponentActionRefusedPayload
+impl Deserialize for event::ComponentDeadlineMissPayload
+impl Deserialize for event::CounterRow
+impl Deserialize for event::Event
+impl Deserialize for event::EventSource
+impl Deserialize for event::Severity
+impl Deserialize for event::Target
+impl Deserialize for event::WaveformRef
+impl Deserialize for id::ClockDomainId
+impl Deserialize for id::DataLinkId
+impl Deserialize for id::IslandId
+impl Deserialize for id::MemoryDomainId
+impl Deserialize for id::RunId
+impl Deserialize for manifest::ArtifactMark
+impl Deserialize for manifest::ArtifactRef
+impl Deserialize for manifest::BindingSection
+impl Deserialize for manifest::BuildInfo
+impl Deserialize for manifest::ChildRecord
+impl Deserialize for manifest::ClocksSection
+impl Deserialize for manifest::EventsSection
+impl Deserialize for manifest::GeneratedWaveformsSection
+impl Deserialize for manifest::InputRef
+impl Deserialize for manifest::LinkRecord
+impl Deserialize for manifest::Manifest
+impl Deserialize for manifest::ModuleEntry
+impl Deserialize for manifest::ModuleSection
+impl Deserialize for manifest::PrepareSection
+impl Deserialize for manifest::RunKind
+impl Deserialize for manifest::RunSection
+impl Deserialize for manifest::ScheduledCoercions
+impl Deserialize for manifest::SpecSection
+impl Deserialize for manifest::TerminationSection
+impl Deserialize for module_api::AuthorityDescriptor
+impl Deserialize for module_api::CoerceReport
+impl Deserialize for module_api::CoercionFidelity
+impl Deserialize for module_api::CompileRule
+impl Deserialize for module_api::ComponentDescriptor
+impl Deserialize for module_api::ComponentImpl
+impl Deserialize for module_api::ComponentPlacement
+impl Deserialize for module_api::ComponentRequires
+impl Deserialize for module_api::ComponentTiming
+impl Deserialize for module_api::Dispatched
+impl Deserialize for module_api::Driving
+impl Deserialize for module_api::EnvelopeFidelity
+impl Deserialize for module_api::ExecutionClass
+impl Deserialize for module_api::ExecutorDescriptor
+impl Deserialize for module_api::Fidelity
+impl Deserialize for module_api::IslandDecl
+impl Deserialize for module_api::LinkDescriptor
+impl Deserialize for module_api::ModuleDescriptor
+impl Deserialize for module_api::ModuleError
+impl Deserialize for module_api::ModuleErrorKind
+impl Deserialize for module_api::ModuleRef
+impl Deserialize for module_api::ModuleReq
+impl Deserialize for module_api::Pacing
+impl Deserialize for module_api::ParamDecl
+impl Deserialize for module_api::ProfileRef
+impl Deserialize for module_api::ProfileReq
+impl Deserialize for module_api::ProviderInstance
+impl Deserialize for module_api::RejectedRequest
+impl Deserialize for module_api::Requested
+impl Deserialize for module_api::Resource
+impl Deserialize for module_api::RfFidelity
+impl Deserialize for module_api::Role
+impl Deserialize for module_api::RtPolicy
+impl Deserialize for module_api::SinkDescriptor
+impl Deserialize for module_api::StepOutcome
+impl Deserialize for module_api::StopMode
+impl Deserialize for module_api::StopOutcome
+impl Deserialize for module_api::TransportFidelity
+impl Deserialize for module_api::UpdateClass
+impl Deserialize for module_api::VerbDecl
+impl Deserialize for module_api::Version
+impl Deserialize for module_api::VersionReq
+impl Deserialize for module_api::VocabularyDescriptor
+impl Deserialize for module_api::VocabularyRequirement
+impl Deserialize for plan::ExecutionPlan
+impl Deserialize for plan::Fragment
+impl Deserialize for plan::PrepareReport
+impl Deserialize for policy::EventKindDecl
+impl Deserialize for policy::Policy
+impl Deserialize for policy::Reaction
+impl Deserialize for run::CleanupFailure
+impl Deserialize for run::CleanupMode
+impl Deserialize for run::CleanupStep
+impl Deserialize for run::RunState
+impl Deserialize for run::Stage
+impl Deserialize for run::StopCause
+impl Deserialize for run::Termination
+impl Deserialize for run::TransitionRecord
+impl Deserialize for session::LogEntry
+impl Deserialize for session::Outcome
+impl Deserialize for session::SessionAction
+impl Deserialize for session::SessionSpec
+impl Deserialize for spec::CapabilityValue
+impl Deserialize for spec::Coercion
+impl Deserialize for spec::CoercionPolicy
+impl Deserialize for spec::Constraint
+impl Deserialize for spec::ExperimentSpec
+impl Deserialize for spec::GeneratedWaveforms
+impl Deserialize for spec::KeyDecl
+impl Deserialize for spec::LinkReq
+impl Deserialize for spec::OutputReq
+impl Deserialize for spec::RejectedConstraint
+impl Deserialize for spec::Requirements
+impl Deserialize for spec::ResourceReq
+impl Deserialize for spec::ScheduleEntry
+impl Deserialize for spec::SinkFeed
+impl Deserialize for spec::SpecGraph
+impl Deserialize for spec::SpecPolicies
+impl Deserialize for spec::SpecTime
+impl Deserialize for spec::ValueKind
+impl Deserialize for spec::VocabularyReq
+impl Deserialize for spec::Warning
+impl Deserialize for stream::block::Direction
+impl Deserialize for stream::burst::BurstEnd
+impl Deserialize for stream::burst::BurstRecord
+impl Deserialize for stream::burst::LateOutcome
+impl Deserialize for stream::burst::LatePolicy
+impl Deserialize for stream::continuity::ChannelGap
+impl Deserialize for stream::continuity::ContinuityMap
+impl Deserialize for stream::continuity::Gap
+impl Deserialize for stream::continuity::GapCause
+impl Deserialize for stream::continuity::Segment
+impl Deserialize for stream::link::BackPressure
+impl Deserialize for stream::link::DataLinkDecl
+impl Deserialize for time::domain::ClockDomain
+impl Deserialize for time::domain::ClockDomainKind
+impl Deserialize for time::domain::EpochRef
+impl Deserialize for time::domain::SampleClockRecord
+impl Deserialize for time::point::AbsoluteDeadline
+impl Deserialize for time::point::Duration
+impl Deserialize for time::point::TimePoint
+impl Deserialize for time::relation::Validity
+impl Drop for KeptWaveform
+impl Drop for RunHandle
+impl DropCarry: const CARRIED_FLAGS: BlockFlags
+impl DropCarry: fn absorb(&mut self, dropped: &BlockRef)
+impl DropCarry: fn is_empty(self) -> bool
+impl DropCarry: fn merge(&mut self, other: DropCarry)
+impl Duration: const fn domain(self) -> ClockDomainId
+impl Duration: const fn new(domain: ClockDomainId, ticks: i64) -> Duration
+impl Duration: fn checked_add(self, other: Duration) -> Result<Duration, TimeError>
+impl Duration: fn ticks_in(self, domain: ClockDomainId) -> Result<i64, TimeError>
+impl Duration: fn try_cmp(self, other: Duration) -> Result<Ordering, TimeError>
+impl Eq for GeneratedWaveform
+impl Eq for binding::CheckStage
+impl Eq for binding::LinkPlacement
+impl Eq for binding::Placements
+impl Eq for contract::DataContractId
+impl Eq for contract::Port
+impl Eq for contract::PortDirection
+impl Eq for contract::PortRef
+impl Eq for event::ActionId
+impl Eq for event::ComponentActionRefusedPayload
+impl Eq for event::ComponentDeadlineMissPayload
+impl Eq for event::CounterRow
+impl Eq for event::EventHandle
+impl Eq for event::EventKind
+impl Eq for event::EventRecord
+impl Eq for event::EventSource
+impl Eq for event::Severity
+impl Eq for event::Target
+impl Eq for hash::ContentHash
+impl Eq for hash::HashError
+impl Eq for id::ClockDomainId
+impl Eq for id::DataLinkId
+impl Eq for id::IslandId
+impl Eq for id::MemoryDomainId
+impl Eq for id::ModuleId
+impl Eq for id::NodeId
+impl Eq for id::ResourceId
+impl Eq for id::ResourceIdError
+impl Eq for id::RunId
+impl Eq for manifest::ArtifactMark
+impl Eq for manifest::BuildInfo
+impl Eq for manifest::LinkRecord
+impl Eq for manifest::RunKind
+impl Eq for module_api::CoercionFidelity
+impl Eq for module_api::ComponentImpl
+impl Eq for module_api::ComponentPlacement
+impl Eq for module_api::ComponentRequires
+impl Eq for module_api::Driving
+impl Eq for module_api::EnvelopeFidelity
+impl Eq for module_api::ExecutionClass
+impl Eq for module_api::Factories
+impl Eq for module_api::Fidelity
+impl Eq for module_api::IslandDecl
+impl Eq for module_api::ModuleErrorKind
+impl Eq for module_api::ModuleRef
+impl Eq for module_api::ModuleReq
+impl Eq for module_api::Pacing
+impl Eq for module_api::ProfileRef
+impl Eq for module_api::ProfileReq
+impl Eq for module_api::RfFidelity
+impl Eq for module_api::Role
+impl Eq for module_api::RtPolicy
+impl Eq for module_api::StepOutcome
+impl Eq for module_api::StopMode
+impl Eq for module_api::TransportFidelity
+impl Eq for module_api::UpdateClass
+impl Eq for module_api::Version
+impl Eq for module_api::VersionReq
+impl Eq for module_api::VocabularyRequirement
+impl Eq for policy::Reaction
+impl Eq for run::CleanupFailure
+impl Eq for run::CleanupMode
+impl Eq for run::CleanupStep
+impl Eq for run::RunError
+impl Eq for run::RunState
+impl Eq for run::Stage
+impl Eq for run::StopCause
+impl Eq for run::Termination
+impl Eq for run::TransitionRecord
+impl Eq for spec::CoercionPolicy
+impl Eq for spec::GeneratedWaveforms
+impl Eq for spec::Ident
+impl Eq for spec::Key
+impl Eq for spec::LinkReq
+impl Eq for spec::Namespace
+impl Eq for spec::Requirements
+impl Eq for spec::SinkFeed
+impl Eq for spec::SpecTime
+impl Eq for spec::ValueKind
+impl Eq for spec::VocabularyReq
+impl Eq for spec::Warning
+impl Eq for stream::StreamError
+impl Eq for stream::block::BlockFlags
+impl Eq for stream::block::BlockHeader
+impl Eq for stream::block::ChannelMask
+impl Eq for stream::block::Direction
+impl Eq for stream::block::SampleBlock
+impl Eq for stream::buffer::BufferRef
+impl Eq for stream::burst::BurstEnd
+impl Eq for stream::burst::BurstOpen
+impl Eq for stream::burst::BurstRecord
+impl Eq for stream::burst::BurstState
+impl Eq for stream::burst::BurstStep
+impl Eq for stream::burst::LateOutcome
+impl Eq for stream::burst::LatePolicy
+impl Eq for stream::continuity::ChannelGap
+impl Eq for stream::continuity::ContinuityMap
+impl Eq for stream::continuity::Gap
+impl Eq for stream::continuity::GapCause
+impl Eq for stream::continuity::Segment
+impl Eq for stream::link::BackPressure
+impl Eq for stream::link::DataLinkDecl
+impl Eq for stream::link::DropCarry
+impl Eq for stream::link::PublishOutcome
+impl Eq for time::TimeError
+impl Eq for time::authority::ScheduleHandle
+impl Eq for time::domain::ClockDomain
+impl Eq for time::domain::ClockDomainKind
+impl Eq for time::domain::ClockEstimate
+impl Eq for time::domain::EpochRef
+impl Eq for time::domain::SampleClockHandle
+impl Eq for time::domain::SampleClockOwner
+impl Eq for time::domain::SampleClockRecord
+impl Eq for time::point::AbsoluteDeadline
+impl Eq for time::point::Converted
+impl Eq for time::point::Duration
+impl Eq for time::point::ExactConversion
+impl Eq for time::point::RelativeBudget
+impl Eq for time::point::Rescaled
+impl Eq for time::point::TimePoint
+impl Eq for time::point::UncertainTimePoint
+impl Eq for time::rational::Rational
+impl Eq for time::relation::Validity
+impl EventCollector: fn counters(&self) -> Vec<CounterRow>
+impl EventCollector: fn decoding(mut self, kinds: &crate::policy::EventKindRegistry) -> EventCollector
+impl EventCollector: fn drain(&self, at: TimePoint) -> Vec<Event>
+impl EventCollector: fn escalation(&self) -> Option<(EventKind, Reaction)>
+impl EventCollector: fn new(pairs: &[(EventSource, EventKind)], kinds: &[EventKind], ring_depth: usize, policy: &Policy) -> EventCollector
+impl EventCollector: fn view(self: &Arc<Self>, root: EventSource) -> Arc<dyn EventSink>
+impl EventCollector: fn view_of_island(self: &Arc<Self>, island: IslandId, components: BTreeSet<Ident>) -> Arc<dyn EventSink>
+impl EventKind: const COMPONENT_ACTION_REFUSED: &'static str
+impl EventKind: const COMPONENT_DEADLINE_MISS: &'static str
+impl EventKind: const DEVICE_LOST: &'static str
+impl EventKind: const EVENTS_DROPPED: &'static str
+impl EventKind: const EVENTS_OMITTED: &'static str
+impl EventKind: const LINK_BACKPRESSURE: &'static str
+impl EventKind: const STEP_LIVELOCK: &'static str
+impl EventKind: const UNFORESEEN: &'static str
+impl EventKind: fn as_str(&self) -> &str
+impl EventKind: fn kernel_kinds() -> Vec<EventKind>
+impl EventKind: fn parse(s: &str) -> Result<EventKind, RunError>
+impl EventKindDecl: fn new(kind: EventKind, default: Reaction, severity: Severity) -> Self
+impl EventKindRegistry: fn compile(&self, overrides: &BTreeMap<EventKind, Reaction>) -> Result<Policy, RunError>
+impl EventKindRegistry: fn get(&self, kind: &EventKind) -> Option<&EventKindDecl>
+impl EventKindRegistry: fn kinds(&self) -> Vec<EventKind>
+impl EventKindRegistry: fn new() -> EventKindRegistry
+impl EventKindRegistry: fn register(&mut self, owner: Option<Namespace>, decl: EventKindDecl) -> Result<(), RunError>
+impl EventKindRegistry: fn register_hot_decoder(&mut self, owner: Option<Namespace>, kind: &EventKind, decoder: HotDecoder) -> Result<(), RunError>
+impl EventKindRegistry: fn require(&self, kind: &EventKind) -> Result<&EventKindDecl, RunError>
+impl EventKindRegistry: fn with_kernel_kinds() -> EventKindRegistry
+impl EventSink for EventCollector
+impl ExactConversion: fn apply(&self, t: TimePoint) -> Result<Converted, TimeError>
+impl ExactConversion: fn from(&self) -> ClockDomainId
+impl ExactConversion: fn to(&self) -> ClockDomainId
+impl ExactConversion: fn try_exact(&self, t: TimePoint) -> Result<TimePoint, TimeError>
+impl ExecutionClass: fn derive(pacing: Pacing) -> ExecutionClass
+impl ExecutionClass: fn device_paced(self) -> bool
+impl ExecutionClass: fn may_claim_determinism(self) -> bool
+impl ExecutorDescriptor: fn new(module: ModuleRef, kind: Namespace, memory_domains: Vec<MemoryDomainId>, impl_kinds: Vec<Namespace>) -> Self
+impl ExperimentSpec: fn check_key_prefixes(&self, registry: &crate::module_api::ModuleRegistry) -> Result<(), SpecError>
+impl ExperimentSpec: fn from_json(doc: &serde_json::Value) -> Result<ExperimentSpec, SpecError>
+impl Factories: fn has(self, role: Role) -> bool
+impl Factories: fn roles(self) -> Vec<Role>
+impl Fidelity: const NONE: Fidelity
+impl Fidelity: fn new(timing: EnvelopeFidelity, continuity: EnvelopeFidelity, coercion: CoercionFidelity, rf: RfFidelity, transport: TransportFidelity) -> Self
+impl Fidelity: fn weakest(declared: &[Fidelity]) -> Fidelity
+impl Finite: fn get(self) -> f64
+impl Finite: fn new(x: f64) -> Option<Finite>
+impl From<&str> for Scalar
+impl From<InputRef> for WaveformRef
+impl From<ModuleRef> for ModuleReq
+impl From<ProfileRef> for ProfileReq
+impl From<SampleClockRecord> for super::SampleClockRecord
+impl From<String> for Scalar
+impl From<TimeError> for StreamError
+impl From<bool> for Scalar
+impl From<i64> for Scalar
+impl From<super::SampleClockRecord> for SampleClockRecord
+impl GeneratedWaveform: fn bytes(&self) -> &Arc<[u8]>
+impl GeneratedWaveform: fn hash(&self) -> &ContentHash
+impl GeneratedWaveform: fn is_empty(&self) -> bool
+impl GeneratedWaveform: fn len(&self) -> usize
+impl GeneratedWaveform: fn new(bytes: impl Into<Arc<[u8]>>) -> GeneratedWaveform
+impl GeneratedWaveform: fn ptr_eq(&self, other: &GeneratedWaveform) -> bool
+impl GeneratedWaveform: fn reference(&self) -> crate::event::WaveformRef
+impl Hash for binding::CheckStage
+impl Hash for contract::DataContractId
+impl Hash for contract::PortDirection
+impl Hash for contract::PortRef
+impl Hash for event::ActionId
+impl Hash for event::EventHandle
+impl Hash for event::EventKind
+impl Hash for event::EventSource
+impl Hash for event::Severity
+impl Hash for event::Target
+impl Hash for hash::ContentHash
+impl Hash for id::ClockDomainId
+impl Hash for id::DataLinkId
+impl Hash for id::IslandId
+impl Hash for id::MemoryDomainId
+impl Hash for id::ModuleId
+impl Hash for id::NodeId
+impl Hash for id::ResourceId
+impl Hash for id::RunId
+impl Hash for manifest::RunKind
+impl Hash for module_api::CoercionFidelity
+impl Hash for module_api::EnvelopeFidelity
+impl Hash for module_api::ExecutionClass
+impl Hash for module_api::ModuleErrorKind
+impl Hash for module_api::ModuleRef
+impl Hash for module_api::Pacing
+impl Hash for module_api::RfFidelity
+impl Hash for module_api::Role
+impl Hash for module_api::StopMode
+impl Hash for module_api::TransportFidelity
+impl Hash for module_api::UpdateClass
+impl Hash for module_api::Version
+impl Hash for module_api::VersionReq
+impl Hash for policy::Reaction
+impl Hash for run::CleanupMode
+impl Hash for run::CleanupStep
+impl Hash for run::Stage
+impl Hash for spec::CoercionPolicy
+impl Hash for spec::Ident
+impl Hash for spec::Key
+impl Hash for spec::Namespace
+impl Hash for spec::ValueKind
+impl Hash for stream::block::BlockFlags
+impl Hash for stream::block::ChannelMask
+impl Hash for stream::block::Direction
+impl Hash for stream::buffer::BufferRef
+impl Hash for stream::burst::BurstEnd
+impl Hash for stream::burst::LatePolicy
+impl Hash for stream::link::BackPressure
+impl Hash for stream::link::PublishOutcome
+impl Hash for time::authority::ScheduleHandle
+impl Hash for time::point::AbsoluteDeadline
+impl Hash for time::point::Duration
+impl Hash for time::point::TimePoint
+impl Hash for time::rational::Rational
+impl HostClock for SystemHostClock
+impl Ident: fn as_str(&self) -> &str
+impl Ident: fn parse(s: &str) -> Result<Ident, SpecError>
+impl InputRef: fn new(id: Ident, kind: Namespace, uri: String, hash: ContentHash, size_bytes: u64) -> Self
+impl InputStore for BTreeMap<ContentHash, Arc<[u8]>>
+impl InputStore for std::sync::Mutex<BTreeMap<ContentHash, Arc<[u8]>>>
+impl IslandId: const fn local(local: u32) -> Self
+impl JsonSchema for binding::AdmissionResult
+impl JsonSchema for binding::Binding
+impl JsonSchema for binding::BindingProfile
+impl JsonSchema for binding::CheckStage
+impl JsonSchema for binding::LinkPlacement
+impl JsonSchema for binding::Placements
+impl JsonSchema for binding::PreviewedCoercion
+impl JsonSchema for binding::Violation
+impl JsonSchema for contract::DataContract
+impl JsonSchema for contract::DataContractId
+impl JsonSchema for contract::Port
+impl JsonSchema for contract::PortDirection
+impl JsonSchema for contract::PortRef
+impl JsonSchema for event::Action
+impl JsonSchema for event::ActionId
+impl JsonSchema for event::ActionTemplate
+impl JsonSchema for event::ComponentActionRefusedPayload
+impl JsonSchema for event::ComponentDeadlineMissPayload
+impl JsonSchema for event::CounterRow
+impl JsonSchema for event::Event
+impl JsonSchema for event::EventKind
+impl JsonSchema for event::EventSource
+impl JsonSchema for event::Severity
+impl JsonSchema for event::Target
+impl JsonSchema for event::WaveformRef
+impl JsonSchema for hash::ContentHash
+impl JsonSchema for id::ClockDomainId
+impl JsonSchema for id::DataLinkId
+impl JsonSchema for id::IslandId
+impl JsonSchema for id::MemoryDomainId
+impl JsonSchema for id::ModuleId
+impl JsonSchema for id::NodeId
+impl JsonSchema for id::ResourceId
+impl JsonSchema for id::RunId
+impl JsonSchema for manifest::ArtifactMark
+impl JsonSchema for manifest::ArtifactRef
+impl JsonSchema for manifest::BindingSection
+impl JsonSchema for manifest::BuildInfo
+impl JsonSchema for manifest::ChildRecord
+impl JsonSchema for manifest::ClocksSection
+impl JsonSchema for manifest::EventsSection
+impl JsonSchema for manifest::GeneratedWaveformsSection
+impl JsonSchema for manifest::InputRef
+impl JsonSchema for manifest::LinkRecord
+impl JsonSchema for manifest::Manifest
+impl JsonSchema for manifest::ModuleEntry
+impl JsonSchema for manifest::ModuleSection
+impl JsonSchema for manifest::PrepareSection
+impl JsonSchema for manifest::RunKind
+impl JsonSchema for manifest::RunSection
+impl JsonSchema for manifest::ScheduledCoercions
+impl JsonSchema for manifest::SpecSection
+impl JsonSchema for manifest::TerminationSection
+impl JsonSchema for module_api::AuthorityDescriptor
+impl JsonSchema for module_api::CoerceReport
+impl JsonSchema for module_api::CoercionFidelity
+impl JsonSchema for module_api::CompileRule
+impl JsonSchema for module_api::ComponentDescriptor
+impl JsonSchema for module_api::ComponentImpl
+impl JsonSchema for module_api::ComponentPlacement
+impl JsonSchema for module_api::ComponentRequires
+impl JsonSchema for module_api::ComponentTiming
+impl JsonSchema for module_api::Dispatched
+impl JsonSchema for module_api::Driving
+impl JsonSchema for module_api::EnvelopeFidelity
+impl JsonSchema for module_api::ExecutionClass
+impl JsonSchema for module_api::ExecutorDescriptor
+impl JsonSchema for module_api::Fidelity
+impl JsonSchema for module_api::IslandDecl
+impl JsonSchema for module_api::LinkDescriptor
+impl JsonSchema for module_api::ModuleDescriptor
+impl JsonSchema for module_api::ModuleError
+impl JsonSchema for module_api::ModuleErrorKind
+impl JsonSchema for module_api::ModuleRef
+impl JsonSchema for module_api::ModuleReq
+impl JsonSchema for module_api::Pacing
+impl JsonSchema for module_api::ParamDecl
+impl JsonSchema for module_api::ProfileRef
+impl JsonSchema for module_api::ProfileReq
+impl JsonSchema for module_api::ProviderInstance
+impl JsonSchema for module_api::RejectedRequest
+impl JsonSchema for module_api::Requested
+impl JsonSchema for module_api::Resource
+impl JsonSchema for module_api::RfFidelity
+impl JsonSchema for module_api::Role
+impl JsonSchema for module_api::RtPolicy
+impl JsonSchema for module_api::SinkDescriptor
+impl JsonSchema for module_api::StepOutcome
+impl JsonSchema for module_api::StopMode
+impl JsonSchema for module_api::StopOutcome
+impl JsonSchema for module_api::TransportFidelity
+impl JsonSchema for module_api::UpdateClass
+impl JsonSchema for module_api::VerbDecl
+impl JsonSchema for module_api::Version
+impl JsonSchema for module_api::VersionReq
+impl JsonSchema for module_api::VocabularyDescriptor
+impl JsonSchema for module_api::VocabularyRequirement
+impl JsonSchema for plan::ExecutionPlan
+impl JsonSchema for plan::Fragment
+impl JsonSchema for plan::PrepareReport
+impl JsonSchema for policy::EventKindDecl
+impl JsonSchema for policy::Policy
+impl JsonSchema for policy::Reaction
+impl JsonSchema for run::CleanupFailure
+impl JsonSchema for run::CleanupMode
+impl JsonSchema for run::CleanupStep
+impl JsonSchema for run::RunState
+impl JsonSchema for run::Stage
+impl JsonSchema for run::StopCause
+impl JsonSchema for run::Termination
+impl JsonSchema for run::TransitionRecord
+impl JsonSchema for session::LogEntry
+impl JsonSchema for session::Outcome
+impl JsonSchema for session::SessionAction
+impl JsonSchema for session::SessionSpec
+impl JsonSchema for spec::CapabilityValue
+impl JsonSchema for spec::Coercion
+impl JsonSchema for spec::CoercionPolicy
+impl JsonSchema for spec::Constraint
+impl JsonSchema for spec::ExperimentSpec
+impl JsonSchema for spec::Finite
+impl JsonSchema for spec::GeneratedWaveforms
+impl JsonSchema for spec::Ident
+impl JsonSchema for spec::Key
+impl JsonSchema for spec::KeyDecl
+impl JsonSchema for spec::LinkReq
+impl JsonSchema for spec::Namespace
+impl JsonSchema for spec::OutputReq
+impl JsonSchema for spec::RejectedConstraint
+impl JsonSchema for spec::Requirements
+impl JsonSchema for spec::ResourceReq
+impl JsonSchema for spec::Scalar
+impl JsonSchema for spec::ScheduleEntry
+impl JsonSchema for spec::SinkFeed
+impl JsonSchema for spec::SpecGraph
+impl JsonSchema for spec::SpecPolicies
+impl JsonSchema for spec::SpecTime
+impl JsonSchema for spec::Value
+impl JsonSchema for spec::ValueKind
+impl JsonSchema for spec::VocabularyReq
+impl JsonSchema for spec::Warning
+impl JsonSchema for stream::block::Direction
+impl JsonSchema for stream::burst::BurstEnd
+impl JsonSchema for stream::burst::BurstRecord
+impl JsonSchema for stream::burst::LateOutcome
+impl JsonSchema for stream::burst::LatePolicy
+impl JsonSchema for stream::continuity::ChannelGap
+impl JsonSchema for stream::continuity::ContinuityMap
+impl JsonSchema for stream::continuity::Gap
+impl JsonSchema for stream::continuity::GapCause
+impl JsonSchema for stream::continuity::Segment
+impl JsonSchema for stream::link::BackPressure
+impl JsonSchema for stream::link::DataLinkDecl
+impl JsonSchema for time::domain::ClockDomain
+impl JsonSchema for time::domain::ClockDomainKind
+impl JsonSchema for time::domain::ClockEstimate
+impl JsonSchema for time::domain::EpochRef
+impl JsonSchema for time::domain::SampleClockRecord
+impl JsonSchema for time::point::AbsoluteDeadline
+impl JsonSchema for time::point::Duration
+impl JsonSchema for time::point::RelativeBudget
+impl JsonSchema for time::point::TimePoint
+impl JsonSchema for time::rational::Rational
+impl JsonSchema for time::relation::ClockRelation
+impl JsonSchema for time::relation::Validity
+impl KeptWaveform: fn bytes(&self) -> &[u8]
+impl KeptWaveform: fn failed(mut self, reason: impl Into<String>)
+impl KeptWaveform: fn hash(&self) -> &ContentHash
+impl KeptWaveform: fn written(mut self, uri: impl Into<String>) -> bool
+impl Key: fn as_str(&self) -> &str
+impl Key: fn has_prefix(&self, prefix: &Namespace) -> bool
+impl Key: fn is_extension(&self) -> bool
+impl Key: fn parse(s: &str) -> Result<Key, SpecError>
+impl KeyDecl: fn new(key: Key, kind: ValueKind, coercible: bool, coercion_default: CoercionPolicy, indexed: Option<u8>) -> Self
+impl LatePolicy: fn decide(self, registry: &ClockRegistry, target: TimePoint, now: TimePoint, min_lead: Duration) -> Result<LateOutcome, TimeError>
+impl LinkDescriptor: fn new(module: ModuleRef, kind: Namespace, connects: Vec<(MemoryDomainId, MemoryDomainId)>, policies: Vec<BackPressure>, cross_process: bool) -> Self
+impl Manifest: fn from_json(doc: &serde_json::Value) -> Result<Manifest, crate::spec::SpecError>
+impl Manifest: fn seal(&mut self) -> Result<ContentHash, HashError>
+impl Manifest: fn section(&self, source: &crate::event::EventSource, name: &str) -> Option<&serde_json::Value>
+impl Manifest: fn write_section(&mut self, owner: &Namespace, source: crate::event::EventSource, section: Namespace, content: serde_json::Value) -> Result<(), crate::run::RunError>
+impl MemoryDomainId: const fn local(local: u32) -> Self
+impl ModuleDescriptor: fn new(module: ModuleRef, roles: Vec<Role>, vocabularies: Vec<VocabularyRequirement>) -> Self
+impl ModuleError: fn rejected(message: impl Into<String>) -> ModuleError
+impl ModuleId: fn as_str(&self) -> &str
+impl ModuleId: fn parse(name: &str) -> Result<ModuleId, ResourceIdError>
+impl ModuleRegistry: fn key_decl(&self, key: &Key) -> Option<&KeyDecl>
+impl ModuleRegistry: fn link_descriptor(&self, module: &ModuleRef) -> Option<&LinkDescriptor>
+impl ModuleRegistry: fn link_descriptors(&self) -> &BTreeMap<ModuleRef, LinkDescriptor>
+impl ModuleRegistry: fn modules(&self) -> impl Iterator<Item = &ModuleDescriptor>
+impl ModuleRegistry: fn new() -> ModuleRegistry
+impl ModuleRegistry: fn register(&mut self, d: ModuleDescriptor, factories: Factories) -> Result<(), ModuleError>
+impl ModuleRegistry: fn register_link_descriptor(&mut self, descriptor: LinkDescriptor) -> Result<(), ModuleError>
+impl ModuleRegistry: fn register_vocabulary(&mut self, v: VocabularyDescriptor) -> Result<(), ModuleError>
+impl ModuleRegistry: fn resolve(&self, requirement: &ModuleReq) -> Result<ModuleRef, String>
+impl ModuleRegistry: fn verb(&self, ns: &Namespace, verb: &Ident) -> Option<&VerbDecl>
+impl ModuleRegistry: fn vocabulary(&self, id: &Namespace) -> Option<&VocabularyDescriptor>
+impl ModuleRegistry: fn vocabulary_of(&self, key: &Key) -> Option<&VocabularyDescriptor>
+impl ModuleReq: fn resolve<'a>(&self, registered: impl IntoIterator<Item = &'a ModuleRef>) -> Result<ModuleRef, String>
+impl ModuleReq: fn resolve_own(&self, own: &ModuleRef) -> Result<ModuleRef, String>
+impl Namespace: fn as_str(&self) -> &str
+impl Namespace: fn is_under(&self, other: &Namespace) -> bool
+impl Namespace: fn parse(s: &str) -> Result<Namespace, SpecError>
+impl NodeId: const LOCAL: NodeId
+impl Ord for Rational
+impl Ord for contract::DataContractId
+impl Ord for contract::PortRef
+impl Ord for event::ActionId
+impl Ord for event::EventKind
+impl Ord for event::EventSource
+impl Ord for event::Severity
+impl Ord for event::Target
+impl Ord for hash::ContentHash
+impl Ord for id::ClockDomainId
+impl Ord for id::DataLinkId
+impl Ord for id::IslandId
+impl Ord for id::MemoryDomainId
+impl Ord for id::ModuleId
+impl Ord for id::NodeId
+impl Ord for id::ResourceId
+impl Ord for id::RunId
+impl Ord for module_api::CoercionFidelity
+impl Ord for module_api::EnvelopeFidelity
+impl Ord for module_api::ModuleRef
+impl Ord for module_api::ProfileRef
+impl Ord for module_api::RfFidelity
+impl Ord for module_api::Role
+impl Ord for module_api::TransportFidelity
+impl Ord for module_api::Version
+impl Ord for module_api::VersionReq
+impl Ord for spec::Ident
+impl Ord for spec::Key
+impl Ord for spec::Namespace
+impl Ord for time::authority::ScheduleHandle
+impl PartialEq for GeneratedWaveform
+impl PartialEq for Scalar
+impl PartialEq for binding::AdmissionResult
+impl PartialEq for binding::Binding
+impl PartialEq for binding::BindingProfile
+impl PartialEq for binding::CheckStage
+impl PartialEq for binding::LinkPlacement
+impl PartialEq for binding::Placements
+impl PartialEq for binding::PreviewedCoercion
+impl PartialEq for binding::Violation
+impl PartialEq for contract::DataContract
+impl PartialEq for contract::DataContractId
+impl PartialEq for contract::Port
+impl PartialEq for contract::PortDirection
+impl PartialEq for contract::PortRef
+impl PartialEq for coordinator::RunHandleError
+impl PartialEq for event::Action
+impl PartialEq for event::ActionId
+impl PartialEq for event::ActionTemplate
+impl PartialEq for event::ComponentActionRefusedPayload
+impl PartialEq for event::ComponentDeadlineMissPayload
+impl PartialEq for event::CounterRow
+impl PartialEq for event::Event
+impl PartialEq for event::EventHandle
+impl PartialEq for event::EventKind
+impl PartialEq for event::EventRecord
+impl PartialEq for event::EventSource
+impl PartialEq for event::Severity
+impl PartialEq for event::Target
+impl PartialEq for event::WaveformRef
+impl PartialEq for hash::ContentHash
+impl PartialEq for hash::HashError
+impl PartialEq for id::ClockDomainId
+impl PartialEq for id::DataLinkId
+impl PartialEq for id::IslandId
+impl PartialEq for id::MemoryDomainId
+impl PartialEq for id::ModuleId
+impl PartialEq for id::NodeId
+impl PartialEq for id::ResourceId
+impl PartialEq for id::ResourceIdError
+impl PartialEq for id::RunId
+impl PartialEq for manifest::ArtifactMark
+impl PartialEq for manifest::ArtifactRef
+impl PartialEq for manifest::BindingSection
+impl PartialEq for manifest::BuildInfo
+impl PartialEq for manifest::ChildRecord
+impl PartialEq for manifest::ClocksSection
+impl PartialEq for manifest::EventsSection
+impl PartialEq for manifest::GeneratedWaveformsSection
+impl PartialEq for manifest::InputRef
+impl PartialEq for manifest::LinkRecord
+impl PartialEq for manifest::Manifest
+impl PartialEq for manifest::ModuleEntry
+impl PartialEq for manifest::ModuleSection
+impl PartialEq for manifest::PrepareSection
+impl PartialEq for manifest::RunKind
+impl PartialEq for manifest::RunSection
+impl PartialEq for manifest::ScheduledCoercions
+impl PartialEq for manifest::SpecSection
+impl PartialEq for manifest::TerminationSection
+impl PartialEq for module_api::AuthorityDescriptor
+impl PartialEq for module_api::CoerceReport
+impl PartialEq for module_api::CoercionFidelity
+impl PartialEq for module_api::CompileRule
+impl PartialEq for module_api::ComponentDescriptor
+impl PartialEq for module_api::ComponentImpl
+impl PartialEq for module_api::ComponentPlacement
+impl PartialEq for module_api::ComponentRequires
+impl PartialEq for module_api::ComponentTiming
+impl PartialEq for module_api::Dispatched
+impl PartialEq for module_api::Driving
+impl PartialEq for module_api::EnvelopeFidelity
+impl PartialEq for module_api::ExecutionClass
+impl PartialEq for module_api::ExecutorDescriptor
+impl PartialEq for module_api::Factories
+impl PartialEq for module_api::Fidelity
+impl PartialEq for module_api::IslandDecl
+impl PartialEq for module_api::LinkDescriptor
+impl PartialEq for module_api::ModuleDescriptor
+impl PartialEq for module_api::ModuleError
+impl PartialEq for module_api::ModuleErrorKind
+impl PartialEq for module_api::ModuleRef
+impl PartialEq for module_api::ModuleReq
+impl PartialEq for module_api::Pacing
+impl PartialEq for module_api::ParamDecl
+impl PartialEq for module_api::ProfileRef
+impl PartialEq for module_api::ProfileReq
+impl PartialEq for module_api::ProviderInstance
+impl PartialEq for module_api::RejectedRequest
+impl PartialEq for module_api::Requested
+impl PartialEq for module_api::Resource
+impl PartialEq for module_api::RfFidelity
+impl PartialEq for module_api::Role
+impl PartialEq for module_api::RtPolicy
+impl PartialEq for module_api::SinkDescriptor
+impl PartialEq for module_api::StepOutcome
+impl PartialEq for module_api::StopMode
+impl PartialEq for module_api::StopOutcome
+impl PartialEq for module_api::TransportFidelity
+impl PartialEq for module_api::UpdateClass
+impl PartialEq for module_api::VerbDecl
+impl PartialEq for module_api::Version
+impl PartialEq for module_api::VersionReq
+impl PartialEq for module_api::VocabularyDescriptor
+impl PartialEq for module_api::VocabularyRequirement
+impl PartialEq for plan::ExecutionPlan
+impl PartialEq for plan::Fragment
+impl PartialEq for plan::PrepareReport
+impl PartialEq for policy::EventKindDecl
+impl PartialEq for policy::Policy
+impl PartialEq for policy::Reaction
+impl PartialEq for run::CleanupFailure
+impl PartialEq for run::CleanupMode
+impl PartialEq for run::CleanupStep
+impl PartialEq for run::RunError
+impl PartialEq for run::RunState
+impl PartialEq for run::Stage
+impl PartialEq for run::StopCause
+impl PartialEq for run::Termination
+impl PartialEq for run::TransitionRecord
+impl PartialEq for session::LogEntry
+impl PartialEq for session::Outcome
+impl PartialEq for session::SessionAction
+impl PartialEq for session::SessionSpec
+impl PartialEq for spec::CapabilityValue
+impl PartialEq for spec::Coercion
+impl PartialEq for spec::CoercionPolicy
+impl PartialEq for spec::Constraint
+impl PartialEq for spec::ExperimentSpec
+impl PartialEq for spec::Finite
+impl PartialEq for spec::GeneratedWaveforms
+impl PartialEq for spec::Ident
+impl PartialEq for spec::Key
+impl PartialEq for spec::KeyDecl
+impl PartialEq for spec::LinkReq
+impl PartialEq for spec::Namespace
+impl PartialEq for spec::OutputReq
+impl PartialEq for spec::RejectedConstraint
+impl PartialEq for spec::Requirements
+impl PartialEq for spec::ResourceReq
+impl PartialEq for spec::ScheduleEntry
+impl PartialEq for spec::SinkFeed
+impl PartialEq for spec::SpecError
+impl PartialEq for spec::SpecGraph
+impl PartialEq for spec::SpecPolicies
+impl PartialEq for spec::SpecTime
+impl PartialEq for spec::Value
+impl PartialEq for spec::ValueKind
+impl PartialEq for spec::VocabularyReq
+impl PartialEq for spec::Warning
+impl PartialEq for stream::StreamError
+impl PartialEq for stream::block::BlockFlags
+impl PartialEq for stream::block::BlockHeader
+impl PartialEq for stream::block::ChannelMask
+impl PartialEq for stream::block::Direction
+impl PartialEq for stream::block::SampleBlock
+impl PartialEq for stream::buffer::BufferRef
+impl PartialEq for stream::burst::BurstEnd
+impl PartialEq for stream::burst::BurstOpen
+impl PartialEq for stream::burst::BurstRecord
+impl PartialEq for stream::burst::BurstState
+impl PartialEq for stream::burst::BurstStep
+impl PartialEq for stream::burst::LateOutcome
+impl PartialEq for stream::burst::LatePolicy
+impl PartialEq for stream::continuity::ChannelGap
+impl PartialEq for stream::continuity::ContinuityMap
+impl PartialEq for stream::continuity::Gap
+impl PartialEq for stream::continuity::GapCause
+impl PartialEq for stream::continuity::Segment
+impl PartialEq for stream::link::BackPressure
+impl PartialEq for stream::link::DataLinkDecl
+impl PartialEq for stream::link::DropCarry
+impl PartialEq for stream::link::PublishOutcome
+impl PartialEq for time::TimeError
+impl PartialEq for time::authority::ScheduleHandle
+impl PartialEq for time::domain::ClockDomain
+impl PartialEq for time::domain::ClockDomainKind
+impl PartialEq for time::domain::ClockEstimate
+impl PartialEq for time::domain::EpochRef
+impl PartialEq for time::domain::SampleClockHandle
+impl PartialEq for time::domain::SampleClockOwner
+impl PartialEq for time::domain::SampleClockRecord
+impl PartialEq for time::point::AbsoluteDeadline
+impl PartialEq for time::point::Converted
+impl PartialEq for time::point::Duration
+impl PartialEq for time::point::ExactConversion
+impl PartialEq for time::point::RelativeBudget
+impl PartialEq for time::point::Rescaled
+impl PartialEq for time::point::TimePoint
+impl PartialEq for time::point::UncertainTimePoint
+impl PartialEq for time::rational::Rational
+impl PartialEq for time::relation::ClockRelation
+impl PartialEq for time::relation::Validity
+impl PartialOrd for Rational
+impl PartialOrd for Scalar
+impl PartialOrd for contract::DataContractId
+impl PartialOrd for contract::PortRef
+impl PartialOrd for event::ActionId
+impl PartialOrd for event::EventKind
+impl PartialOrd for event::EventSource
+impl PartialOrd for event::Severity
+impl PartialOrd for event::Target
+impl PartialOrd for hash::ContentHash
+impl PartialOrd for id::ClockDomainId
+impl PartialOrd for id::DataLinkId
+impl PartialOrd for id::IslandId
+impl PartialOrd for id::MemoryDomainId
+impl PartialOrd for id::ModuleId
+impl PartialOrd for id::NodeId
+impl PartialOrd for id::ResourceId
+impl PartialOrd for id::RunId
+impl PartialOrd for module_api::CoercionFidelity
+impl PartialOrd for module_api::EnvelopeFidelity
+impl PartialOrd for module_api::ModuleRef
+impl PartialOrd for module_api::ProfileRef
+impl PartialOrd for module_api::RfFidelity
+impl PartialOrd for module_api::Role
+impl PartialOrd for module_api::TransportFidelity
+impl PartialOrd for module_api::Version
+impl PartialOrd for module_api::VersionReq
+impl PartialOrd for spec::Finite
+impl PartialOrd for spec::Ident
+impl PartialOrd for spec::Key
+impl PartialOrd for spec::Namespace
+impl PartialOrd for time::authority::ScheduleHandle
+impl Policy: fn by_severity(severity: Severity) -> Reaction
+impl Policy: fn reaction_for(&self, kind: &EventKind) -> Reaction
+impl Policy: fn reaction_for_event(&self, kind: &EventKind, severity: Severity) -> Reaction
+impl PrepareReport: fn new(effective: BTreeMap<Key, Value>, coercions: Vec<Coercion>) -> Self
+impl ProfileReq: fn admits(&self, profile: &ProfileRef) -> bool
+impl ProfileReq: fn resolve<'a>(&self, offered: impl IntoIterator<Item = &'a ProfileRef>) -> Result<ProfileRef, String>
+impl ProviderInstance: fn new(id: ResourceId, module: ModuleRef, profile: Option<ProfileRef>, tree: Resource, fidelity: Fidelity, driving: Driving, min_command_lead: Option<crate::time::Duration>) -> Self
+impl Rational: const ONE: Rational
+impl Rational: fn checked_div(self, other: Rational) -> Result<Rational, TimeError>
+impl Rational: fn checked_mul(self, other: Rational) -> Result<Rational, TimeError>
+impl Rational: fn den(self) -> u64
+impl Rational: fn exceeds(self, cap: u64) -> bool
+impl Rational: fn integer(n: u64) -> Result<Rational, TimeError>
+impl Rational: fn new(num: u64, den: u64) -> Result<Rational, TimeError>
+impl Rational: fn num(self) -> u64
+impl Rational: fn recip(self) -> Rational
+impl RelativeBudget: fn deadline_from(self, arrival: TimePoint) -> Result<AbsoluteDeadline, TimeError>
+impl RelativeBudget: fn duration(self) -> Duration
+impl RelativeBudget: fn new(duration: Duration) -> Result<RelativeBudget, TimeError>
+impl Rescaled: fn floor(self) -> Duration
+impl Rescaled: fn remainder(self) -> Option<Rational>
+impl Resource: fn new(id: ResourceId, kind: Namespace) -> Self
+impl Resource: fn walk(&self) -> Vec<&Resource>
+impl ResourceId: const MAX_DEPTH: usize
+impl ResourceId: const MAX_PATH_LEN: usize
+impl ResourceId: fn child(&self, segment: &str) -> Result<ResourceId, ResourceIdError>
+impl ResourceId: fn is_within(&self, other: &ResourceId) -> bool
+impl ResourceId: fn node(&self) -> NodeId
+impl ResourceId: fn parent(&self) -> Option<ResourceId>
+impl ResourceId: fn parse(path: &str) -> Result<ResourceId, ResourceIdError>
+impl ResourceId: fn path(&self) -> &str
+impl ResourceId: fn segments(&self) -> impl Iterator<Item = &str>
+impl Role: fn step_rank(self) -> u8
+impl RunHandle: fn advance_to(&mut self, target: TimePoint) -> Result<(), super::RunHandleError>
+impl RunHandle: fn disconnect(&mut self)
+impl RunHandle: fn disconnect_signal(&self) -> impl Fn() + Send + Sync + 'static
+impl RunHandle: fn effective(&self) -> BTreeMap<Ident, BTreeMap<Key, Value>>
+impl RunHandle: fn event_count(&self) -> usize
+impl RunHandle: fn events(&self, from: usize) -> Vec<Event>
+impl RunHandle: fn events_with_end(&self, from: usize) ->(Vec<Event>, usize)
+impl RunHandle: fn finish(mut self) -> Manifest
+impl RunHandle: fn id(&self) -> RunId
+impl RunHandle: fn kind(&self) -> RunKind
+impl RunHandle: fn now(&self) -> TimePoint
+impl RunHandle: fn run_child(&mut self, spec_doc: &serde_json::Value, profile_doc: &serde_json::Value, assembly: Assembly, drive: &mut dyn FnMut(&mut RunHandle),) -> Result<(LogEntry, Option<Manifest>), RunHandleError>
+impl RunHandle: fn run_until_end(&mut self, horizon: TimePoint) -> Result<(), super::RunHandleError>
+impl RunHandle: fn sample_clocks(&self) -> Vec<SampleClockRecord>
+impl RunHandle: fn start_instant(&self) -> Option<TimePoint>
+impl RunHandle: fn state(&self) -> RunState
+impl RunHandle: fn submit(&mut self, action: SessionAction, waveform: Option<&[u8]>) -> Result<LogEntry, RunHandleError>
+impl RunHandle: fn wait_for(&mut self, kinds: &[EventKind], from: usize, horizon: TimePoint) -> Result<Option<usize>, super::RunHandleError>
+impl RunId: fn as_str(&self) -> &str
+impl RunId: fn from_string(s: String) -> RunId
+impl RunId: fn generate() -> RunId
+impl RunState: fn can_move_to(&self, to: &RunState) -> bool
+impl SampleBlock: fn buffer(&self) -> BufferRef
+impl SampleBlock: fn end_time(&self) -> Result<TimePoint, TimeError>
+impl SampleBlock: fn first_sample_time(&self) -> TimePoint
+impl SampleBlock: fn header(&self) -> &BlockHeader
+impl SampleBlock: fn host_bytes(&self) -> Option<&[u8]>
+impl SampleBlock: fn new(header: BlockHeader, buffer: BufferRef, bytes_per_sample: u32) -> Result<SampleBlock, StreamError>
+impl SampleBlock: fn new_host(header: BlockHeader, memory_domain: MemoryDomainId, bytes: std::sync::Arc<[u8]>, bytes_per_sample: u32) -> Result<SampleBlock, StreamError>
+impl SampleClockHandle: fn id(&self) -> ClockDomainId
+impl SampleClockHandle: fn owner(&self) -> &SampleClockOwner
+impl SampleClockHandle: fn port(&self) -> Option<&PortRef>
+impl SampleClockHandle: fn root(&self) -> ClockDomainId
+impl SampleClockHandle: fn root_ticks_per_tick(&self) -> Rational
+impl SampleClockHandle: fn stream(&self) -> Option<&ResourceId>
+impl SampleClockOwner: fn port(&self) -> Option<&PortRef>
+impl SampleClockOwner: fn stream(&self) -> Option<&ResourceId>
+impl SampleClockRecord: fn port(&self) -> Option<&PortRef>
+impl SampleClockRecord: fn stream(&self) -> Option<&ResourceId>
+impl Scalar: fn cmp_applied(&self, applied: &Scalar) -> Option<std::cmp::Ordering>
+impl Scalar: fn kind(&self) -> ValueKind
+impl ScheduleHandle: fn new(at: TimePoint, seq: u64) -> Self
+impl Serialize for binding::AdmissionResult
+impl Serialize for binding::Binding
+impl Serialize for binding::BindingProfile
+impl Serialize for binding::CheckStage
+impl Serialize for binding::LinkPlacement
+impl Serialize for binding::Placements
+impl Serialize for binding::PreviewedCoercion
+impl Serialize for binding::Violation
+impl Serialize for contract::DataContract
+impl Serialize for contract::DataContractId
+impl Serialize for contract::Port
+impl Serialize for contract::PortDirection
+impl Serialize for contract::PortRef
+impl Serialize for event::Action
+impl Serialize for event::ActionId
+impl Serialize for event::ActionTemplate
+impl Serialize for event::ComponentActionRefusedPayload
+impl Serialize for event::ComponentDeadlineMissPayload
+impl Serialize for event::CounterRow
+impl Serialize for event::Event
+impl Serialize for event::EventKind
+impl Serialize for event::EventSource
+impl Serialize for event::Severity
+impl Serialize for event::Target
+impl Serialize for event::WaveformRef
+impl Serialize for hash::ContentHash
+impl Serialize for id::ClockDomainId
+impl Serialize for id::DataLinkId
+impl Serialize for id::IslandId
+impl Serialize for id::MemoryDomainId
+impl Serialize for id::ModuleId
+impl Serialize for id::NodeId
+impl Serialize for id::ResourceId
+impl Serialize for id::RunId
+impl Serialize for manifest::ArtifactMark
+impl Serialize for manifest::ArtifactRef
+impl Serialize for manifest::BindingSection
+impl Serialize for manifest::BuildInfo
+impl Serialize for manifest::ChildRecord
+impl Serialize for manifest::ClocksSection
+impl Serialize for manifest::EventsSection
+impl Serialize for manifest::GeneratedWaveformsSection
+impl Serialize for manifest::InputRef
+impl Serialize for manifest::LinkRecord
+impl Serialize for manifest::Manifest
+impl Serialize for manifest::ModuleEntry
+impl Serialize for manifest::ModuleSection
+impl Serialize for manifest::PrepareSection
+impl Serialize for manifest::RunKind
+impl Serialize for manifest::RunSection
+impl Serialize for manifest::ScheduledCoercions
+impl Serialize for manifest::SpecSection
+impl Serialize for manifest::TerminationSection
+impl Serialize for module_api::AuthorityDescriptor
+impl Serialize for module_api::CoerceReport
+impl Serialize for module_api::CoercionFidelity
+impl Serialize for module_api::CompileRule
+impl Serialize for module_api::ComponentDescriptor
+impl Serialize for module_api::ComponentImpl
+impl Serialize for module_api::ComponentPlacement
+impl Serialize for module_api::ComponentRequires
+impl Serialize for module_api::ComponentTiming
+impl Serialize for module_api::Dispatched
+impl Serialize for module_api::Driving
+impl Serialize for module_api::EnvelopeFidelity
+impl Serialize for module_api::ExecutionClass
+impl Serialize for module_api::ExecutorDescriptor
+impl Serialize for module_api::Fidelity
+impl Serialize for module_api::IslandDecl
+impl Serialize for module_api::LinkDescriptor
+impl Serialize for module_api::ModuleDescriptor
+impl Serialize for module_api::ModuleError
+impl Serialize for module_api::ModuleErrorKind
+impl Serialize for module_api::ModuleRef
+impl Serialize for module_api::ModuleReq
+impl Serialize for module_api::Pacing
+impl Serialize for module_api::ParamDecl
+impl Serialize for module_api::ProfileRef
+impl Serialize for module_api::ProfileReq
+impl Serialize for module_api::ProviderInstance
+impl Serialize for module_api::RejectedRequest
+impl Serialize for module_api::Requested
+impl Serialize for module_api::Resource
+impl Serialize for module_api::RfFidelity
+impl Serialize for module_api::Role
+impl Serialize for module_api::RtPolicy
+impl Serialize for module_api::SinkDescriptor
+impl Serialize for module_api::StepOutcome
+impl Serialize for module_api::StopMode
+impl Serialize for module_api::StopOutcome
+impl Serialize for module_api::TransportFidelity
+impl Serialize for module_api::UpdateClass
+impl Serialize for module_api::VerbDecl
+impl Serialize for module_api::Version
+impl Serialize for module_api::VersionReq
+impl Serialize for module_api::VocabularyDescriptor
+impl Serialize for module_api::VocabularyRequirement
+impl Serialize for plan::ExecutionPlan
+impl Serialize for plan::Fragment
+impl Serialize for plan::PrepareReport
+impl Serialize for policy::EventKindDecl
+impl Serialize for policy::Policy
+impl Serialize for policy::Reaction
+impl Serialize for run::CleanupFailure
+impl Serialize for run::CleanupMode
+impl Serialize for run::CleanupStep
+impl Serialize for run::RunState
+impl Serialize for run::Stage
+impl Serialize for run::StopCause
+impl Serialize for run::Termination
+impl Serialize for run::TransitionRecord
+impl Serialize for session::LogEntry
+impl Serialize for session::Outcome
+impl Serialize for session::SessionAction
+impl Serialize for session::SessionSpec
+impl Serialize for spec::CapabilityValue
+impl Serialize for spec::Coercion
+impl Serialize for spec::CoercionPolicy
+impl Serialize for spec::Constraint
+impl Serialize for spec::ExperimentSpec
+impl Serialize for spec::Finite
+impl Serialize for spec::GeneratedWaveforms
+impl Serialize for spec::Ident
+impl Serialize for spec::Key
+impl Serialize for spec::KeyDecl
+impl Serialize for spec::LinkReq
+impl Serialize for spec::Namespace
+impl Serialize for spec::OutputReq
+impl Serialize for spec::RejectedConstraint
+impl Serialize for spec::Requirements
+impl Serialize for spec::ResourceReq
+impl Serialize for spec::Scalar
+impl Serialize for spec::ScheduleEntry
+impl Serialize for spec::SinkFeed
+impl Serialize for spec::SpecGraph
+impl Serialize for spec::SpecPolicies
+impl Serialize for spec::SpecTime
+impl Serialize for spec::Value
+impl Serialize for spec::ValueKind
+impl Serialize for spec::VocabularyReq
+impl Serialize for spec::Warning
+impl Serialize for stream::block::Direction
+impl Serialize for stream::burst::BurstEnd
+impl Serialize for stream::burst::BurstRecord
+impl Serialize for stream::burst::LateOutcome
+impl Serialize for stream::burst::LatePolicy
+impl Serialize for stream::continuity::ChannelGap
+impl Serialize for stream::continuity::ContinuityMap
+impl Serialize for stream::continuity::Gap
+impl Serialize for stream::continuity::GapCause
+impl Serialize for stream::continuity::Segment
+impl Serialize for stream::link::BackPressure
+impl Serialize for stream::link::DataLinkDecl
+impl Serialize for time::domain::ClockDomain
+impl Serialize for time::domain::ClockDomainKind
+impl Serialize for time::domain::ClockEstimate
+impl Serialize for time::domain::EpochRef
+impl Serialize for time::domain::SampleClockRecord
+impl Serialize for time::point::AbsoluteDeadline
+impl Serialize for time::point::Duration
+impl Serialize for time::point::RelativeBudget
+impl Serialize for time::point::TimePoint
+impl Serialize for time::rational::Rational
+impl Serialize for time::relation::ClockRelation
+impl Serialize for time::relation::Validity
+impl SessionSpec: fn from_json(doc: &serde_json::Value) -> Result<SessionSpec, SpecError>
+impl SinkDescriptor: fn new(module: ModuleRef, kind: Namespace, memory_domains: Vec<MemoryDomainId>, contracts: Vec<DataContractId>, artifact_kinds: Vec<Namespace>) -> Self
+impl SpecSection: fn of(spec: &ExperimentSpec, source: Option<ContentHash>) -> Result<SpecSection, HashError>
+impl SystemHostClock: fn new() -> SystemHostClock
+impl TimePoint: const fn domain(self) -> ClockDomainId
+impl TimePoint: const fn new(domain: ClockDomainId, ticks: i64) -> TimePoint
+impl TimePoint: fn checked_add(self, d: Duration) -> Result<TimePoint, TimeError>
+impl TimePoint: fn checked_sub(self, other: TimePoint) -> Result<Duration, TimeError>
+impl TimePoint: fn checked_sub_duration(self, d: Duration) -> Result<TimePoint, TimeError>
+impl TimePoint: fn ticks_in(self, domain: ClockDomainId) -> Result<i64, TimeError>
+impl TimePoint: fn try_cmp(self, other: TimePoint) -> Result<Ordering, TimeError>
+impl TryFrom<f64> for Scalar
+impl TryFrom<f64> for Scalar: type Error = ()
+impl TryFrom<f64> for Value
+impl TryFrom<f64> for Value: type Error = ()
+impl UncertainTimePoint: fn nominal(self) -> TimePoint
+impl UncertainTimePoint: fn uncertainty(self) -> Duration
+impl Value: fn as_scalar(&self) -> Option<&Scalar>
+impl Value: fn kind(&self) -> ValueKind
+impl Value: fn num(x: f64) -> Option<Value>
+impl VerbDecl: fn new(verb: Ident, compiles_to: CompileRule) -> Self
+impl Version: const fn new(major: u32, minor: u32, patch: u32) -> Version
+impl VersionReq: fn matches(self, v: Version) -> bool
+impl Violation: fn new(check: Namespace, reason: String) -> Self
+impl VocabularyDescriptor: fn new(id: Namespace, version: Version, event_kinds: Vec<EventKindDecl>) -> Self
+impl WaveformRef: fn bytes(&self, carried: Option<&GeneratedWaveform>, inputs: &dyn InputStore) -> Option<Arc<[u8]>>
+impl WaveformRef: fn hash(&self) -> Option<&ContentHash>
+impl WaveformRef: fn size_bytes(&self) -> u64
+impl fmt::Debug for GeneratedWaveform
+impl fmt::Debug for KeptWaveform
+impl fmt::Display for BlockFlags
+impl fmt::Display for CapabilityValue
+impl fmt::Display for ClockDomainId
+impl fmt::Display for Constraint
+impl fmt::Display for ContentHash
+impl fmt::Display for DataContractId
+impl fmt::Display for DataLinkId
+impl fmt::Display for Duration
+impl fmt::Display for EventKind
+impl fmt::Display for EventSource
+impl fmt::Display for HashError
+impl fmt::Display for IslandId
+impl fmt::Display for MemoryDomainId
+impl fmt::Display for ModuleError
+impl fmt::Display for ModuleId
+impl fmt::Display for NodeId
+impl fmt::Display for Rational
+impl fmt::Display for RejectedConstraint
+impl fmt::Display for ResourceId
+impl fmt::Display for ResourceIdError
+impl fmt::Display for RunError
+impl fmt::Display for RunHandleError
+impl fmt::Display for RunId
+impl fmt::Display for Scalar
+impl fmt::Display for SpecError
+impl fmt::Display for StopCause
+impl fmt::Display for StreamError
+impl fmt::Display for Target
+impl fmt::Display for Termination
+impl fmt::Display for TimeError
+impl fmt::Display for TimePoint
+impl fmt::Display for Value
+impl fmt::Display for Version
+impl std::error::Error for HashError
+impl std::error::Error for ModuleError
+impl std::error::Error for ResourceIdError
+impl std::error::Error for RunError
+impl std::error::Error for RunHandleError
+impl std::error::Error for SpecError
+impl std::error::Error for StreamError
+impl std::error::Error for TimeError
+impl std::fmt::Display for ProfileReq
+impl std::fmt::Display for Violation
+impl<'de> Deserialize<'de> for ClockEstimate
+impl<'de> Deserialize<'de> for ClockRelation
+impl<'de> Deserialize<'de> for ContentHash
+impl<'de> Deserialize<'de> for DataContractId
+impl<'de> Deserialize<'de> for EventKind
+impl<'de> Deserialize<'de> for Finite
+impl<'de> Deserialize<'de> for Ident
+impl<'de> Deserialize<'de> for Key
+impl<'de> Deserialize<'de> for ModuleId
+impl<'de> Deserialize<'de> for Namespace
+impl<'de> Deserialize<'de> for NodeId
+impl<'de> Deserialize<'de> for Rational
+impl<'de> Deserialize<'de> for RelativeBudget
+impl<'de> Deserialize<'de> for ResourceId
+impl<'de> Deserialize<'de> for Scalar
+impl<'de> Deserialize<'de> for Value
+impl<T: Into<Scalar>> From<T> for Value
+manifest: mod
+manifest::ArtifactMark.kind: EventKind
+manifest::ArtifactMark.more: bool
+manifest::ArtifactMark.time: TimePoint
+manifest::ArtifactMark: struct
+manifest::ArtifactRef.continuity: Vec<ContinuityMap>
+manifest::ArtifactRef.contract: Option<DataContractId>
+manifest::ArtifactRef.hash: Option<ContentHash>
+manifest::ArtifactRef.id: Ident
+manifest::ArtifactRef.kind: Namespace
+manifest::ArtifactRef.marks: Vec<ArtifactMark>
+manifest::ArtifactRef.partial: bool
+manifest::ArtifactRef.size_bytes: u64
+manifest::ArtifactRef.uri: String
+manifest::ArtifactRef: struct
+manifest::BindingSection.body: serde_json::Value
+manifest::BindingSection.hash: ContentHash
+manifest::BindingSection: struct
+manifest::BuildInfo.modified: Option<bool>
+manifest::BuildInfo.program: String
+manifest::BuildInfo.revision: Option<String>
+manifest::BuildInfo.version: String
+manifest::BuildInfo: struct
+manifest::ChildRecord.manifest: Option<ContentHash>
+manifest::ChildRecord.run: RunId
+manifest::ChildRecord.seq: u32
+manifest::ChildRecord: struct
+manifest::ClocksSection.domains: Vec<ClockDomain>
+manifest::ClocksSection.relations: Vec<ClockRelation>
+manifest::ClocksSection.sample_clocks: Vec<SampleClockRecord>
+manifest::ClocksSection: struct
+manifest::EventsSection.counters: Vec<CounterRow>
+manifest::EventsSection.delivered: Vec<Event>
+manifest::EventsSection.delivered_per_source_kind: Option<u64>
+manifest::EventsSection: struct
+manifest::GeneratedWaveformsSection.admitted: u64
+manifest::GeneratedWaveformsSection.kept: Vec<ArtifactRef>
+manifest::GeneratedWaveformsSection.not_kept: u64
+manifest::GeneratedWaveformsSection: struct
+manifest::InputRef.channels: Option<u32>
+manifest::InputRef.contract: Option<DataContractId>
+manifest::InputRef.hash: ContentHash
+manifest::InputRef.id: Ident
+manifest::InputRef.kind: Namespace
+manifest::InputRef.size_bytes: u64
+manifest::InputRef.uri: String
+manifest::InputRef: struct
+manifest::LinkRecord.drops: Option<u64>
+manifest::LinkRecord.link: DataLinkId
+manifest::LinkRecord: struct
+manifest::Manifest.action_log: Vec<crate::session::LogEntry>
+manifest::Manifest.admission: AdmissionResult
+manifest::Manifest.artifacts: BTreeMap<Ident, Vec<ArtifactRef>>
+manifest::Manifest.binding: BindingSection
+manifest::Manifest.clocks: ClocksSection
+manifest::Manifest.components: BTreeMap<Ident, ContentHash>
+manifest::Manifest.events: EventsSection
+manifest::Manifest.generated_waveforms: GeneratedWaveformsSection
+manifest::Manifest.hash: Option<ContentHash>
+manifest::Manifest.inputs: Vec<InputRef>
+manifest::Manifest.links: Vec<LinkRecord>
+manifest::Manifest.modules: Vec<ModuleEntry>
+manifest::Manifest.plan: Option<ExecutionPlan>
+manifest::Manifest.policy: Option<Policy>
+manifest::Manifest.prepare: PrepareSection
+manifest::Manifest.run: RunSection
+manifest::Manifest.schedule: Vec<ScheduledCoercions>
+manifest::Manifest.sections: Vec<ModuleSection>
+manifest::Manifest.spec: SpecSection
+manifest::Manifest.termination: TerminationSection
+manifest::Manifest.version: u32
+manifest::Manifest.vocabularies: BTreeMap<Namespace, Version>
+manifest::Manifest: struct
+manifest::ModuleEntry.impl_hash: Option<ContentHash>
+manifest::ModuleEntry.module: ModuleRef
+manifest::ModuleEntry.profile: Option<ProfileRef>
+manifest::ModuleEntry: struct
+manifest::ModuleSection.content: serde_json::Value
+manifest::ModuleSection.name: Namespace
+manifest::ModuleSection.source: crate::event::EventSource
+manifest::ModuleSection: struct
+manifest::PrepareSection.reports: BTreeMap<Ident, PrepareReport>
+manifest::PrepareSection: struct
+manifest::RunKind: enum
+manifest::RunSection.build: Option<BuildInfo>
+manifest::RunSection.children: Vec<ChildRecord>
+manifest::RunSection.deterministic: bool
+manifest::RunSection.execution_class: Option<ExecutionClass>
+manifest::RunSection.fidelity: Fidelity
+manifest::RunSection.id: RunId
+manifest::RunSection.kind: RunKind
+manifest::RunSection.parent: Option<RunId>
+manifest::RunSection.transitions: Vec<TransitionRecord>
+manifest::RunSection: struct
+manifest::ScheduledCoercions.coercions: Vec<Coercion>
+manifest::ScheduledCoercions.entry: u32
+manifest::ScheduledCoercions.warnings: Vec<Warning>
+manifest::ScheduledCoercions: struct
+manifest::SpecSection.body: serde_json::Value
+manifest::SpecSection.hash: ContentHash
+manifest::SpecSection.source: Option<ContentHash>
+manifest::SpecSection: struct
+manifest::TerminationSection.also: Vec<Termination>
+manifest::TerminationSection.at: Option<TimePoint>
+manifest::TerminationSection.cleanup_failures: Vec<CleanupFailure>
+manifest::TerminationSection.host_utc_nanos: i64
+manifest::TerminationSection.reason: Termination
+manifest::TerminationSection.undelivered: Vec<ActionId>
+manifest::TerminationSection: struct
+manifest::ingest_input: fn ingest_input(id: Ident, kind: Namespace, uri: impl Into<String>, bytes: &[u8]) -> InputRef
+module_api: mod
+module_api::ActionReceiver: trait: Send + Sync
+module_api::ActionReceiver::fn recv(&self) -> Option<Dispatched> (required)
+module_api::ActionSubmitter: trait: Send + Sync
+module_api::ActionSubmitter::fn submit(&self, action: Action) -> Result<ActionId, Vec<Violation>> (required)
+module_api::ActionSubmitter::fn submit_generated(&self, action: Action, waveform: GeneratedWaveform) -> Result<ActionId, Vec<Violation>> (provided)
+module_api::AttachedPort.component: Ident
+module_api::AttachedPort.endpoint: Endpoint
+module_api::AttachedPort.port: Ident
+module_api::AttachedPort: struct
+module_api::Authority: trait: Send + Sync
+module_api::Authority::fn descriptor(&self) -> &AuthorityDescriptor (required)
+module_api::Authority::fn next_wakeup(&self) -> Option<TimePoint> (required)
+module_api::Authority::fn relations(&self) -> Vec<ClockRelation> (provided)
+module_api::Authority::fn time(&self) -> Arc<dyn TimeAuthority> (required)
+module_api::AuthorityDescriptor.governs: Vec<ClockDomainId>
+module_api::AuthorityDescriptor.module: ModuleRef
+module_api::AuthorityDescriptor.pacing: Pacing
+module_api::AuthorityDescriptor: struct
+module_api::CoerceReport.applied: BTreeMap<Key, Value>
+module_api::CoerceReport.coercions: Vec<Coercion>
+module_api::CoerceReport.rejected: Vec<RejectedRequest>
+module_api::CoerceReport.warnings: Vec<Warning>
+module_api::CoerceReport: struct
+module_api::CoercionFidelity: enum
+module_api::CompileRule: enum
+module_api::CompileRule::TxBurst.late_policy: crate::stream::LatePolicy
+module_api::CompileRule::TxBurst.repeat: bool
+module_api::ComponentDescriptor.id: Ident
+module_api::ComponentDescriptor.implementation: ComponentImpl
+module_api::ComponentDescriptor.params: Vec<ParamDecl>
+module_api::ComponentDescriptor.ports: Vec<Port>
+module_api::ComponentDescriptor.requires: ComponentRequires
+module_api::ComponentDescriptor.timing: ComponentTiming
+module_api::ComponentDescriptor: struct
+module_api::ComponentImpl.hash: Option<ContentHash>
+module_api::ComponentImpl.id: String
+module_api::ComponentImpl.kind: Namespace
+module_api::ComponentImpl: struct
+module_api::ComponentPlacement.component: Ident
+module_api::ComponentPlacement.memory_domain: MemoryDomainId
+module_api::ComponentPlacement: struct
+module_api::ComponentRequires.executor_kind: Namespace
+module_api::ComponentRequires: struct
+module_api::ComponentTiming.budget: Option<RelativeBudget>
+module_api::ComponentTiming: struct
+module_api::Dispatched.action: Action
+module_api::Dispatched.id: ActionId
+module_api::Dispatched.node: Option<ResourceId>
+module_api::Dispatched.untimed: bool
+module_api::Dispatched.waveform: Option<GeneratedWaveform>
+module_api::Dispatched: struct
+module_api::Driving.stepped: bool
+module_api::Driving: struct
+module_api::Endpoint: enum
+module_api::Endpoint::StreamIn.0: Arc<dyn DataLink>
+module_api::Endpoint::StreamOut.0: Arc<dyn DataLink>
+module_api::EnvelopeFidelity: enum
+module_api::ExecutionClass: enum
+module_api::Executor: trait: Send
+module_api::Executor::fn arm(&mut self) -> Result<(), ModuleError> (required)
+module_api::Executor::fn cleanup(&mut self) (required)
+module_api::Executor::fn descriptor(&self) -> &ExecutorDescriptor (required)
+module_api::Executor::fn prepare(&mut self, island: &IslandDecl, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> (required)
+module_api::Executor::fn start(&mut self) -> Result<(), ModuleError> (required)
+module_api::Executor::fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> (required)
+module_api::Executor::fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> (required)
+module_api::ExecutorDescriptor.capabilities: BTreeMap<Key, CapabilityValue>
+module_api::ExecutorDescriptor.impl_kinds: Vec<Namespace>
+module_api::ExecutorDescriptor.kind: Namespace
+module_api::ExecutorDescriptor.memory_domains: Vec<MemoryDomainId>
+module_api::ExecutorDescriptor.module: ModuleRef
+module_api::ExecutorDescriptor: struct
+module_api::Factories.authority: bool
+module_api::Factories.executor: bool
+module_api::Factories.link: bool
+module_api::Factories.provider: bool
+module_api::Factories.sink: bool
+module_api::Factories: struct
+module_api::Fidelity.coercion: CoercionFidelity
+module_api::Fidelity.continuity: EnvelopeFidelity
+module_api::Fidelity.rf: RfFidelity
+module_api::Fidelity.timing: EnvelopeFidelity
+module_api::Fidelity.transport: TransportFidelity
+module_api::Fidelity: struct
+module_api::GeneratedWaveform: struct
+module_api::InputStore: trait: Send + Sync
+module_api::InputStore::fn get(&self, hash: &ContentHash) -> Option<Arc<[u8]>> (required)
+module_api::IslandDecl.affinity: Option<Vec<u32>>
+module_api::IslandDecl.components: Vec<ComponentPlacement>
+module_api::IslandDecl.executor: Ident
+module_api::IslandDecl.id: IslandId
+module_api::IslandDecl.rt_policy: Option<RtPolicy>
+module_api::IslandDecl: struct
+module_api::KERNEL_API: const Version
+module_api::KeptWaveform: struct
+module_api::Link: trait: Send + Sync
+module_api::Link::fn create(&self, decl: &DataLinkDecl) -> Result<Arc<dyn DataLink>, ModuleError> (required)
+module_api::Link::fn descriptor(&self) -> &LinkDescriptor (required)
+module_api::LinkDescriptor.connects: Vec<(MemoryDomainId, MemoryDomainId)>
+module_api::LinkDescriptor.cross_process: bool
+module_api::LinkDescriptor.kind: Namespace
+module_api::LinkDescriptor.module: ModuleRef
+module_api::LinkDescriptor.policies: Vec<BackPressure>
+module_api::LinkDescriptor: struct
+module_api::ModuleDescriptor.id: ModuleId
+module_api::ModuleDescriptor.impl_hash: Option<ContentHash>
+module_api::ModuleDescriptor.kernel_api: Version
+module_api::ModuleDescriptor.roles: Vec<Role>
+module_api::ModuleDescriptor.version: Version
+module_api::ModuleDescriptor.vocabularies: Vec<VocabularyRequirement>
+module_api::ModuleDescriptor: struct
+module_api::ModuleError.detail: serde_json::Value
+module_api::ModuleError.kind: ModuleErrorKind
+module_api::ModuleError.message: String
+module_api::ModuleError: struct
+module_api::ModuleErrorKind: enum
+module_api::ModuleRef.id: ModuleId
+module_api::ModuleRef.version: Version
+module_api::ModuleRef: struct
+module_api::ModuleRegistry: struct
+module_api::ModuleReq.id: ModuleId
+module_api::ModuleReq.version: Option<VersionReq>
+module_api::ModuleReq: struct
+module_api::Pacing: enum
+module_api::ParamDecl.default: Value
+module_api::ParamDecl.key: Key
+module_api::ParamDecl.schema: serde_json::Value
+module_api::ParamDecl.update_class: Option<UpdateClass>
+module_api::ParamDecl: struct
+module_api::PrepareContext.actions: Arc<dyn ActionReceiver>
+module_api::PrepareContext.actions_out: Arc<dyn ActionSubmitter>
+module_api::PrepareContext.class: ExecutionClass
+module_api::PrepareContext.clocks: Arc<crate::time::ClockRegistry>
+module_api::PrepareContext.components: BTreeMap<Ident, ComponentDescriptor>
+module_api::PrepareContext.environment: Arc<BTreeMap<Namespace, serde_json::Value>>
+module_api::PrepareContext.events: Arc<dyn EventSink>
+module_api::PrepareContext.host_budget: RelativeBudget
+module_api::PrepareContext.inputs: Arc<dyn InputStore>
+module_api::PrepareContext.links: Vec<AttachedPort>
+module_api::PrepareContext.run: RunId
+module_api::PrepareContext.source: EventSource
+module_api::PrepareContext.time: Arc<dyn TimeAuthority>
+module_api::PrepareContext: struct
+module_api::ProfileRef.name: String
+module_api::ProfileRef.version: Version
+module_api::ProfileRef: struct
+module_api::ProfileReq.name: String
+module_api::ProfileReq.version: Option<VersionReq>
+module_api::ProfileReq: struct
+module_api::Provider: trait: Send
+module_api::Provider::fn arm(&mut self) -> Result<(), ModuleError> (required)
+module_api::Provider::fn cleanup(&mut self) (required)
+module_api::Provider::fn coerce(&self, request: &Requested) -> Result<CoerceReport, ModuleError> (required)
+module_api::Provider::fn instance(&self) -> &ProviderInstance (required)
+module_api::Provider::fn prepare(&mut self, f: &Fragment, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> (required)
+module_api::Provider::fn start(&mut self, at: Option<TimePoint>) -> Result<(), ModuleError> (required)
+module_api::Provider::fn step(&mut self, _until: TimePoint) -> Result<StepOutcome, ModuleError> (provided)
+module_api::Provider::fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> (required)
+module_api::ProviderInstance.driving: Driving
+module_api::ProviderInstance.fidelity: Fidelity
+module_api::ProviderInstance.id: ResourceId
+module_api::ProviderInstance.min_command_lead: Option<crate::time::Duration>
+module_api::ProviderInstance.module: ModuleRef
+module_api::ProviderInstance.profile: Option<ProfileRef>
+module_api::ProviderInstance.sections: BTreeMap<Namespace, serde_json::Value>
+module_api::ProviderInstance.tree: Resource
+module_api::ProviderInstance: struct
+module_api::RejectedRequest.key: Key
+module_api::RejectedRequest.reason: String
+module_api::RejectedRequest.requested: Constraint
+module_api::RejectedRequest: struct
+module_api::Requested.constraints: BTreeMap<Key, Constraint>
+module_api::Requested.resource: ResourceId
+module_api::Requested: struct
+module_api::Resource.capabilities: BTreeMap<Key, CapabilityValue>
+module_api::Resource.children: Vec<Resource>
+module_api::Resource.id: ResourceId
+module_api::Resource.kind: Namespace
+module_api::Resource.memory_domains: Vec<MemoryDomainId>
+module_api::Resource.ports: Vec<crate::contract::Port>
+module_api::Resource.shareable: bool
+module_api::Resource: struct
+module_api::RfFidelity: enum
+module_api::Role: enum
+module_api::RtPolicy.priority: i32
+module_api::RtPolicy.sched: String
+module_api::RtPolicy: struct
+module_api::STEP_ROUND_CAP: const usize
+module_api::Sink: trait: Send
+module_api::Sink::fn arm(&mut self) -> Result<(), ModuleError> (required)
+module_api::Sink::fn cleanup(&mut self) (required)
+module_api::Sink::fn descriptor(&self) -> &SinkDescriptor (required)
+module_api::Sink::fn prepare(&mut self, f: &Fragment, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> (required)
+module_api::Sink::fn start(&mut self) -> Result<(), ModuleError> (required)
+module_api::Sink::fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError> (required)
+module_api::Sink::fn stop(&mut self, mode: StopMode) -> StopOutcome (required)
+module_api::SinkDescriptor.artifact_kinds: Vec<Namespace>
+module_api::SinkDescriptor.contracts: Vec<DataContractId>
+module_api::SinkDescriptor.kind: Namespace
+module_api::SinkDescriptor.memory_domains: Vec<MemoryDomainId>
+module_api::SinkDescriptor.module: ModuleRef
+module_api::SinkDescriptor: struct
+module_api::StepOutcome.progressed: bool
+module_api::StepOutcome: struct
+module_api::StopMode: enum
+module_api::StopOutcome.artifacts: Vec<ArtifactRef>
+module_api::StopOutcome.failure: Option<ModuleError>
+module_api::StopOutcome: struct
+module_api::TransportFidelity: enum
+module_api::UpdateClass: enum
+module_api::VerbDecl.compiles_to: CompileRule
+module_api::VerbDecl.verb: Ident
+module_api::VerbDecl: struct
+module_api::Version.major: u32
+module_api::Version.minor: u32
+module_api::Version.patch: u32
+module_api::Version: struct
+module_api::VersionReq.0: Version
+module_api::VersionReq: struct
+module_api::VocabularyDescriptor.checks: Vec<Namespace>
+module_api::VocabularyDescriptor.event_kinds: Vec<EventKindDecl>
+module_api::VocabularyDescriptor.id: Namespace
+module_api::VocabularyDescriptor.keys: Vec<KeyDecl>
+module_api::VocabularyDescriptor.prefix: Namespace
+module_api::VocabularyDescriptor.verbs: Vec<VerbDecl>
+module_api::VocabularyDescriptor.version: Version
+module_api::VocabularyDescriptor: struct
+module_api::VocabularyRequirement.id: Namespace
+module_api::VocabularyRequirement.req: VersionReq
+module_api::VocabularyRequirement: struct
+module_api::WaveformKeeper: trait: Send + Sync
+module_api::WaveformKeeper::fn offer(&self, kept: KeptWaveform) (required)
+plan: mod
+plan::ExecutionPlan.authority: Ident
+plan::ExecutionPlan.class: ExecutionClass
+plan::ExecutionPlan.deps: Vec<(Ident, Ident)>
+plan::ExecutionPlan.fragments: Vec<Fragment>
+plan::ExecutionPlan.links: Vec<DataLinkDecl>
+plan::ExecutionPlan: struct
+plan::Fragment.content: serde_json::Value
+plan::Fragment.id: Ident
+plan::Fragment.instance: ModuleRef
+plan::Fragment.role: Role
+plan::Fragment: struct
+plan::PrepareReport.coercions: Vec<Coercion>
+plan::PrepareReport.components: BTreeMap<Ident, ContentHash>
+plan::PrepareReport.effective: BTreeMap<Key, Value>
+plan::PrepareReport.warnings: Vec<Warning>
+plan::PrepareReport: struct
+policy: mod
+policy::EventKindDecl.default: Reaction
+policy::EventKindDecl.kind: EventKind
+policy::EventKindDecl.severity: Severity
+policy::EventKindDecl: struct
+policy::EventKindRegistry: struct
+policy::HotDecoder: type = fn(&[u8]) -> Result<serde_json::Value, String>
+policy::Policy.severities: BTreeMap<EventKind, Severity>
+policy::Policy.table: BTreeMap<EventKind, Reaction>
+policy::Policy: struct
+policy::Reaction: enum
+run: mod
+run::CleanupFailure.fragment: Option<Ident>
+run::CleanupFailure.reason: String
+run::CleanupFailure.step: CleanupStep
+run::CleanupFailure.timed_out: bool
+run::CleanupFailure: struct
+run::CleanupMode: enum
+run::CleanupStep: enum
+run::DEFAULT_CLEANUP_DEADLINE_MS: const u64
+run::HostClock: trait: Send + Sync
+run::HostClock::fn utc_nanos(&self) -> i64 (required)
+run::RunError: enum
+run::RunError::EventKindAlreadyRegistered.kind: String
+run::RunError::EventSourceOutsideRoot.root: EventSource
+run::RunError::EventSourceOutsideRoot.source: EventSource
+run::RunError::IllegalTransition.from: RunState
+run::RunError::IllegalTransition.to: RunState
+run::RunError::SectionNamespaceForbidden.ns: String
+run::RunError::UnknownEventKind.kind: String
+run::RunState: enum
+run::RunState::CleanedUp.termination: Termination
+run::RunState::Stopping.mode: CleanupMode
+run::Stage: enum
+run::StopCause: enum
+run::StopCause::Abort.message: String
+run::StopCause::Policy.event: EventKind
+run::SystemHostClock: struct
+run::Termination: enum
+run::Termination::Failed.reason: String
+run::Termination::Failed.stage: Stage
+run::Termination::Stopped.cause: StopCause
+run::TransitionRecord.at: Option<TimePoint>
+run::TransitionRecord.host_utc_nanos: i64
+run::TransitionRecord.state: RunState
+run::TransitionRecord: struct
+schema: mod
+schema::document_schemas: fn document_schemas() -> BTreeMap<&'static str, serde_json::Value>
+schema::drift: fn drift(committed: &str, rendered: &str) -> Option<&'static str>
+schema::generator: fn generator() -> SchemaGenerator
+schema::render: fn render(schema: &serde_json::Value) -> String
+session: mod
+session::InitialRequests: type = BTreeMap<Ident, BTreeMap<Key, crate::spec::Scalar>>
+session::LogEntry.action: SessionAction
+session::LogEntry.outcome: Outcome
+session::LogEntry.seq: u32
+session::LogEntry.time: TimePoint
+session::LogEntry.waveform: Option<ContentHash>
+session::LogEntry: struct
+session::Outcome: enum
+session::Outcome::Admitted.at: Option<TimePoint>
+session::Outcome::Admitted.coercions: Vec<Coercion>
+session::Outcome::Admitted.dispatched: Vec<ActionId>
+session::Outcome::Admitted.warnings: Vec<Warning>
+session::Outcome::Rejected.violations: Vec<Violation>
+session::SessionAction: enum
+session::SessionAction::RunChild.binding_hash: ContentHash
+session::SessionAction::RunChild.spec_hash: ContentHash
+session::SessionAction::SetParameter.at: Option<TimePoint>
+session::SessionAction::SetParameter.key: Key
+session::SessionAction::SetParameter.target: Target
+session::SessionAction::SetParameter.value: Value
+session::SessionAction::Stop.target: Option<Target>
+session::SessionAction::Vocabulary.at: Option<TimePoint>
+session::SessionAction::Vocabulary.ns: Namespace
+session::SessionAction::Vocabulary.params: BTreeMap<Key, Value>
+session::SessionAction::Vocabulary.target: Target
+session::SessionAction::Vocabulary.verb: Ident
+session::SessionSpec.extensions: BTreeMap<Namespace, serde_json::Value>
+session::SessionSpec.graph: crate::spec::SpecGraph
+session::SessionSpec.inputs: Vec<crate::manifest::InputRef>
+session::SessionSpec.policies: crate::spec::SpecPolicies
+session::SessionSpec.version: u32
+session::SessionSpec: struct
+spec: mod
+spec::CapabilityValue: enum
+spec::CapabilityValue::AnyOf.values: Vec<Scalar>
+spec::CapabilityValue::One.value: Scalar
+spec::CapabilityValue::Range.max: Scalar
+spec::CapabilityValue::Range.min: Scalar
+spec::Coercion.applied: Value
+spec::Coercion.key: Key
+spec::Coercion.reason: String
+spec::Coercion.requested: Value
+spec::Coercion: struct
+spec::CoercionPolicy: enum
+spec::Constraint: enum
+spec::Constraint::Eq.value: Scalar
+spec::Constraint::Nearest.max: Option<Scalar>
+spec::Constraint::Nearest.min: Option<Scalar>
+spec::Constraint::Nearest.value: Scalar
+spec::Constraint::Range.max: Option<Scalar>
+spec::Constraint::Range.min: Option<Scalar>
+spec::Constraint::Set.values: Vec<Scalar>
+spec::ExperimentSpec.extensions: BTreeMap<Namespace, serde_json::Value>
+spec::ExperimentSpec.graph: SpecGraph
+spec::ExperimentSpec.inputs: Vec<crate::manifest::InputRef>
+spec::ExperimentSpec.outputs: Vec<OutputReq>
+spec::ExperimentSpec.policies: SpecPolicies
+spec::ExperimentSpec.requirements: Requirements
+spec::ExperimentSpec.resources: BTreeMap<Ident, ResourceReq>
+spec::ExperimentSpec.schedule: Vec<ScheduleEntry>
+spec::ExperimentSpec.version: u32
+spec::ExperimentSpec: struct
+spec::Finite: struct
+spec::GeneratedWaveforms: enum
+spec::Ident: struct
+spec::Key: struct
+spec::KeyDecl.coercible: bool
+spec::KeyDecl.coercion_default: CoercionPolicy
+spec::KeyDecl.indexed: Option<u8>
+spec::KeyDecl.key: Key
+spec::KeyDecl.kind: ValueKind
+spec::KeyDecl.update_class: Option<crate::module_api::UpdateClass>
+spec::KeyDecl: struct
+spec::LinkReq.capacity: u32
+spec::LinkReq.from: PortRef
+spec::LinkReq.policy: BackPressure
+spec::LinkReq.to: PortRef
+spec::LinkReq: struct
+spec::Namespace: struct
+spec::OutputReq.feed: SinkFeed
+spec::OutputReq.id: Ident
+spec::OutputReq.kind: Namespace
+spec::OutputReq.params: BTreeMap<Key, Value>
+spec::OutputReq: struct
+spec::RejectedConstraint.constraint: Constraint
+spec::RejectedConstraint.key: Key
+spec::RejectedConstraint.reason: String
+spec::RejectedConstraint.resource: Ident
+spec::RejectedConstraint: struct
+spec::Requirements.vocabularies: Vec<VocabularyReq>
+spec::Requirements: struct
+spec::ResourceReq.kind: Namespace
+spec::ResourceReq.requires: BTreeMap<Key, Constraint>
+spec::ResourceReq: struct
+spec::Scalar: enum
+spec::Scalar::Bool.0: bool
+spec::Scalar::Int.0: i64
+spec::Scalar::Num.0: Finite
+spec::Scalar::Str.0: String
+spec::ScheduleEntry.action: crate::event::ActionTemplate
+spec::ScheduleEntry.at: SpecTime
+spec::ScheduleEntry: struct
+spec::SinkFeed.capacity: u32
+spec::SinkFeed.policy: crate::stream::BackPressure
+spec::SinkFeed.port: PortRef
+spec::SinkFeed: struct
+spec::SpecError: enum
+spec::SpecError::ArmCycle.path: String
+spec::SpecError::CoercionRejected.0: Coercion
+spec::SpecError::DuplicateBindingName.name: Ident
+spec::SpecError::DuplicateBindingName.sets: String
+spec::SpecError::KeyShape.expected: String
+spec::SpecError::KeyShape.found: String
+spec::SpecError::KeyShape.key: String
+spec::SpecError::NoSingleInstance.constraint: String
+spec::SpecError::NoSingleInstance.name: Ident
+spec::SpecError::NodeAlreadyBound.first: Ident
+spec::SpecError::NodeAlreadyBound.node: String
+spec::SpecError::NodeAlreadyBound.second: Ident
+spec::SpecError::Structural.reason: String
+spec::SpecError::UnboundResource.name: Ident
+spec::SpecError::UnknownField.path: String
+spec::SpecError::UnknownKey.key: String
+spec::SpecError::UnknownKey.reason: String
+spec::SpecError::UnsupportedVersion.found: u32
+spec::SpecError::UnsupportedVersion.supported: Vec<u32>
+spec::SpecError::Violation.0: crate::binding::Violation
+spec::SpecError::WrongBindingRole.expected: String
+spec::SpecError::WrongBindingRole.module: String
+spec::SpecError::WrongBindingRole.name: Ident
+spec::SpecGraph.components: BTreeMap<Ident, ComponentDescriptor>
+spec::SpecGraph.links: Vec<LinkReq>
+spec::SpecGraph: struct
+spec::SpecPolicies.coercion: BTreeMap<Key, CoercionPolicy>
+spec::SpecPolicies.failure: BTreeMap<EventKind, Reaction>
+spec::SpecPolicies.generated_waveforms: GeneratedWaveforms
+spec::SpecPolicies: struct
+spec::SpecTime.clock: Ident
+spec::SpecTime.offset_ticks: i64
+spec::SpecTime: struct
+spec::Value: enum
+spec::Value::List.0: Vec<Scalar>
+spec::Value::Map.0: BTreeMap<String, Scalar>
+spec::Value::Scalar.0: Scalar
+spec::ValueKind: enum
+spec::VocabularyReq.id: Namespace
+spec::VocabularyReq.major: u32
+spec::VocabularyReq: struct
+spec::Warning.message: String
+spec::Warning.source: Namespace
+spec::Warning: struct
+spec::close: fn close(asked: f64, applied: f64) -> bool
+spec::display_newtype!(Ident, Namespace, Key)
+stream: mod
+stream::BackPressure: use link::BackPressure
+stream::BlockFlags: use block::BlockFlags
+stream::BlockHeader: use block::BlockHeader
+stream::BlockRef: use block::BlockRef
+stream::BufferRef: use buffer::BufferRef
+stream::BurstEnd: use burst::BurstEnd
+stream::BurstOpen: use burst::BurstOpen
+stream::BurstRecord: use burst::BurstRecord
+stream::BurstState: use burst::BurstState
+stream::BurstStep: use burst::BurstStep
+stream::BurstTracker: use burst::BurstTracker
+stream::ChannelGap: use continuity::ChannelGap
+stream::ChannelMask: use block::ChannelMask
+stream::ContinuityBuilder: use continuity::ContinuityBuilder
+stream::ContinuityMap: use continuity::ContinuityMap
+stream::DataLink: use link::DataLink
+stream::DataLinkDecl: use link::DataLinkDecl
+stream::Direction: use block::Direction
+stream::DropCarry: use link::DropCarry
+stream::Gap: use continuity::Gap
+stream::GapCause: use continuity::GapCause
+stream::LateOutcome: use burst::LateOutcome
+stream::LatePolicy: use burst::LatePolicy
+stream::PublishOutcome: use link::PublishOutcome
+stream::SampleBlock: use block::SampleBlock
+stream::Segment: use continuity::Segment
+stream::StreamError: enum
+stream::StreamError::ChannelsChanged.from: u16
+stream::StreamError::ChannelsChanged.to: u16
+stream::StreamError::DomainChanged.from: ClockDomainId
+stream::StreamError::DomainChanged.to: ClockDomainId
+stream::StreamError::Incompatible.from: DataContractId
+stream::StreamError::Incompatible.to: DataContractId
+stream::StreamError::InvalidBlock.reason: String
+stream::StreamError::Time.0: TimeError
+stream::StreamError::TimeOverlap.expected: TimePoint
+stream::StreamError::TimeOverlap.got: TimePoint
+stream::block::BlockFlags: struct
+stream::block::BlockHeader.channels: u16
+stream::block::BlockHeader.contract: DataContractId
+stream::block::BlockHeader.direction: Direction
+stream::block::BlockHeader.first_sample_time: TimePoint
+stream::block::BlockHeader.flags: BlockFlags
+stream::block::BlockHeader.len: u32
+stream::block::BlockHeader.lost: Option<u64>
+stream::block::BlockHeader.valid: ChannelMask
+stream::block::BlockHeader: struct
+stream::block::BlockRef: type = std::sync::Arc<SampleBlock>
+stream::block::ChannelMask: struct
+stream::block::Direction: enum
+stream::block::SampleBlock: struct
+stream::buffer::BufferRef.handle: u64
+stream::buffer::BufferRef.len_bytes: u64
+stream::buffer::BufferRef.memory_domain: MemoryDomainId
+stream::buffer::BufferRef: struct
+stream::burst::BurstEnd: enum
+stream::burst::BurstOpen.late: Option<LateOutcome>
+stream::burst::BurstOpen.requested_target: Option<TimePoint>
+stream::burst::BurstOpen.waveform_hash: Option<[u8; 32]>
+stream::burst::BurstOpen.waveform_len: Option<u32>
+stream::burst::BurstOpen: struct
+stream::burst::BurstRecord.actual_start: Option<TimePoint>
+stream::burst::BurstRecord.blocks: u64
+stream::burst::BurstRecord.end: BurstEnd
+stream::burst::BurstRecord.late_by: Option<Duration>
+stream::burst::BurstRecord.requested_target: Option<TimePoint>
+stream::burst::BurstRecord.samples: u64
+stream::burst::BurstRecord.target: TimePoint
+stream::burst::BurstRecord.waveform_hash: Option<ContentHash>
+stream::burst::BurstRecord.waveform_len: Option<u32>
+stream::burst::BurstRecord.wraps: u64
+stream::burst::BurstRecord: struct
+stream::burst::BurstState: enum
+stream::burst::BurstState::InBurst.blocks: u64
+stream::burst::BurstState::InBurst.expected_next: TimePoint
+stream::burst::BurstState::InBurst.samples: u64
+stream::burst::BurstState::InBurst.target: TimePoint
+stream::burst::BurstStep: enum
+stream::burst::BurstStep::Discontinuity.closed: BurstRecord
+stream::burst::BurstStep::Discontinuity.expected: TimePoint
+stream::burst::BurstStep::Discontinuity.got: TimePoint
+stream::burst::BurstStep::Discontinuity.then_ended: Option<BurstRecord>
+stream::burst::BurstStep::Ended.record: BurstRecord
+stream::burst::BurstTracker: struct
+stream::burst::LateOutcome: enum
+stream::burst::LateOutcome::Drop.late_by: Duration
+stream::burst::LateOutcome::PlanViolation.late_by: Duration
+stream::burst::LateOutcome::SendAsap.late_by: Duration
+stream::burst::LatePolicy: enum
+stream::continuity::ChannelGap.channel: u16
+stream::continuity::ChannelGap.len: u64
+stream::continuity::ChannelGap.start: TimePoint
+stream::continuity::ChannelGap: struct
+stream::continuity::ContinuityBuilder: struct
+stream::continuity::ContinuityMap.channel_gaps: Vec<ChannelGap>
+stream::continuity::ContinuityMap.channels: u16
+stream::continuity::ContinuityMap.domain: ClockDomainId
+stream::continuity::ContinuityMap.end: TimePoint
+stream::continuity::ContinuityMap.first: TimePoint
+stream::continuity::ContinuityMap.gaps: Vec<Gap>
+stream::continuity::ContinuityMap.valid: Vec<Vec<Segment>>
+stream::continuity::ContinuityMap: struct
+stream::continuity::Gap.cause: GapCause
+stream::continuity::Gap.len: u64
+stream::continuity::Gap.link_dropped: u32
+stream::continuity::Gap.lost: Option<u64>
+stream::continuity::Gap.start: TimePoint
+stream::continuity::Gap: struct
+stream::continuity::GapCause: enum
+stream::continuity::GapCause::Mixed.stream_lost: u64
+stream::continuity::Segment.len: u64
+stream::continuity::Segment.start: TimePoint
+stream::continuity::Segment: struct
+stream::link::BackPressure: enum
+stream::link::DataLink: trait: Send + Sync
+stream::link::DataLink::fn drops(&self) -> u64 (required)
+stream::link::DataLink::fn policy(&self) -> BackPressure (required)
+stream::link::DataLink::fn publish(&self, b: BlockRef) -> PublishOutcome (required)
+stream::link::DataLink::fn receive(&self) -> Option<(BlockRef, DropCarry)> (required)
+stream::link::DataLink::fn take_drop_carry(&self) -> DropCarry (required)
+stream::link::DataLinkDecl.capacity: u32
+stream::link::DataLinkDecl.contract: DataContractId
+stream::link::DataLinkDecl.from: PortRef
+stream::link::DataLinkDecl.id: DataLinkId
+stream::link::DataLinkDecl.policy: BackPressure
+stream::link::DataLinkDecl.to: PortRef
+stream::link::DataLinkDecl: struct
+stream::link::DropCarry.blocks: u32
+stream::link::DropCarry.flags: BlockFlags
+stream::link::DropCarry.lost: Option<u64>
+stream::link::DropCarry: struct
+stream::link::PublishOutcome: enum
+time: mod
+time::AbsoluteDeadline: use point::AbsoluteDeadline
+time::ClockDomain: use domain::ClockDomain
+time::ClockDomainKind: use domain::ClockDomainKind
+time::ClockEstimate: use domain::ClockEstimate
+time::ClockRegistry: use domain::ClockRegistry
+time::ClockRelation: use relation::ClockRelation
+time::Converted: use point::Converted
+time::Duration: use point::Duration
+time::EpochRef: use domain::EpochRef
+time::ExactConversion: use point::ExactConversion
+time::RATIO_TERM_CAP: use domain::RATIO_TERM_CAP
+time::Rational: use rational::Rational
+time::RelativeBudget: use point::RelativeBudget
+time::Rescaled: use point::Rescaled
+time::SampleClockHandle: use domain::SampleClockHandle
+time::SampleClockOwner: use domain::SampleClockOwner
+time::SampleClockRecord: use domain::SampleClockRecord
+time::ScheduleHandle: use authority::ScheduleHandle
+time::TimeAuthority: use authority::TimeAuthority
+time::TimeError: enum
+time::TimeError::DomainMismatch.expected: ClockDomainId
+time::TimeError::DomainMismatch.found: ClockDomainId
+time::TimeError::DuplicateDomain.id: ClockDomainId
+time::TimeError::InPast.now: TimePoint
+time::TimeError::InPast.requested: TimePoint
+time::TimeError::Inexact.floor: TimePoint
+time::TimeError::Malformed.field: &'static str
+time::TimeError::Malformed.why: &'static str
+time::TimeError::NotARoot.id: crate::id::ClockDomainId
+time::TimeError::NotGoverned.id: ClockDomainId
+time::TimeError::OutsideValidity.at: TimePoint
+time::TimeError::UnknownDomain.id: ClockDomainId
+time::TimeError::Unrelated.a: ClockDomainId
+time::TimeError::Unrelated.b: ClockDomainId
+time::TimePoint: use point::TimePoint
+time::UncertainTimePoint: use point::UncertainTimePoint
+time::Validity: use relation::Validity
+time::authority::ScheduleHandle.root: ClockDomainId
+time::authority::ScheduleHandle.seq: u64
+time::authority::ScheduleHandle.ticks: i64
+time::authority::ScheduleHandle: struct
+time::authority::TimeAuthority: trait: Send + Sync
+time::authority::TimeAuthority::fn cancel(&self, h: ScheduleHandle) -> bool (required)
+time::authority::TimeAuthority::fn governs(&self, domain: ClockDomainId) -> bool (required)
+time::authority::TimeAuthority::fn now(&self, domain: ClockDomainId) -> Result<TimePoint, TimeError> (required)
+time::authority::TimeAuthority::fn pacing(&self) -> Pacing (required)
+time::authority::TimeAuthority::fn primary_root(&self) -> ClockDomainId (required)
+time::authority::TimeAuthority::fn schedule(&self, t: TimePoint, f: Box<dyn FnOnce(TimePoint) + Send>) -> Result<ScheduleHandle, TimeError> (required)
+time::authority::TimeAuthority::fn wait_until(&self, t: TimePoint) -> Result<(), TimeError> (required)
+time::domain::ClockDomain.ended_at: Option<TimePoint>
+time::domain::ClockDomain.id: ClockDomainId
+time::domain::ClockDomain.kind: ClockDomainKind
+time::domain::ClockDomain: struct
+time::domain::ClockDomainKind: enum
+time::domain::ClockDomainKind::Derived.origin: i64
+time::domain::ClockDomainKind::Derived.root: ClockDomainId
+time::domain::ClockDomainKind::Derived.root_ticks_per_tick: Rational
+time::domain::ClockDomainKind::Root.epoch: EpochRef
+time::domain::ClockDomainKind::Root.tick_rate: Rational
+time::domain::ClockEstimate.drift_uncertainty_ppb: Option<u64>
+time::domain::ClockEstimate.uncertainty_ticks: Option<u64>
+time::domain::ClockEstimate: struct
+time::domain::ClockRegistry: struct
+time::domain::EpochRef: enum
+time::domain::EpochRef::Arbitrary.set_by: String
+time::domain::EpochRef::Pps.set_by: String
+time::domain::RATIO_TERM_CAP: const u64
+time::domain::SampleClockHandle: struct
+time::domain::SampleClockOwner: enum
+time::domain::SampleClockOwner::Port.0: PortRef
+time::domain::SampleClockOwner::Stream.0: ResourceId
+time::domain::SampleClockRecord.domain: ClockDomainId
+time::domain::SampleClockRecord.ended_at: Option<TimePoint>
+time::domain::SampleClockRecord.estimate: Option<ClockEstimate>
+time::domain::SampleClockRecord.nominal_rate: Rational
+time::domain::SampleClockRecord.origin: TimePoint
+time::domain::SampleClockRecord.owner: SampleClockOwner
+time::domain::SampleClockRecord.root: ClockDomainId
+time::domain::SampleClockRecord.root_ticks_per_tick: Rational
+time::domain::SampleClockRecord: struct
+time::point::AbsoluteDeadline.time_point: TimePoint
+time::point::AbsoluteDeadline: struct
+time::point::Converted: enum
+time::point::Converted::Exact.point: TimePoint
+time::point::Converted::Inexact.floor: TimePoint
+time::point::Converted::Inexact.remainder: Rational
+time::point::Duration: struct
+time::point::ExactConversion: struct
+time::point::RelativeBudget: struct
+time::point::Rescaled: enum
+time::point::Rescaled::Exact.duration: Duration
+time::point::Rescaled::Inexact.floor: Duration
+time::point::Rescaled::Inexact.remainder: Rational
+time::point::TimePoint: struct
+time::point::UncertainTimePoint: struct
+time::rational::Rational: struct
+time::relation::ClockRelation: struct
+time::relation::Validity.from: TimePoint
+time::relation::Validity.to: Option<TimePoint>
+time::relation::Validity: struct

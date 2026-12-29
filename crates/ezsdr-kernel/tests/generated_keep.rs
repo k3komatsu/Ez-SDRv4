@@ -947,7 +947,7 @@ fn rs_44d_a_first_end_from_another_thread_releases_a_waiter_parked_on_a_helper()
         let submitter = g.submitter.clone();
         // The Abort goes in before the Run is driven: a Run that finished its (empty) advance first could otherwise reach step 5 only after the test thread, which waits for step 5, had missed the Abort.
         if abort_action {
-            submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }).expect("an Abort is taken");
+            submitter.submit(Action::Abort { message: "test".to_owned() }).expect("an Abort is taken");
             assert!(matches!(next(&b_rx), Ev::Submitted("B", Ok(_))), "B is released by the Abort");
         }
         let finish = if abort_action {
@@ -1022,7 +1022,7 @@ fn rs_44d_an_end_request_before_the_wait_releases_it_at_once() {
         |executor, root| {
             executor.submitting_pushes(vec![
                 Push::Generated(tx_burst(root, "radio/tx", 10, a.reference()), a.clone()),
-                Push::Plain(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }),
+                Push::Plain(Action::Abort { message: "test".to_owned() }),
                 Push::Generated(tx_burst(root, "radio/tx", 11, b.reference()), b.clone()),
             ])
         },
@@ -1095,7 +1095,7 @@ fn after_an_abort(answer_first: bool) -> (Manifest, Vec<String>) {
         |executor, root| {
             executor.submitting_pushes(vec![
                 Push::Generated(tx_burst(root, "radio/tx", 10, a.reference()), a.clone()),
-                Push::Plain(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }),
+                Push::Plain(Action::Abort { message: "test".to_owned() }),
                 Push::Generated(tx_burst(root, "radio/tx", 11, b.reference()), b.clone()),
             ])
         },
@@ -1183,7 +1183,7 @@ fn rs_44d_cleanup_tells_the_keep_record_of_an_end_whose_setter_has_not() {
     assert!(matches!(next(&rx), Ev::HandOver), "B is accepted and held before its hand-over");
     let submitter = g.submitter.clone();
     std::thread::spawn(move || {
-        let _ = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } });
+        let _ = submitter.submit(Action::Abort { message: "test".to_owned() });
     });
     assert!(matches!(next(&rx), Ev::EndStored), "the end is stored and its setter is held before it tells the record");
     let finish = drive(g.run, g.root, &events);

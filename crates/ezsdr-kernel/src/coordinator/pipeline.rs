@@ -1060,8 +1060,21 @@ fn rejected(run: &mut RunHandle, at: TimePoint, action: SessionAction, waveform:
     run.log.entries().last().expect("entry appended").clone()
 }
 
-pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Option<&[u8]>) -> Result<crate::session::LogEntry, super::RunHandleError> {
+pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Option<&[u8]>) -> crate::session::LogEntry {
     let now = run.shared.now();
+    let (entry, end) = admit_entry(run, now, action, waveform);
+    // KC-28 step 6: after a refused entry too, so that an end requested meanwhile (KC-36) is not left waiting.
+    if let Some((termination, mode)) = end {
+        super::ending::request(&run.shared, termination, mode);
+    } else {
+        super::stepping::round(&run.shared, now, false);
+    }
+    run.settle();
+    entry
+}
+
+/// Steps 2 to 6 of KC-28 up to the round: the entry as logged, and the end that an admitted `Stop {}` asks for.
+fn admit_entry(run: &mut RunHandle, now: TimePoint, action: SessionAction, waveform: Option<&[u8]>) -> (crate::session::LogEntry, Option<(crate::run::Termination, crate::run::CleanupMode)>) {
     let log_action = action.clone();
 
     let waveform = if let Some(bytes) = waveform {
@@ -1092,22 +1105,22 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
 
     let earliest = match session_earliest(&run.shared, &action, now) {
         Ok(earliest) => earliest,
-        Err(violation) => return Ok(rejected(run, now, action, sent, vec![violation])),
+        Err(violation) => return (rejected(run, now, action, sent, vec![violation]), None),
     };
     // KC-28: a component fails its step, and so the Run, on an instant it cannot order (NX-11); a mistyped clock costs only its own Action here.
     if let SessionAction::SetParameter { at: Some(at), .. } = &action {
         if run.shared.ctx.clocks.get(at.domain()).ok().map(|domain| domain.root_id()) != Some(run.shared.primary) {
             let reason = format!("the time {at} is on a clock this Run cannot place on its own time; use a time read from this Session (KC-28)");
-            return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.time", reason)]));
+            return (rejected(run, now, action, sent, vec![violation("ezsdr.time", reason)]), None);
         }
     }
     let mut compiled = match crate::session::compile(&action, &run.shared.ctx.registry, earliest, waveform) {
         Ok(compiled) => compiled,
-        Err(violations) => return Ok(rejected(run, now, action, sent, violations)),
+        Err(violations) => return (rejected(run, now, action, sent, violations), None),
     };
 
     if matches!(compiled.control.as_ref(), Some(ControlOp::RunChild { .. })) {
-        return Ok(rejected(run, now, action, sent, vec![violation("ezsdr.run_child", "RS-25a: a child Run is created with `run_child`, which carries its documents and Modules")]));
+        return (rejected(run, now, action, sent, vec![violation("ezsdr.run_child", "RS-25a: a child Run is created with `run_child`, which carries its documents and Modules")]), None);
     }
 
     let mut end_after_admission = None;
@@ -1153,7 +1166,7 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
 
     if !violations.is_empty() {
         drop(admission_guard);
-        return Ok(rejected(run, now, log_action, sent, violations));
+        return (rejected(run, now, log_action, sent, violations), None);
     }
 
     // RS-19: only an instant the Kernel chose is recorded, as admission left it in the Action (a burst's is on its transmit clock, SC-23a).
@@ -1174,13 +1187,7 @@ pub(super) fn submit(run: &mut RunHandle, action: SessionAction, waveform: Optio
     run.log.append(now, action.clone(), sent, Outcome::Admitted { coercions: all_coercions, warnings: all_warnings, dispatched, at });
     let entry = run.log.entries().last().expect("entry appended").clone();
 
-    if let Some((termination, mode)) = end_after_admission {
-        super::ending::request(&run.shared, termination, mode);
-    } else {
-        super::stepping::round(&run.shared, now, false);
-    }
-    run.settle();
-    Ok(entry)
+    (entry, end_after_admission)
 }
 
 /// KC-37a: admits, logs, runs and records one child Spec Run.
@@ -1214,6 +1221,7 @@ pub(super) fn run_child(
         Err(reason) => {
             let action = child_action_as_sent(spec_doc, profile_doc);
             let entry = rejected(run, now, action, None, vec![violation("ezsdr.run_child", reason)]);
+            run.settle();
             Ok((entry, None))
         }
     }
@@ -1336,12 +1344,12 @@ impl ActionSubmitter for Submitter {
         let Some(shared) = self.shared.upgrade() else {
             return Err(vec![Violation { check: Namespace::parse("ezsdr.run_state").expect("a valid Kernel check"), key: None, requested: None, reason: "KC-24: the Run has ended".to_owned() }]);
         };
-        if let Action::Abort { cause } = action {
+        if let Action::Abort { message } = action {
             // KC-24: not admitted, not logged, but an id of its own from the Run's
             // counter; the end is requested whatever the Run's state, so an Abort in
             // cleanup still escalates it (KC-32).
             let id = ActionId(shared.next_action.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-            super::ending::request(&shared, crate::run::Termination::Stopped { cause }, crate::run::CleanupMode::Abort);
+            super::ending::request(&shared, crate::run::Termination::Stopped { cause: crate::run::StopCause::Abort { message } }, crate::run::CleanupMode::Abort);
             return Ok(id);
         }
         // KC-24a; no KC-21a wait: the submitting step is still running (MA-14a).

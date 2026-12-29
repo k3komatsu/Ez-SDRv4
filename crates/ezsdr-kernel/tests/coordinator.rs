@@ -1716,7 +1716,7 @@ fn kc_24_a_module_abort_ends_the_run() {
         Ident::parse("exec").unwrap(),
         Box::new(
             ProbeExecutor::new("x", &probe)
-                .submitting(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } })
+                .submitting(Action::Abort { message: "test".to_owned() })
                 // Admitted before the coordinator freezes dispatch, so it takes an id too.
                 .then_submitting(Action::UpdateParameter {
                     target: support::target("radio"),
@@ -1760,7 +1760,7 @@ fn rs_16_an_executor_action_the_freeze_discards_is_undelivered() {
                     params: BTreeMap::new(),
                     at: None,
                 })
-                .then_submitting(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }),
+                .then_submitting(Action::Abort { message: "test".to_owned() }),
         ),
     );
     let run = start_spec_run(&spec, &profile, assembly).expect("entry creates a Run");
@@ -2390,6 +2390,40 @@ fn kc_37_run_child_is_refused() {
     let entry = run.submit(SessionAction::RunChild { spec_hash: ContentHash::of_bytes(b"child spec"), binding_hash: ContentHash::of_bytes(b"child profile") }, None).unwrap();
     assert!(matches!(entry.outcome, Outcome::Rejected { ref violations }
         if violations.iter().any(|v| v.check == ns("ezsdr.run_child"))));
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_28_a_refused_entry_settles_an_end_requested_before_it() {
+    // KC-28 step 6 follows a refused entry too: the client has gone, so the next call cleans up, whatever it asked.
+    let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
+    run.disconnect_signal()();
+    let unknown = SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.nothing").unwrap(), value: Value::from(1), at: None };
+    let entry = run.submit(unknown, None).unwrap();
+    assert!(matches!(entry.outcome, Outcome::Rejected { .. }), "{:?}", entry.outcome);
+    assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Stopped { cause: StopCause::ClientDisconnect {} } }), "{:?}", run.state());
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_28_a_refused_entry_is_followed_by_a_round() {
+    let probe = Probe::new();
+    let mut run = session_with_provider(Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe)));
+    let steps = || probe.lines().iter().filter(|line| line.starts_with("p:step")).count();
+    let before = steps();
+    let unknown = SessionAction::SetParameter { target: support::target("radio"), key: Key::parse("test.nothing").unwrap(), value: Value::from(1), at: None };
+    assert!(matches!(run.submit(unknown, None).unwrap().outcome, Outcome::Rejected { .. }));
+    assert!(steps() > before, "{:?}", probe.lines());
+    let _ = run.finish_checked();
+}
+
+#[test]
+fn kc_29_a_refused_child_settles_an_end_requested_before_it() {
+    let mut run = session_with_provider(Box::new(TestProvider::new("radio", 2)));
+    run.disconnect_signal()();
+    let (entry, child) = run.run_child(&serde_json::json!({ "version": 1, "resources": 3 }), &profile_one(), rig(Pacing::FreeRunning).assembly, &mut |_| {}).unwrap();
+    assert!(child.is_none() && matches!(entry.outcome, Outcome::Rejected { .. }), "{:?}", entry.outcome);
+    assert!(matches!(run.state(), RunState::CleanedUp { termination: Termination::Stopped { cause: StopCause::ClientDisconnect {} } }), "{:?}", run.state());
     let _ = run.finish_checked();
 }
 
@@ -5740,7 +5774,7 @@ fn kc_24a_an_abort_in_the_unlocked_cleanup_window_escalates_the_remaining_steps(
         })
     };
     assert!(probe.wait_for("finish:now:parked", std::time::Duration::from_secs(10)), "{}", infra("W_f did not reach the Stopping sample within 10 s"));
-    let id = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } });
+    let id = submitter.submit(Action::Abort { message: "test".to_owned() });
     assert!(id.is_ok(), "KC-24: an Abort is accepted in the cleanup window: {id:?}");
     open(&release);
     let manifest = match rx.recv_timeout(std::time::Duration::from_secs(10)) {
@@ -6049,7 +6083,7 @@ fn kc_24a_sweep_an_abort_run_makes_no_supplied_call_under_a_lock() {
     let run = start_spec_run(&spec, &profile, rig.assembly).expect("the fixture Run starts");
     let start = run.start_instant().expect("the Run was armed").ticks_in(rig.root).expect("the start is on the primary root");
     let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-    submitter.submit(Action::Abort { cause: StopCause::Abort { message: "sweep".to_owned() } }).expect("KC-24: an Abort is accepted while Running");
+    submitter.submit(Action::Abort { message: "sweep".to_owned() }).expect("KC-24: an Abort is accepted while Running");
     // The clock advances, so the Stopping and CleanedUp transitions' Now samples are not all 0.
     rig.manual.advance_to(TimePoint::new(rig.root, 500)).expect("the manual clock advances");
     let manifest = run.finish_checked();
@@ -6158,7 +6192,7 @@ fn kc_24a_start_an_end_after_admission_records_the_batch_as_undelivered() {
             recorded.push(point, reading);
             if point == start_probe::Point::Admitted {
                 let submitter = hook_slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-                let id = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } });
+                let id = submitter.submit(Action::Abort { message: "test".to_owned() });
                 *hook_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.expect("KC-24: an Abort is accepted"));
             }
         },
@@ -6218,7 +6252,7 @@ fn kc_24a_start_an_end_before_the_check_dispatches_nothing() {
             recorded.push(point, reading);
             if point == start_probe::Point::BeforePublish {
                 let submitter = hook_slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-                let id = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } });
+                let id = submitter.submit(Action::Abort { message: "test".to_owned() });
                 *hook_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.expect("KC-24: an Abort is accepted"));
             }
         },
@@ -6249,8 +6283,7 @@ fn kc_24a_start_an_end_after_admission_of_an_empty_batch_records_nothing() {
         move |point, _probe| {
             if point == start_probe::Point::Admitted {
                 let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-                *hook_id.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }).expect("KC-24: an Abort is accepted"));
+                *hook_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(submitter.submit(Action::Abort { message: "test".to_owned() }).expect("KC-24: an Abort is accepted"));
             }
         },
         move || start_spec_run(&spec, &profile, assembly),
@@ -6281,9 +6314,7 @@ fn kc_24a_start_an_end_during_start_records_the_batch_as_undelivered() {
     let mut assembly = rig(Pacing::FreeRunning).assembly;
     assembly.providers.insert(Ident::parse("radio").unwrap(), Box::new(SteppedProvider::new("p", TestProvider::new("radio", 2), &probe).declaring("radio/rx", 1, 1)));
     let slot: Arc<Mutex<Option<start_probe::Probe>>> = Arc::new(Mutex::new(None));
-    assembly
-        .executors
-        .insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting_from_start(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }, slot.clone())));
+    assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(ProbeExecutor::new("x", &probe).submitting_from_start(Action::Abort { message: "test".to_owned() }, slot.clone())));
     let trace = StartTrace::default();
     let recorded = trace.clone();
     let hook_slot = slot.clone();
@@ -6334,7 +6365,7 @@ fn kc_24a_start_an_end_after_admission_records_every_entry_in_admission_order() 
         move |point, _probe| {
             if point == start_probe::Point::Admitted {
                 let submitter = hook_slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-                submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }).expect("KC-24: an Abort is accepted");
+                submitter.submit(Action::Abort { message: "test".to_owned() }).expect("KC-24: an Abort is accepted");
             }
         },
         move || start_spec_run(&ended_spec, &ended_profile, watched.assembly),
@@ -6412,7 +6443,7 @@ fn kc_17_a_refused_entry_leaves_no_batch_ids() {
     let hook_slot = slot.clone();
     let on_cancel: Arc<dyn Fn(&Call) + Send + Sync> = Arc::new(move |_call: &Call| {
         let submitter = hook_slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-        let id = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "refused".to_owned() } }).expect("KC-24: an Abort is accepted");
+        let id = submitter.submit(Action::Abort { message: "refused".to_owned() }).expect("KC-24: an Abort is accepted");
         hook_ids.lock().unwrap_or_else(|e| e.into_inner()).push(id);
     });
     rig.assembly.authority = Box::new(WatchedAuthority::new(Box::new(authority), ClockLog::default()).with_hooks(Hooks { on_cancel: Some(on_cancel), ..Hooks::default() }));
@@ -7247,7 +7278,7 @@ fn rs_34b_an_id_admitted_but_never_dispatched_is_not_answerable() {
         move |point, _| {
             if point == start_probe::Point::Admitted {
                 let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-                submitter.submit(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } }).expect("KC-24: an Abort is accepted");
+                submitter.submit(Action::Abort { message: "test".to_owned() }).expect("KC-24: an Abort is accepted");
             }
         },
         move || start_spec_run(&spec, &support::with_events_bound(profile, 2), assembly),
@@ -7921,7 +7952,7 @@ fn executor_wake_start(probe: &Probe, booker: WakeBooker, abort: bool) -> Starte
     rig.assembly = with_provider(rig.assembly, "radio", "radio");
     let mut executor = ProbeExecutor::new("x", probe).booking(booker);
     if abort {
-        executor = executor.submitting(Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } });
+        executor = executor.submitting(Action::Abort { message: "test".to_owned() });
     }
     rig.assembly.executors.insert(Ident::parse("exec").unwrap(), Box::new(executor));
     started_with(&spec, &profile, rig, Hooks::default())
@@ -9008,7 +9039,7 @@ fn kc_17_the_schedules_actions_are_1_to_m_before_a_components() {
     let run = start_spec_run(&spec, &profile, assembly).unwrap();
     assert!(matches!(run.state(), RunState::Running {}), "{:?}", run.state());
     let submitter = slot.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the Executor was prepared");
-    let id = submitter.submit(Action::Abort { cause: StopCause::Abort { message: "after".to_owned() } }).expect("an Abort is accepted");
+    let id = submitter.submit(Action::Abort { message: "after".to_owned() }).expect("an Abort is accepted");
     assert_eq!(id, ActionId(3), "two timed entries took ids 1 and 2");
     let _ = run.finish_checked();
 }

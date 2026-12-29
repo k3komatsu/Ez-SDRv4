@@ -664,6 +664,41 @@ fn tm_13a_sample_clock_declared_before_its_origin_exists() {
 }
 
 #[test]
+fn tm_12_a_clock_ended_as_it_is_registered_is_ended_in_its_record() {
+    // Another thread, already spinning, ends the clock the moment its domain is visible: the domain and its record agree, whichever came first.
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    let (reg, root) = registry_with_device_root();
+    let (sender, ids) = std::sync::mpsc::channel();
+    let ready = AtomicU32::new(0);
+    std::thread::scope(|threads| {
+        let ender = threads.spawn(|| {
+            for (id, at) in ids {
+                ready.fetch_add(1, SeqCst);
+                while !reg.is_registered(id) {
+                    std::hint::spin_loop();
+                }
+                reg.end(id, at).expect("ended once");
+                ready.fetch_add(1, SeqCst);
+            }
+        });
+        for i in 0..5_000_u32 {
+            let wait = |count| {
+                while ready.load(SeqCst) < count && !ender.is_finished() {
+                    std::hint::spin_loop();
+                }
+            };
+            let (handle, at) = (reg.declare_sample_clock(stream("dev0/rx/0"), root, rat(10, 1)).expect("declared"), TimePoint::new(root, i64::from(i) + 1));
+            sender.send((handle.id(), at)).expect("the other thread runs");
+            wait(2 * i + 1);
+            reg.register_sample_clock(&handle, i64::from(i)).expect("registered");
+            wait(2 * i + 2);
+            assert_eq!(reg.sample_clock_record(handle.id()).expect("a record").ended_at, Some(at), "round {i}");
+        }
+        drop(sender);
+    });
+}
+
+#[test]
 fn tm_13b_first_block_is_tick_zero() {
     let (reg, root) = registry_with_device_root();
     let handle = reg.declare_sample_clock(stream("dev0/rx/0"), root, rat(10, 1)).expect("declared");

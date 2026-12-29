@@ -97,6 +97,7 @@ name = "ezsdr-kernel"
 version = "4.0.0-alpha.1"
 dependencies = [
  "ezsdr-kernel",
+ "quote",
  "schemars",
  "serde",
  "serde_json",

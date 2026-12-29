@@ -706,7 +706,7 @@ impl RunHandle {
         if self.kind() == RunKind::Spec {
             return Err(RunHandleError::NotSession);
         }
-        pipeline::submit(self, action, waveform)
+        Ok(pipeline::submit(self, action, waveform))
     }
 
     /// The effective values recorded per fragment (SB-41).

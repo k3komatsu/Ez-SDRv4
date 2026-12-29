@@ -143,6 +143,7 @@ pub struct RunSection {
 }
 
 /// The program that ran and the source it was built from (RS-38). The Kernel records it and reads nothing of it.
+#[cfg_attr(not(feature = "testing"), non_exhaustive)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BuildInfo {
@@ -156,6 +157,13 @@ pub struct BuildInfo {
     /// Whether that library's sources had local changes; absent with `revision`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<bool>,
+}
+
+impl BuildInfo {
+    /// The program and the library's version, with no revision (RS-38).
+    pub fn new(program: String, version: String) -> BuildInfo {
+        BuildInfo { program, version, revision: None, modified: None }
+    }
 }
 
 /// One child Run a Session created (RS-25a).
@@ -518,6 +526,8 @@ impl Manifest {
     pub fn from_json(doc: &serde_json::Value) -> Result<Manifest, crate::spec::SpecError> {
         crate::spec::check_version(doc, &[1])?;
         let manifest: Manifest = serde_json::from_value(doc.clone()).map_err(|e| crate::spec::SpecError::Structural { reason: format!("RS-38: {e}") })?;
+        static SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        crate::schema::check_types::<Manifest>(&SCHEMA, doc)?;
         manifest.events.check().map_err(|reason| crate::spec::SpecError::Structural { reason })?;
         Ok(manifest)
     }

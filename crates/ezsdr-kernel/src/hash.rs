@@ -218,7 +218,12 @@ fn ecmascript_number(x: f64) -> Result<String, HashError> {
     }
     let sign = if x < 0.0 { "-" } else { "" };
     // Rust's `{:e}` is the shortest round-trip form, as `Number::toString` requires.
-    let sci = format!("{:e}", x.abs());
+    let shortest = format!("{:e}", x.abs());
+    // Between two shortest forms equally near `x`, `Number::toString` takes the even last digit and `{:e}` need not: rounding `x` to as many digits does.
+    // The nearest form can lie below a power of two's narrower half, where it reads back as another number: then the shortest one stands.
+    let places = shortest.split_once('e').map_or(0, |(mantissa, _)| mantissa.len().saturating_sub(2));
+    let even = format!("{:.places$e}", x.abs());
+    let sci = if even.parse() == Ok(x.abs()) { even } else { shortest };
     let (mantissa, exp) = sci.split_once('e').expect("LowerExp always emits an exponent");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let digits = digits.trim_end_matches('0');

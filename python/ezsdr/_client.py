@@ -47,9 +47,24 @@ def _raise(error: dict) -> None:
     raise ServerError(kind, message, error)
 
 
+def _check_integers(node: Any) -> None:
+    """Refuses an integer the server's JSON reader would round to a float (SB-4)."""
+    if isinstance(node, dict):
+        node = node.values()
+    elif isinstance(node, int):
+        if not -(2**63) <= node < 2**64:
+            raise ValueError(f"the integer {node} does not fit in 64 bits")
+        return
+    elif not isinstance(node, (list, tuple)):
+        return
+    for item in node:
+        _check_integers(item)
+
+
 def encode_header(request: dict, body: bytes) -> bytes:
     """The header line's bytes of a request (EA-2): what ``Connection.call`` writes, and what ``ezsdr.run`` tries before it
     spawns a server, so a document that cannot be encoded raises before any process exists."""
+    _check_integers(request)
     return json.dumps({"request": request, "body_bytes": len(body)}, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode("utf-8")
 
 

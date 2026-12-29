@@ -142,7 +142,10 @@ impl BindingProfile {
     pub fn from_json(doc: &serde_json::Value) -> Result<BindingProfile, SpecError> {
         check_version(doc, &[1])?;
         check_top_level(doc, BINDING_TOP_LEVEL)?;
-        serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-21: {e}") })
+        let read = serde_json::from_value(doc.clone()).map_err(|e| SpecError::Structural { reason: format!("SB-21: {e}") })?;
+        static SCHEMA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        crate::schema::check_types::<BindingProfile>(&SCHEMA, doc)?;
+        Ok(read)
     }
 
     /// The Kernel's rule for the profile of a child Run of a Session whose profile this is (EA-14: the server's `run_child` applies it): the
@@ -300,12 +303,13 @@ pub(crate) fn satisfies_by(c: &Constraint, cap: &CapabilityValue, order: fn(&Sca
                 Some(hi) => cmp(cmin, hi)? != Greater,
                 None => true,
             };
-            // Bounds in the wrong order hold no value.
+            // Bounds in the wrong order hold no value, on either side.
+            let declared = cmp(cmin, cmax)? != Greater;
             let ordered = match (min, max) {
                 (Some(lo), Some(hi)) => cmp(lo, hi)? != Greater,
                 _ => true,
             };
-            above && below && ordered
+            above && below && ordered && declared
         }
         (Constraint::Range { min, max }, CapabilityValue::AnyOf { values: xs }) => any_evaluating_all(xs.iter(), |x| within(x, min.as_ref(), max.as_ref()))?,
 
@@ -417,9 +421,9 @@ pub(crate) fn listed<T: std::fmt::Display>(items: &[T]) -> String {
 ///
 /// Rule: SB-29, SB-31, decision B5.
 pub trait AdmissionCheck: Send + Sync {
-    /// The `environment` section this check reads (SB-29).
+    /// The `environment` section this check reads; asked once, at registration (SB-29).
     fn section(&self) -> &Namespace;
-    /// The stages at which it runs (SB-29).
+    /// The stages at which it runs; asked once, at registration (SB-29).
     fn stages(&self) -> &[CheckStage];
     /// Evaluates the effective configuration overlaid with `proposed`. `proposed`
     /// is empty at `validate` and `prepare`; at the runtime stage it carries the
@@ -437,7 +441,8 @@ pub trait AdmissionCheck: Send + Sync {
 /// Rule: SB-29, SB-30.
 #[derive(Default, Clone)]
 pub struct AdmissionCheckRegistry {
-    checks: Vec<Arc<dyn AdmissionCheck>>,
+    /// Each check beside its section and its stages, read once as it is registered.
+    checks: Vec<(Namespace, Vec<CheckStage>, Arc<dyn AdmissionCheck>)>,
 }
 
 impl AdmissionCheckRegistry {
@@ -452,25 +457,25 @@ impl AdmissionCheckRegistry {
     ///
     /// Panics when the check's section is `ezsdr` or under it (SB-26's names are the Kernel's): a registration is code, not a document, so a refusal there is a programming error (SB-29).
     pub fn register(&mut self, check: Arc<dyn AdmissionCheck>) {
-        let section = check.section();
+        let section = check.section().clone();
         assert!(!section.is_under(&Namespace::parse("ezsdr").expect("a valid literal")), "SB-29: a check cannot be registered against the Kernel's section {section}");
-        self.checks.push(check);
+        self.checks.push((section, check.stages().to_vec(), check));
     }
 
     /// The sections of every registered check (SB-31).
     pub(crate) fn sections(&self) -> impl Iterator<Item = &Namespace> {
-        self.checks.iter().map(|check| check.section())
+        self.checks.iter().map(|(section, ..)| section)
     }
 
     /// The sections read by the registered checks that judge a running Session's
     /// Actions (SB-29, SB-30's runtime stage; KC-37a).
     pub(crate) fn runtime_sections(&self) -> impl Iterator<Item = &Namespace> {
-        self.checks.iter().filter(|check| check.stages().contains(&CheckStage::Runtime)).map(|check| check.section())
+        self.checks.iter().filter(|(_, stages, _)| stages.contains(&CheckStage::Runtime)).map(|(section, ..)| section)
     }
 
     /// Runs every check whose section is present in `environment` and whose stages
     /// include `stage`. It runs nothing for a section with no registered check; which
-    /// of those names `validate` refuses is SB-31's (SB-30).
+    /// of those names `validate` refuses is SB-31's (SB-30). A check that panics refuses: it has not said that the values are safe.
     pub fn run(
         &self,
         environment: &BTreeMap<Namespace, serde_json::Value>,
@@ -479,12 +484,15 @@ impl AdmissionCheckRegistry {
         stage: CheckStage,
     ) -> Vec<Violation> {
         let mut out = Vec::new();
-        for check in &self.checks {
-            if !check.stages().contains(&stage) {
+        for (name, stages, check) in &self.checks {
+            if !stages.contains(&stage) {
                 continue;
             }
-            if let Some(section) = environment.get(check.section()) {
-                out.extend(check.check(section, effective, proposed, stage));
+            if let Some(section) = environment.get(name) {
+                let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.check(section, effective, proposed, stage)));
+                out.extend(found.unwrap_or_else(|_| {
+                    vec![Violation { check: name.clone(), key: None, requested: None, reason: "SB-30: the check panicked, so the values are not known to be allowed".to_owned() }]
+                }));
             }
         }
         out

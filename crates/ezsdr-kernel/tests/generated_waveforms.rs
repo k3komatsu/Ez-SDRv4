@@ -12,7 +12,7 @@ use ezsdr_kernel::event::{Action, ActionId, WaveformRef};
 use ezsdr_kernel::hash::ContentHash;
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{ActionSubmitter, GeneratedWaveform};
-use ezsdr_kernel::run::{StopCause, Termination};
+use ezsdr_kernel::run::Termination;
 use ezsdr_kernel::spec::{ExperimentSpec, Ident, SpecError};
 use ezsdr_kernel::time::{AbsoluteDeadline, TimePoint};
 use support::generated::{Rig, docs, input_ref, rig, tx_burst, wave};
@@ -274,7 +274,7 @@ fn rs_44b_bytes_with_another_action_are_refused() {
 #[test]
 fn rs_44b_bytes_with_abort_are_refused_and_the_run_stays_running() {
     let g = start("count", 1 << 20, |p| p);
-    let abort = || Action::Abort { cause: StopCause::Abort { message: "test".to_owned() } };
+    let abort = || Action::Abort { message: "test".to_owned() };
     let (check, reason) = violation_of(g.submitter.submit_generated(abort(), wave(80, 1)));
     assert_eq!((check.as_str(), reason.as_str()), ("ezsdr.input", "RS-44b: only a TxBurst whose waveform is generated carries bytes"));
     assert!(!g.start.read().unwrap().end_requested, "the Abort path was not taken");
@@ -497,7 +497,7 @@ fn sb_19a_absent_is_count_and_the_body_states_it() {
 #[test]
 fn sb_19a_an_unknown_mode_is_refused() {
     let error = parsed(serde_json::json!({ "generated_waveforms": "bogus" })).expect_err("an unknown mode is refused");
-    assert!(matches!(error, SpecError::Structural { .. }), "{error:?}");
+    assert!(matches!(&error, SpecError::Structural { reason } if reason.contains("unknown variant `bogus`")), "the reader itself, before the schema: {error:?}");
     assert!(parsed(serde_json::json!({ "generated_waveforms": "keep" })).is_ok(), "`keep` is a mode (RS-44d)");
 }
 

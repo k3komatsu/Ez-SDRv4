@@ -187,8 +187,7 @@ pub struct Server {
 }
 
 /// EA-10e: a Session's feed from a receive port of a receive Replay radio holds two readout chunks of blocks (KL-64), written into the profile document the Run records.
-/// The document may write a binding or a feed as an array of its members, which parses; one that must be lengthened is refused then.
-fn lengthen_feeds(profile: &mut serde_json::Value, parsed: &BindingProfile, descriptions: &BTreeMap<String, ezsdr_radio::channels::Description>) -> Result<(), String> {
+fn lengthen_feeds(profile: &mut serde_json::Value, parsed: &BindingProfile, descriptions: &BTreeMap<String, ezsdr_radio::channels::Description>) {
     for (name, binding) in &parsed.bindings {
         // A capacity of 0 stays, for SB-17 to refuse.
         let Some(feed) = binding.feed.as_ref().filter(|feed| feed.capacity > 0) else { continue };
@@ -199,12 +198,10 @@ fn lengthen_feeds(profile: &mut serde_json::Value, parsed: &BindingProfile, desc
         }
         let capacity = feed.capacity.max(needed);
         if capacity != feed.capacity {
-            let written = profile.get_mut("bindings").and_then(|bindings| bindings.get_mut(name.as_str())?.get_mut("feed")?.get_mut("capacity"));
-            *written.ok_or_else(|| format!("EA-10e: {name}: a receive Replay radio's feed needs a capacity of {capacity}: write the binding and its `feed` as objects, or give that capacity"))? =
-                serde_json::Value::from(capacity);
+            // A parsed profile's bindings and feeds are objects (SB-9).
+            profile["bindings"][name.as_str()]["feed"]["capacity"] = serde_json::Value::from(capacity);
         }
     }
-    Ok(())
 }
 
 impl Server {
@@ -386,9 +383,7 @@ impl Server {
         let counts: BTreeMap<String, (u32, u32)> = descriptions.iter().map(|(name, description)| (name.clone(), (description.rx.len() as u32, description.tx.len() as u32))).collect();
         let envelopes: BTreeMap<String, serde_json::Value> =
             descriptions.iter().map(|(name, description)| (name.clone(), serde_json::to_value(description.envelope()).expect("a RadioEnvelope serializes"))).collect();
-        if let Err(message) = lengthen_feeds(&mut profile, &parsed, &descriptions) {
-            return fail(ErrorKind::Refused, message);
-        }
+        lengthen_feeds(&mut profile, &parsed, &descriptions);
         let (requests, streams) = match initial::expand(&initial.unwrap_or_default(), &counts, &channels) {
             Ok(expanded) => expanded,
             Err(message) => return fail(ErrorKind::Refused, message),
@@ -407,9 +402,7 @@ impl Server {
             // A child's Spec declares its own outputs, and a recorder it does not name would be refused (KC-4).
             child_profile = Some(profile.clone());
             catalogue::add_recorders(&mut profile, &initial::rx_streams(&requests));
-            if let Err(message) = lengthen_feeds(&mut profile, &parsed, &descriptions) {
-                return fail(ErrorKind::Refused, message);
-            }
+            lengthen_feeds(&mut profile, &parsed, &descriptions);
         }
         // EA-10: the Session's capture memory; it allocates nothing until a Sink accepts an in-memory request (HD-17c).
         let capture_memory_bytes = capture_memory_bytes.unwrap_or(DEFAULT_CAPTURE_MEMORY_BYTES);

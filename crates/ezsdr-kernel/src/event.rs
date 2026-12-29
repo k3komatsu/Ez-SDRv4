@@ -15,7 +15,7 @@ use crate::manifest::InputRef;
 use crate::module_api::UpdateClass;
 use crate::module_api::{GeneratedWaveform, InputStore};
 use crate::policy::{HotDecoder, Policy, Reaction};
-use crate::run::{RunError, StopCause};
+use crate::run::RunError;
 use crate::spec::{Ident, Key, Namespace, Value};
 use crate::stream::LatePolicy;
 use crate::time::{AbsoluteDeadline, TimePoint};
@@ -925,9 +925,9 @@ impl EventCollector {
         records
     }
 
-    /// A hot record's payload as its named object; bytes no decoder reads stay, under `undecoded` (RS-32d).
+    /// A hot record's payload as its named object; bytes no decoder reads, or that one panics on, stay, under `undecoded` (RS-32d). A panic let through would lose the bodies already taken from the queues (RS-35).
     fn hot_payload(&self, kind: usize, bytes: &[u8]) -> serde_json::Value {
-        let named = self.decoders.get(kind).copied().flatten().and_then(|decode| decode(bytes).ok()).filter(serde_json::Value::is_object);
+        let named = self.decoders.get(kind).copied().flatten().and_then(|decode| std::panic::catch_unwind(|| decode(bytes)).ok()?.ok()).filter(serde_json::Value::is_object);
         named.unwrap_or_else(|| serde_json::json!({ "undecoded": bytes }))
     }
 
@@ -1389,8 +1389,8 @@ pub enum Action {
     },
     /// End the Run immediately (RS-49).
     Abort {
-        /// Why (RS-3).
-        cause: StopCause,
+        /// Why, uninterpreted: the Run ends `Stopped { abort { message } }` (RS-3).
+        message: String,
     },
 }
 

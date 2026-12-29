@@ -218,7 +218,7 @@ RunError         RunNotRunning | UnknownEventKind { kind } | SectionNamespaceFor
   *Test:* `rs_32_the_deadline_miss_payload_is_sixteen_bytes_budget_first`.
 - **RS-32c** `COMPONENT_ACTION_REFUSED`'s payload is `ComponentActionRefusedPayload { action, violations, check }`: `action` is the kind of the refused Action as one byte (`TxBurst` 0, `SetTimer` 1, `UpdateParameter` 2, `Command` 3, `Emit` 4, `Stop` 5, `Abort` 6), `violations` the number of violations the Run named, saturating at 255, and `check` the check of the first violation (KC-24), empty when there is none. On the hot path it is 32 bytes: the action, the violation count, then the check's UTF-8 bytes cut to 30 at a character boundary and padded with NUL; a form with a byte after the padding, a check that is not UTF-8 or another length is not this payload. It is delivered as the object (RS-32d), which `ComponentActionRefusedPayload::from_payload` reads, refusing anything else.
   *Test:* `rs_32c_component_action_refused_payload_layout_is_pinned`.
-- **RS-32d** A hot-path record's payload is delivered, and written to the Manifest, as the named object its kind's schema describes. A kind's decoder (bytes to object) is registered with the kind: the Kernel's own with the Kernel kinds, a Vocabulary's by `EventKindRegistry::register_hot_decoder`, taking the `owner` that `register` took, which refuses an unregistered kind, a kind of another owner and a second decoder. The drain calls it on the control path, never the emitter. A record of a kind with no decoder, or whose bytes its decoder refuses, is delivered as `{ "undecoded": [byte values] }`, never dropped. Registration cannot know which kinds are emitted on the hot path, so it refuses none for lacking a decoder.
+- **RS-32d** A hot-path record's payload is delivered, and written to the Manifest, as the named object its kind's schema describes. A kind's decoder (bytes to object) is registered with the kind: the Kernel's own with the Kernel kinds, a Vocabulary's by `EventKindRegistry::register_hot_decoder`, taking the `owner` that `register` took, which refuses an unregistered kind, a kind of another owner and a second decoder. The drain calls it on the control path, never the emitter. A record of a kind with no decoder, or whose bytes its decoder refuses, is delivered as `{ "undecoded": [byte values] }`, never dropped. Registration cannot know which kinds are emitted on the hot path, so it refuses none for lacking a decoder. A decoder that panics refuses its bytes; one computes from the bytes alone and never waits, because the Kernel calls it with the event queues held.
   *Producer obligation:* a Vocabulary whose kind is emitted on the hot path registers its decoder. *Test:* `rs_32d_a_hot_record_no_decoder_reads_is_kept_under_undecoded`, `rs_32d_a_decoder_needs_a_registered_kind_and_is_its_only_one`, `rs_32d_the_deadline_miss_and_the_refusal_are_delivered_as_objects`; `radio.RX_OVERFLOW`'s by `mr_37_the_overflow_travels_the_hot_path`.
 - **RS-33** Every `(source, kind)` pair reachable in the plan has a never-dropping counter, and the table is sized at `prepare` from the plan, plus one fallback row, `(unforeseen, ezsdr.unforeseen)`, for pairs that were not foreseen, the row `(kernel, EVENTS_DROPPED)` of RS-35's meta-event and the row `(kernel, EVENTS_OMITTED)` of RS-34a's notice. The counter is incremented inside the lock of the queue that takes the body (the ring's or the control queue's), so that a snapshot taken under both locks counts exactly the bodies queued, and a count is never lost even when the body is. The fallback row is for an unforeseen pair **inside** the instance's own tree: a view refuses a source outside its root before the fallback is consulted (RS-32), so a Module naming `unforeseen` is refused and not folded into the row.
   *Test:* `rs_35_a_hot_emission_cut_by_the_snapshot_lands_whole_on_one_side` and `rs_35_a_control_emission_cut_by_the_snapshot_lands_whole_on_one_side` (the count and the body on one side of the cut), `rs_34a_every_collector_plans_the_notice_row`, `rs_33_a_fallback_event_is_counted_whole_and_credited_to_the_fallback_row`, `rs_33_unforeseen_pair_uses_the_fallback_row`, `rs_33_counters_exact_under_drop`, `rs_33_drain_uses_the_planned_kernel_source_for_meta_events`, `rs_33_an_unforeseen_pair_inside_the_root_uses_the_fallback_row`, `rs_33_a_view_refuses_kernel_and_unforeseen`.
@@ -250,7 +250,7 @@ RunError         RunNotRunning | UnknownEventKind { kind } | SectionNamespaceFor
   Command           { target, ns: Namespace, verb: Ident, params: Map<Key, Value>, at: optional AbsoluteDeadline }
   Emit              { target, event: Event }
   Stop              { target: optional Target }
-  Abort             { cause }
+  Abort             { message }
   WaveformRef       { kind: input, artifact: InputRef }
                   | { kind: generated, size_bytes, hash: optional ContentHash }   RS-44b
   ```
@@ -286,7 +286,7 @@ RunError         RunNotRunning | UnknownEventKind { kind } | SectionNamespaceFor
   ├── binding        { hash, body including environment }
   ├── plan           { summary, placement as bound }
   ├── prepare        { reports: { <fragment>: PrepareReport } }   filed under the fragment invoked; plan order is `plan`'s
-  ├── admission      { matched, needs, rejected, violations, coercions_preview, warnings }
+  ├── admission      { matched, rejected, violations, coercions_preview, warnings }
   ├── schedule       [{ entry, coercions, warnings }]   the schedule entries admission coerced, by index; absent when none (SB-46)
   ├── modules        [{ id, version, impl_hash, profile }] and the Vocabulary versions in use
   ├── components     Map<Ident, impl_hash>
@@ -555,3 +555,6 @@ Subsampling and any export of counters (Sink Modules). Authentication (Vision §
 | 2026-12-28 | RS-25a, RS-44a | a child's selector is compared by value (SB-3); a Module's burst takes `channels` and `contract` from the declared inputs (KC-24) | pre-freeze review A37, D18 |
 | 2026-12-28 | RS-38, RS-45 | `run.build` names the program and the source it was built from (KL-28) | owner 2026-12-27 |
 | 2026-12-28 | RS-27, RS-28, RS-32b | the Kernel kind of a miss is `ezsdr.COMPONENT_DEADLINE_MISS`, its payload `ComponentDeadlineMissPayload` | owner 2026-12-28 |
+| 2026-12-29 | RS-49 | `Abort` carries `message`, not a `StopCause`: a Module could name the client as the cause | freeze review |
+| 2026-12-29 | RS-32d | a decoder's panic in the last cut lost the bodies it had taken | freeze review |
+| 2026-12-29 | RS-38 | `admission.needs` had left with SB-36 | freeze review |

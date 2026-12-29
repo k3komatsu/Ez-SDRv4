@@ -1475,9 +1475,9 @@ pub trait Sink: Send {
     fn arm(&mut self) -> Result<(), ModuleError>;
     /// Begins (MA-25).
     fn start(&mut self) -> Result<(), ModuleError>;
-    /// Drains. Every Sink is stepped in the Simulation class and runs on a thread in
-    /// the other three, so the decision is the class's and no descriptor flag
-    /// carries it (MA-25, MA-30).
+    /// Drains. The coordinator calls it for every Sink: on its one logical thread in the
+    /// Simulation class, on its data thread in the device-paced ones. A Sink that blocks here stalls
+    /// the others (MA-25, MA-30, KC-46).
     fn step(&mut self, until: TimePoint) -> Result<StepOutcome, ModuleError>;
     /// Returns every artifact it finished, even on an abort, with `partial` set, and
     /// beside them the stop's own failure, if any (MA-26, RS-44).
