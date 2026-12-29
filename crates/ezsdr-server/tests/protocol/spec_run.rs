@@ -202,7 +202,7 @@ fn ea_14_the_binary_serves_a_spec_run_and_exits_0_at_the_end_of_its_input() {
     assert!(matches!(ask(HELLO).0.reply, Reply::Result(Response::Hello { protocol: 2, .. })));
     let Reply::Result(Response::SpecRan { manifest, path: Some(_) }) = ask(&run_frame(&receive_spec(1_000), None, Some(10_000_000))).0.reply else { panic!("spec_ran") };
     let (frame, body) = ask(&self::frame(json!({ "op": "read", "uri": recorded(&manifest).uri })));
-    assert!(matches!(frame.reply, Reply::Result(Response::Read { size: 4_000 })) && body.len() == 4_000);
+    assert!(matches!(frame.reply, Reply::Result(Response::Read {})) && frame.body_bytes == 4_000 && body.len() == 4_000);
     // No `finish` is sent: the end of the input ends the process, and it exits 0.
     drop(stdin);
     assert!(child.wait().unwrap().success());

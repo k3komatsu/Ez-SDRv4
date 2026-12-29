@@ -8,12 +8,15 @@
           "default": 0,
           "description": "The path's delay in nanoseconds, in `0..=2^62` (CH-1, CH-4).",
           "format": "uint64",
+          "maximum": 4611686018427387904,
           "minimum": 0,
           "type": "integer"
         },
         "gain_db": {
           "description": "The path's amplitude gain in dB, in `−400..=400`; negative is a loss (CH-1, CH-4).",
           "format": "double",
+          "maximum": 400.0,
+          "minimum": -400.0,
           "type": "number"
         },
         "phase_deg": {
@@ -76,6 +79,8 @@
     "noise_dbfs_at_0db_gain": {
       "additionalProperties": {
         "format": "double",
+        "maximum": 100.0,
+        "minimum": -400.0,
         "type": "number"
       },
       "default": {},

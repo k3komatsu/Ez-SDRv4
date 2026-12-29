@@ -193,12 +193,23 @@ class _When:
     def _set(self, clocks: List[dict]) -> None:
         self.clocks = {(c["domain"]["node"], c["domain"]["local"]): c for c in clocks}
 
-    def seconds(self, point: dict) -> str:
+    def _ticks(self, point: dict) -> Optional[Fraction]:
         ticks = _root_ticks(point, self.root, self.clocks)
         if ticks is None and self.refresh is not None:
             refresh, self.refresh = self.refresh, None  # at most once per telling
             self._set(refresh())
             ticks = _root_ticks(point, self.root, self.clocks)
+        return ticks
+
+    def before(self, a: dict, b: dict) -> bool:
+        """Whether ``a`` is known to lie before ``b``."""
+        if a["domain"] == b["domain"]:
+            return a["ticks"] < b["ticks"]
+        first, second = self._ticks(a), self._ticks(b)
+        return first is not None and second is not None and first < second
+
+    def seconds(self, point: dict) -> str:
+        ticks = self._ticks(point)
         return f"tick {point['ticks']}" if ticks is None else f"{float((ticks - self.start) / self.rate):.6f} s"
 
 
@@ -248,29 +259,41 @@ def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int
             call, direction = doubt
             made = (TransmitWarning if direction == "tx" else EzsdrWarning, f"after the call returned, {_in_doubt(call, direction)}", call)
         elif kind == "radio.TX_UNDERFLOW":
-            resumes, cause = payload.get("resumes_at"), payload.get("cause")
-            if resumes is None:
-                made = (TransmitWarning, f"transmission on {source} ended at {when.seconds(event['time'])} ({cause}): start it again with repeat()", (cause, False))
-            elif cause == "starved":
-                made = (TransmitWarning, f"{source} ran out of samples at {when.seconds(event['time'])} and resumes at {when.seconds(resumes)}: the host did not keep up. "
-                        'Lower the rate, or play the repeat from the device with "tx_replay": true; see KL-5', (cause, True))
+            outcome, resumes, cause, at = payload.get("outcome"), payload.get("resumes_at"), payload.get("cause"), when.seconds(event["time"])
+            if outcome == "ended":
+                text = f"transmission on {source} ended at {at} ({cause}): start it again with repeat()"
+            elif outcome == "resumes" and resumes is not None:
+                # The device can report the underflow after the planned instant: no interval is named then.
+                passed = when.before(resumes, event["time"])
+                if cause == "starved":
+                    span = f", as reported at {at}, and was to resume at {when.seconds(resumes)}" if passed else f" at {at} and resumes at {when.seconds(resumes)}"
+                    text = f'{source} ran out of samples{span}: the host did not keep up. Lower the rate, or play the repeat from the device with "tx_replay": true; see KL-5'
+                else:
+                    span = f"until {when.seconds(resumes)} or later, as reported at {at}" if passed else f"from {at} to {when.seconds(resumes)}"
+                    text = f"{source} sent nothing, or not all, {span}: the device got the samples late or lost some"
             else:
-                made = (TransmitWarning, f"{source} sent nothing, or not all, from {when.seconds(event['time'])} to {when.seconds(resumes)}: the device got the samples late or lost some", (cause, True))
+                text = f"samples may be missing on {source} at {at} ({cause}): the radio does not say whether the transmission goes on"
+            made = (TransmitWarning, text, (cause, outcome))
         elif kind == "radio.TIME_ERROR":
             outcome, resumes, target = payload.get("outcome"), payload.get("resumes_at"), payload["target"]
             if outcome == "refused":
                 continue
             if outcome == "send_asap":
-                late = f"starts at {when.seconds(resumes)}" if resumes is not None else f"starts {payload['late_by_ns'] / 1e9:.6f} s late"
-                made = (TransmitWarning, f"{source} was asked to start at {when.seconds(target)} and {late}: ask further ahead", outcome)
-            elif outcome == "late_at_device" and resumes is not None:
-                made = (TransmitWarning, f"{source} sent nothing, or not all, from {when.seconds(target)} to {when.seconds(resumes)}: the device got the samples late or lost some", (outcome, True))
+                at = payload.get("starts_at")
+                start = "as soon as it can" if at is None else f"at {when.seconds(at)}"
+                made = (TransmitWarning, f"{source} was asked to start at {when.seconds(target)} and starts {start}: ask further ahead", outcome)
+            elif outcome == "late_at_device":
+                plan = "" if resumes is None else f", and is to resume at {when.seconds(resumes)}"
+                made = (TransmitWarning, f"the device reported a burst on {source} for {when.seconds(target)} as late: it may not have been sent, or not on every channel{plan}; ask further ahead", (outcome, resumes is None))
+            elif outcome == "late_radiated":
+                made = (TransmitWarning, f"a repeat on {source} for {when.seconds(target)} started late: samples went out, and the radio stopped it. Ask further ahead", outcome)
             else:
                 made = (TransmitWarning, f"a burst on {source} for {when.seconds(target)} was not sent as asked ({payload.get('cause')}, {outcome}): ask further ahead and send it again", (payload.get("cause"), outcome))
         elif kind == "radio.LATE_COMMAND" and re.fullmatch(r".+/rx/s\d+", source):
             radio, number = source.rsplit("/rx/s", 1)
-            requested, applied = payload["requested"], payload["applied"]
-            made = (EzsdrWarning, f"rx stream {number} of {radio} was asked to start at {when.seconds(requested)} and started at {when.seconds(applied)}: ask further ahead", str(requested))
+            requested, applied = payload["requested"], payload.get("applied")
+            moved = "did not start then" if applied is None else f"was moved to {when.seconds(applied)}"
+            made = (EzsdrWarning, f"rx stream {number} of {radio} was asked to start at {when.seconds(requested)} and {moved}: ask further ahead", (str(requested), str(applied)))
         elif kind in ("radio.COMMAND_REJECTED", REQUEST_REJECTED):
             action = payload.get("action")
             if payload.get("reason") == BURST_RUN_ENDED and (ended or action not in own):
@@ -1932,7 +1955,8 @@ class Session(_Strict, _Readers):
         us = math.ceil((self._now["ticks"] - tick) / self._rate * 10**6)
         inside = " (inside the block use request, and result after it)" if capture else ""
         raise Error(f"EA-17j: the instant asked for passed {us // 1000}.{us % 1000:03} ms ago, and nothing was booked: a call waits until what it asked for has happened. "
-                    f"Put the calls that share an instant into one block, with sdr.aligned(sdr.after(0.05)): ..., or give a later one, sdr.after(...) rather than sdr.now{inside}")
+                    f"Put the calls that share an instant into one block, with sdr.aligned(sdr.after(0.05)): ..., or give a later one, sdr.after(...) rather than sdr.now{inside}. "
+                    "When the call or block before this one has another instant, give that one wait=False, so that it only books")
 
     def _refuse_timeless(self, call: str) -> None:
         """``Error`` before anything is sent when ``call``, which takes no instant from the block, is inside ``aligned`` (EA-16)."""
@@ -2016,7 +2040,7 @@ class Session(_Strict, _Readers):
             except RunEnded:
                 self._raised.update(dispatched)  # raised here: close() says nothing more of this request
                 raise
-            if result["index"] is None:
+            if result.get("index") is None:
                 return self._cancel(handle, start, timeout)
             # Waiting again keeps the first wait's deadline (Review H, P2-5).
             wait = {"until": result["horizon"]}
@@ -2205,7 +2229,8 @@ class Session(_Strict, _Readers):
         at the same instant (EA-16): ``with sdr.aligned(at): tx1.send(x); r = rx1.request(n)``, then ``rx1.result(r)`` after it. A call inside the block, ``tx.switch`` too,
         only books. Leaving the block waits for each transmit call and receive start in it as that call would have outside, so the latest decides; it does not wait for
         requests, and what you need from the first sample of a start on is requested inside. A start that failed raises at the block's end, as soon as it is known, and the
-        other calls stay booked. ``wait=False`` on the block, or on a call in it, only books. An exception inside the block is raised at once; what was booked stays
+        other calls stay booked. ``wait=False`` on the block, or on a call in it, only books:
+        give it to each of two blocks whose instants may come in either order. An exception inside the block is raised at once; what was booked stays
         booked, and ``stop()`` ends it.
 
         ``capture``, ``result`` and ``pieces`` (``Rx`` and ``Output``), ``sleep``, ``wait_until``, ``wait_for`` and ``run``, which wait, are refused inside the block with
@@ -2297,7 +2322,7 @@ class Session(_Strict, _Readers):
         wait = {"within": self._duration(timeout)}
         while True:
             result, _ = self._call({"op": "wait_for", "kinds": kinds, "from": start, **wait})
-            index, event = result["index"], result.get("event")
+            index, event = result.get("index"), result.get("event")
             if index is None or index >= self._waited.get(event["kind"], 0):
                 # Nothing of any of `kinds` below here is still to return: the next call starts past it, for each of them.
                 passed = start if index is None else index + 1
@@ -2474,7 +2499,7 @@ class Session(_Strict, _Readers):
         entry = _admitted(result["entry"])
         for listed in result["manifest"].get("artifacts", {}).values():
             self._artifacts.update({_identity(artifact): False for artifact in listed})
-        child = RunResult(self, entry, result["manifest"], result["path"])
+        child = RunResult(self, entry, result["manifest"], result.get("path"))
         # The child's Manifest is its own document (the Session's keeps only its hash), so only its result can say what it left out.
         _tell_run(child)
         return child
@@ -2506,7 +2531,7 @@ class Session(_Strict, _Readers):
             try:
                 if not self._connection.abandoned:
                     result, _ = self._call({"op": "finish"})
-                    self.__dict__.update(manifest=result["manifest"], manifest_path=result["path"])
+                    self.__dict__.update(manifest=result["manifest"], manifest_path=result.get("path"))
             except ProtocolError as error:
                 failed = error
             finally:

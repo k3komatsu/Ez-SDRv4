@@ -53,8 +53,15 @@
   "description": "Timed control-command lateness data (RM-22).",
   "properties": {
     "applied": {
-      "$ref": "#/$defs/TimePoint",
-      "description": "The actual instant applied (RM-22)."
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TimePoint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The instant the Provider gave the start instead of the one asked: the origin it planned, or the restart it commanded (RM-11, RM-25). Absent when it\ngave none. It is no evidence that samples came: `START_RESULT` tells that (RM-44)."
     },
     "requested": {
       "$ref": "#/$defs/TimePoint",
@@ -62,8 +69,7 @@
     }
   },
   "required": [
-    "requested",
-    "applied"
+    "requested"
   ],
   "title": "LateCommandPayload",
   "type": "object"

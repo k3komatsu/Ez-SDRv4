@@ -566,7 +566,7 @@ impl ReplayRx {
         if now >= seg.origin || past {
             if let Some(asked) = seg.late.take() {
                 let origin = core.at(seg.origin);
-                let payload = serde_json::to_value(LateCommandPayload { requested: core.at(asked), applied: origin }).expect("a payload");
+                let payload = serde_json::to_value(LateCommandPayload { requested: core.at(asked), applied: Some(origin) }).expect("a payload");
                 core.emit_at(&core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, payload, origin);
             }
         }
@@ -680,13 +680,29 @@ impl ReplayRx {
             return Ok(false);
         }
         let align = core.description.rx_replay.expect("a receive Replay radio").record_align_samples;
-        let (samples, align_i) = (seg.samples, align as i64);
+        let align_i = align as i64;
         let lead = core.ticks(ezsdr_radio::timeline::start_lead_ns(&core.description.timing));
         let behind = now.saturating_add(lead).saturating_sub(seg.origin).max(0);
         let i1 = ((behind + seg.n - 1) / seg.n + align_i - 1) / align_i * align_i;
         let t1 = seg.tick(i1);
-        let payload = LateCommandPayload { requested: core.at(seg.origin), applied: core.at(t1) };
+        let mut issued = false;
+        // Told once it is known whether a port was issued again (RM-11); after a loss nothing is (UR-17).
+        let broken = self.reissue(call, seg, empty, i1, now, past, &mut issued)?;
+        core.probe("rx_replay_before_late_command", None);
+        if core.is_lost() {
+            return Ok(broken);
+        }
+        let payload = LateCommandPayload { requested: core.at(seg.origin), applied: issued.then(|| core.at(t1)) };
         core.emit(&core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, serde_json::to_value(payload).expect("a payload"));
+        Ok(broken)
+    }
+
+    /// Issues the ports `empty` again at sample `i1`; `issued` is set with the first. True when a port became unusable.
+    #[allow(clippy::too_many_arguments)]
+    fn reissue(&self, call: &ReplayCall, seg: &mut Seg, empty: Vec<usize>, i1: i64, now: i64, past: bool, issued: &mut bool) -> Result<bool, DeviceError> {
+        let core = &self.core;
+        let align = core.description.rx_replay.expect("a receive Replay radio").record_align_samples;
+        let (samples, t1) = (seg.samples, seg.tick(i1));
         for at in empty {
             let rec = &mut seg.ports[at];
             // Past the cut's own instant nothing is issued, whatever the device's clock says.
@@ -715,6 +731,7 @@ impl ReplayRx {
                 rec.state = PortState::Settled { s: i1, g: i1 };
                 return Ok(true);
             }
+            *issued = true;
             rec.state = PortState::Armed { s: i1, check_at: self.due(t1.saturating_add(seg.w.saturating_mul(2)), now), reissued: true };
         }
         Ok(false)

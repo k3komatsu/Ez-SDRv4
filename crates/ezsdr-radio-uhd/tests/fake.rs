@@ -2327,7 +2327,8 @@ fn ur_15_start_cases() {
     let manifest = spec_run_ended(&receive_spec(1, 1e6, 1e9, None), &early, fake(FakeConfig::default()), BTreeMap::new());
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Arm, .. }));
     assert!(failure(&manifest).contains("UR-15: the start at"), "{}", failure(&manifest));
-    assert_eq!(events_of(&manifest, "radio.LATE_COMMAND").len(), 1);
+    let late = events_of(&manifest, "radio.LATE_COMMAND");
+    assert!(late.len() == 1 && late[0].payload.get("applied").is_none(), "no stream starts: {late:?}");
     let manifest = captured(spec_run(&receive_spec(1, 1e6, 1e9, Some(1_000)), &profile(&dir, json!({}), json!({}), false), fake(FakeConfig::default()), BTreeMap::new()));
     let first = section(&manifest, "timing").as_array().unwrap().iter().find(|r| r["what"] == "first_rx_block").cloned().unwrap();
     assert_eq!(first["index"], 0);
@@ -2579,11 +2580,12 @@ fn ur_17_a_missed_start_restarts_with_a_gap() {
     let payload: ezsdr_radio::payloads::LateCommandPayload = serde_json::from_value(late[0].payload.clone()).unwrap();
     let t0 = manifest.clocks.sample_clocks[0].origin.ticks_in(manifest.clocks.sample_clocks[0].root).unwrap();
     assert_eq!(payload.requested.ticks_in(payload.requested.domain()).unwrap(), t0);
-    assert!(payload.applied.ticks_in(payload.applied.domain()).unwrap() - t0 >= ms(start_lead_ms()) && payload.applied.ticks_in(payload.applied.domain()).unwrap() % 200 == 0, "{payload:?}");
+    let applied = payload.applied.expect("the restart").ticks_in(payload.requested.domain()).unwrap();
+    assert!(applied - t0 >= ms(start_lead_ms()) && applied % 200 == 0, "{payload:?}");
     // TM-13b as KG-14 amends it: the origin stays T0, so the first sample the capture
     // holds is at the restart's index, after the first block's GAP_BEFORE.
     let map = &capture_of(&manifest, "rec").continuity[0];
-    assert_eq!(map.first.ticks_in(map.domain).unwrap(), (payload.applied.ticks_in(payload.applied.domain()).unwrap() - t0) / 200);
+    assert_eq!(map.first.ticks_in(map.domain).unwrap(), (applied - t0) / 200);
 }
 
 #[test]
@@ -3726,7 +3728,7 @@ fn ur_28_the_device_reports_a_late_burst() {
     let records = bursts(&manifest);
     assert!(late.len() >= 3, "{:?}", time_errors(&manifest));
     assert_eq!(late[0].target, records[0].target, "the late report names the moved start");
-    assert!(late[0].late_by_ns > 0);
+    assert!(late[0].late_by_ns > Some(0));
     for (index, event) in late.iter().enumerate() {
         if let Some(next) = late.get(index + 1) {
             assert_eq!(event.resumes_at, Some(next.target), "the plan is the next part's start: event {index}");
@@ -4579,7 +4581,7 @@ fn ur_28_a_finite_burst_the_device_receives_late_is_dropped_whole() {
     let manifest = run.finish();
     let late: Vec<_> = time_errors(&manifest).into_iter().filter(|p| p.outcome == TimeErrorOutcome::LateAtDevice).collect();
     assert_eq!(late.len(), 1, "{:?}", time_errors(&manifest));
-    assert!(late[0].late_by_ns > 0);
+    assert!(late[0].late_by_ns > Some(0));
     assert_eq!(late[0].target, bursts(&manifest)[0].target, "the event names the burst");
     let first = tx_sends(&device)[0].at.expect("a timed start");
     assert!(device.transmitted(first, 20_000).iter().all(Option::is_none), "{:?}", calls(&device, "tx_send"));
@@ -17583,7 +17585,7 @@ fn ur_41_every_transmit_stream_and_a_section_that_does_not_parse_are_refused() {
     assert_eq!(refusal(&[("radio.rx.c0.stream", 0)], &none), "");
     let other = BTreeMap::from([(Namespace::parse("lab.rf_envelope_note").unwrap(), json!({}))]);
     assert!(refusal(&[("radio.tx.c0.stream", 0)], &other).starts_with("UR-41"), "another section's name");
-    for section in [Json::Null, json!({}), json!({ "allowed_bands": [], "extra": 1 })] {
+    for section in [Json::Null, json!({}), json!({ "allowed_bands": [], "extra": 1 }), json!([[]]), json!({ "allowed_bands": [[0.0, 1.0e8]] })] {
         assert!(refusal(&[], &environment(section.clone())).starts_with("RM-19: radio.rf_envelope does not parse"), "{section}");
     }
     assert!(refusal(&[], &environment(json!({ "allowed_bands": [{ "lo_hz": 2.0, "hi_hz": 1.0 }] }))).starts_with("RM-19: radio.rf_envelope has a band"));

@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The Run's seed, written as an integer without a point or an exponent (`1.0` and `1e3` are refused); absent means 0 (SE-2).",
   "format": "uint64",
   "maximum": 9007199254740992,
   "minimum": 0,

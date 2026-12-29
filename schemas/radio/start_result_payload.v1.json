@@ -101,7 +101,7 @@
           "type": "null"
         }
       ],
-      "description": "The first sample's instant on the primary root, or the planned one; absent when there is none (RM-44)."
+      "description": "On the primary root, rounded up: with `started` always, the first sample's instant; with `planned`, the planned instant, absent when there is\nnothing to receive; absent with every other outcome (RM-44)."
     },
     "outcome": {
       "$ref": "#/$defs/StartOutcome",

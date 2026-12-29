@@ -2,7 +2,7 @@
   "$defs": {
     "PerformanceEnvelope": {
       "additionalProperties": false,
-      "description": "Throughput values recorded in a radio Provider's Manifest (RM-20).",
+      "description": "Throughput values recorded in a radio Provider's Manifest (RM-20). Each limit is on the sum over a direction's streams; a direction that\nplays or records through the radio's own memory (Replay) is not summed (RM-7, RM-32).",
       "properties": {
         "rx_bytes_per_s": {
           "description": "Receive throughput limit in bytes per second (RM-20).",
@@ -157,12 +157,12 @@
       "description": "Timing values recorded in a radio Provider's Manifest (RM-20).",
       "properties": {
         "min_timed_command_lead_ns": {
-          "description": "Minimum lead for a timed command (RM-20).",
+          "description": "Minimum lead for a timed command (RM-20). Zero is a radio that needs none.",
           "format": "int64",
           "type": "integer"
         },
         "overflow_restart_gap_ns": {
-          "description": "The fixed part G of RM-17's restart bound after an overrun: the restart comes at the latest G plus the\nstream's receive wait (`x3xx::rx_wait_ticks`) after the reader resumes (RM-17, RM-20).",
+          "description": "The fixed part of the restart bound after an overrun: receiving restarts at the latest this long, plus the\nstream's receive wait (one received packet at its rate plus a delivery allowance), after the Provider reads the stream again (RM-17, RM-20).",
           "format": "int64",
           "type": "integer"
         },

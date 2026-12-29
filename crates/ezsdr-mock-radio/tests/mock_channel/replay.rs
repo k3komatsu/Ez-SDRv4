@@ -157,6 +157,7 @@ fn mr_17_s2_a_replay_repeat_before_its_earliest_start_moves_or_drops() {
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].requested_target, Some(TimePoint::new(rig.domain(0), rig.s0 + 17_094)), "the record keeps the target the caller asked for");
     assert_eq!(records[0].target.ticks_in(rig.domain(0)).unwrap() - rig.s0, 17_095);
+    assert_eq!(errors[0].payload["starts_at"], json!(records[0].target), "the event told where it starts");
 
     let mut rig = rig_at(10, true, true, &[], &[], 1_000_000_000);
     rig.repeat(0, 1_000, 17_094, LatePolicy::DropAndFlag);

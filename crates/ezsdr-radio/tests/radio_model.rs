@@ -15,7 +15,7 @@ use ezsdr_radio::RfEnvelopeCheck;
 use ezsdr_radio::channels::{self, Description};
 use ezsdr_radio::payloads::{
     AlignmentErrorPayload, ClockLostPayload, ClockReference, CommandRejectedPayload, LateCommandPayload, RxOverflowCause, RxOverflowPayload, RxUnreadPayload, StartLeadShortPayload, StartOutcome,
-    StartResultPayload, TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowPayload,
+    StartResultPayload, TimeErrorCause, TimeErrorOutcome, TimeErrorPayload, TxUnderflowCause, TxUnderflowOutcome, TxUnderflowPayload,
 };
 use ezsdr_radio::start_result::{AskedStarts, take_report_start};
 use serde::{Serialize, de::DeserializeOwned};
@@ -370,7 +370,14 @@ fn rm_19_a_stream_that_is_no_integer_is_a_violation_where_the_envelope_limits_th
 #[test]
 fn rm_19_a_malformed_section_is_one_violation() {
     let empty = BTreeMap::new();
-    for section in [json!({"allowed_bands": "x"}), json!({"allowed_bands": [{"lo_hz": 10.0, "hi_hz": 5.0}]}), json!({"allowed_bands": [], "unknown": true})] {
+    // `serde` alone reads the last two, a struct written as the list of its members, which the schema refuses (OV-10).
+    for section in [
+        json!({"allowed_bands": "x"}),
+        json!({"allowed_bands": [{"lo_hz": 10.0, "hi_hz": 5.0}]}),
+        json!({"allowed_bands": [], "unknown": true}),
+        json!([[], null, null, null]),
+        json!({"allowed_bands": [[0.0, 1.0e8]]}),
+    ] {
         let violations = run_check(section, &empty, &empty, CheckStage::Prepare);
         assert_eq!(violations.len(), 1);
         assert!(violations[0].reason.starts_with("RM-19: "));
@@ -721,16 +728,16 @@ fn rm_22_payloads_round_trip() {
     let target_json = serde_json::to_value(target).unwrap();
     assert_payload_round_trip(RxOverflowPayload { cause: RxOverflowCause::Overrun, lost: 3 }, json!({"cause": "overrun", "lost": 3}));
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::UnclosedBurst, outcome: TimeErrorOutcome::PlanViolation, late_by_ns: 7, target, resumes_at: None },
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::PlanViolation, late_by_ns: Some(7), target, resumes_at: None, starts_at: None },
         json!({
-            "cause": "unclosed_burst",
+            "cause": "late",
             "outcome": "plan_violation",
             "late_by_ns": 7,
             "target": target_json
         }),
     );
     assert_payload_round_trip(
-        LateCommandPayload { requested: target, applied: TimePoint::new(ClockDomainId::local(2), 124) },
+        LateCommandPayload { requested: target, applied: Some(TimePoint::new(ClockDomainId::local(2), 124)) },
         json!({
             "requested": target_json,
             "applied": {"domain": {"node": 0, "local": 2}, "ticks": 124}
@@ -751,12 +758,12 @@ fn rm_22_payloads_round_trip() {
     );
     assert_payload_round_trip(CommandRejectedPayload { action: None, kind: "tx_burst".to_owned(), reason: "cancelled".to_owned() }, json!({"kind": "tx_burst", "reason": "cancelled"}));
     // VE-3 (radio 1.3.0).
-    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Starved, resumes_at: None }, json!({"cause": "starved"}));
-    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Lost, resumes_at: None }, json!({"cause": "lost"}));
+    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Starved, outcome: TxUnderflowOutcome::Ended, resumes_at: None }, json!({"cause": "starved", "outcome": "ended"}));
+    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Lost, outcome: TxUnderflowOutcome::Ended, resumes_at: None }, json!({"cause": "lost", "outcome": "ended"}));
     assert_payload_round_trip(AlignmentErrorPayload { lost: 12 }, json!({"lost": 12}));
     assert_payload_round_trip(ClockLostPayload { reference: ClockReference::Frequency }, json!({"reference": "frequency"}));
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 0, target, resumes_at: None },
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: Some(0), target, resumes_at: None, starts_at: None },
         json!({"cause": "late", "outcome": "late_at_device", "late_by_ns": 0, "target": target_json}),
     );
 }
@@ -766,10 +773,10 @@ fn rm_22_late_radiated_and_the_device_cause_are_snake_case() {
     // Replay (8c-1b): a late repeat the device radiated anyway is `late_radiated`; a DRAM underflow is `device`. The old values keep their spelling.
     let target = TimePoint::new(ClockDomainId::UTC, 5);
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateRadiated, late_by_ns: 2, target, resumes_at: None },
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateRadiated, late_by_ns: Some(2), target, resumes_at: None, starts_at: None },
         json!({"cause": "late", "outcome": "late_radiated", "late_by_ns": 2, "target": serde_json::to_value(target).unwrap()}),
     );
-    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Device, resumes_at: None }, json!({"cause": "device"}));
+    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Device, outcome: TxUnderflowOutcome::Ended, resumes_at: None }, json!({"cause": "device", "outcome": "ended"}));
     for (outcome, text) in [(TimeErrorOutcome::SendAsap, "send_asap"), (TimeErrorOutcome::Drop, "drop"), (TimeErrorOutcome::LateAtDevice, "late_at_device"), (TimeErrorOutcome::Refused, "refused")] {
         assert_eq!(serde_json::to_value(outcome).unwrap(), json!(text));
     }
@@ -782,13 +789,33 @@ fn rm_22_resumes_at_round_trips() {
     let target = TimePoint::new(ClockDomainId::UTC, 5);
     let at = TimePoint::new(ClockDomainId::UTC, 9);
     let at_json = serde_json::to_value(at).unwrap();
-    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Starved, resumes_at: Some(at) }, json!({"cause": "starved", "resumes_at": at_json}));
     assert_payload_round_trip(
-        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: 1, target, resumes_at: Some(at) },
+        TxUnderflowPayload { cause: TxUnderflowCause::Starved, outcome: TxUnderflowOutcome::Resumes, resumes_at: Some(at) },
+        json!({"cause": "starved", "outcome": "resumes", "resumes_at": at_json}),
+    );
+    assert_payload_round_trip(
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateAtDevice, late_by_ns: Some(1), target, resumes_at: Some(at), starts_at: None },
         json!({"cause": "late", "outcome": "late_at_device", "late_by_ns": 1, "target": serde_json::to_value(target).unwrap(), "resumes_at": at_json}),
     );
-    assert!(serde_json::to_value(TxUnderflowPayload { cause: TxUnderflowCause::Lost, resumes_at: None }).unwrap().get("resumes_at").is_none());
+    assert!(serde_json::to_value(TxUnderflowPayload { cause: TxUnderflowCause::Lost, outcome: TxUnderflowOutcome::Ended, resumes_at: None }).unwrap().get("resumes_at").is_none());
     assert!(serde_json::from_value::<TxUnderflowPayload>(json!({"cause": "starved", "resumes_at": null, "extra": 1})).is_err(), "unknown fields stay refused");
+}
+
+#[test]
+fn rm_22_what_is_not_known_is_absent() {
+    let target = TimePoint::new(ClockDomainId::UTC, 5);
+    let target_json = serde_json::to_value(target).unwrap();
+    assert_payload_round_trip(
+        TimeErrorPayload { cause: TimeErrorCause::UnclosedBurst, outcome: TimeErrorOutcome::Refused, late_by_ns: None, target, resumes_at: None, starts_at: None },
+        json!({"cause": "unclosed_burst", "outcome": "refused", "target": target_json}),
+    );
+    assert_payload_round_trip(
+        TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::SendAsap, late_by_ns: Some(1), target, resumes_at: None, starts_at: Some(target) },
+        json!({"cause": "late", "outcome": "send_asap", "late_by_ns": 1, "target": target_json, "starts_at": target_json}),
+    );
+    assert_payload_round_trip(LateCommandPayload { requested: target, applied: None }, json!({"requested": target_json}));
+    assert_payload_round_trip(TxUnderflowPayload { cause: TxUnderflowCause::Lost, outcome: TxUnderflowOutcome::Unknown, resumes_at: None }, json!({"cause": "lost", "outcome": "unknown"}));
+    assert!(serde_json::from_value::<TxUnderflowPayload>(json!({"cause": "lost"})).is_err(), "the outcome is always told");
 }
 
 #[test]

@@ -67,12 +67,12 @@
         },
         {
           "const": "late_at_device",
-          "description": "The Provider handed the burst over in time by its own clock and the device\nreported it late, so nothing was transmitted (RM-11, VE-3).",
+          "description": "The Provider handed the burst over in time by its own clock, and the device reported a lateness that the Provider attributes to it. The burst may\nnot have been transmitted; it may also have been, on some channels or, when its acknowledgement was lost, on all (RM-11, VE-3).",
           "type": "string"
         },
         {
           "const": "late_radiated",
-          "description": "The repeat was late and the device radiated it anyway from its own start, so samples did go out (RM-11).",
+          "description": "The repeat was late and the device radiated it anyway, so samples did go out; the Provider stopped it (RM-11).",
           "type": "string"
         }
       ]
@@ -107,9 +107,12 @@
       "description": "Why the time error occurred (RM-22)."
     },
     "late_by_ns": {
-      "description": "How late the target was, in nanoseconds (RM-22).",
+      "description": "How late the burst was, in nanoseconds (RM-11, RM-22): by how much its target missed the earliest start the Provider judged it by, which is not\nthe distance to `starts_at` when another booking pushes the start further; for a repeat that keeps its phase, or a part of one, how much later than asked\nor planned it starts; for a lateness the device reported, the report's instant less the start of the target's device burst. Absent when nothing was\nmeasured or computed.",
       "format": "int64",
-      "type": "integer"
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "outcome": {
       "$ref": "#/$defs/TimeErrorOutcome",
@@ -124,7 +127,18 @@
           "type": "null"
         }
       ],
-      "description": "The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. On the `send_asap` of an on-time repeat (RM-14) it is the new start. Absent otherwise."
+      "description": "The instant the Provider plans to resume a repeat at that it paused after a late report (RM-11, UR-22). Absent otherwise."
+    },
+    "starts_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TimePoint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "With the outcome `send_asap`, the start the Provider gave the burst, or the resumed part of a repeat, when it told this (RM-11,\nRM-14). A delay of the host can move a burst later still: its burst record holds the start it had. Absent with every other outcome."
     },
     "target": {
       "$ref": "#/$defs/TimePoint",
@@ -134,7 +148,6 @@
   "required": [
     "cause",
     "outcome",
-    "late_by_ns",
     "target"
   ],
   "title": "TimeErrorPayload",

@@ -20,10 +20,10 @@
           "type": "null"
         }
       ],
-      "description": "The id of the Action refused, when the Provider refuses it as it takes it\nfrom its queue; absent when it refuses later what it booked (RM-22, MA-14)."
+      "description": "The id of the Action refused, whenever the Provider still has it, at receipt or later (RM-11, MA-14). Absent when no one Action is to be named."
     },
     "kind": {
-      "description": "The Action's kind tag (RM-22).",
+      "description": "The refused Action's `kind` tag, as the Action document spells it, or, when no Action is named, what the Provider\nwas doing: `tx_burst`, `tx_close`, `tx_reopen` or `tx_report` on a transmit stream, `command`, `start` (a restart) or `stop` on any stream (RM-11).",
       "type": "string"
     },
     "reason": {

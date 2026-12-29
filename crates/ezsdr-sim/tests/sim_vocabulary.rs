@@ -156,11 +156,46 @@ fn se_06_draw_is_the_n_th_value_of_its_stream() {
     }
 }
 
+/// `check_committed`, with `radios` outside the freeze while `sim.radios` is provisional (OV-12, CH-13): an update may change its shape.
+fn check_sim_schemas(dir: &std::path::Path, schemas: &BTreeMap<&'static str, JsonValue>, update: bool, frozen: bool) -> Vec<String> {
+    let mut problems = ezsdr_kernel::schema::check_committed(dir, schemas, update, frozen);
+    if update && frozen {
+        std::fs::write(dir.join("radios.v1.json"), ezsdr_kernel::schema::render(&schemas["radios"])).expect("the schema directory is writable");
+        problems.retain(|problem| !problem.starts_with("radios: "));
+    }
+    problems
+}
+
+#[test]
+fn ov_12_only_sim_radios_changes_shape_after_the_freeze() {
+    let dir = std::env::temp_dir().join(format!("ezsdr-sim-freeze-{}", std::process::id()));
+    let of = |kind: &str| BTreeMap::from([("radios", json!({ "type": kind })), ("seed", json!({ "type": kind }))]);
+    assert!(check_sim_schemas(&dir, &of("string"), true, true).is_empty());
+    let problems = check_sim_schemas(&dir, &of("integer"), true, true);
+    assert!(problems.len() == 1 && problems[0].starts_with("seed: not rewritten"), "{problems:?}");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert!(read("radios.v1.json").contains("integer") && read("seed.v1.json").contains("string"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn se_12_schema_freeze() {
     let update = std::env::var("EZSDR_UPDATE_SCHEMAS").is_ok();
-    let problems = ezsdr_kernel::schema::check_committed(&schemas_dir(), &ezsdr_sim::document_schemas(), update, ezsdr_kernel::schema::FROZEN);
+    let problems = check_sim_schemas(&schemas_dir(), &ezsdr_sim::document_schemas(), update, ezsdr_kernel::schema::FROZEN);
     assert!(problems.is_empty(), "SE-12: schema freeze failed:\n{}", problems.join("\n"));
+}
+
+#[test]
+fn se_12_the_schemas_state_the_bounds_the_readers_enforce() {
+    let schemas = ezsdr_sim::document_schemas();
+    let coupling = &schemas["channel"]["$defs"]["Coupling"]["properties"];
+    let noise = &schemas["channel"]["properties"]["noise_dbfs_at_0db_gain"]["additionalProperties"];
+    for (member, got, min, max) in
+        [("gain_db", &coupling["gain_db"], json!(-400.0), json!(400.0)), ("delay_ns", &coupling["delay_ns"], json!(0), json!(1_u64 << 62)), ("noise", noise, json!(-400.0), json!(100.0))]
+    {
+        assert_eq!((&got["minimum"], &got["maximum"]), (&min, &max), "{member}");
+    }
+    assert_eq!(schemas["fault_entry"]["properties"]["at_ns"]["maximum"], json!(1_u64 << 62));
 }
 
 /// An entry written as an array is one serde would read and no check that looks for `target` would.

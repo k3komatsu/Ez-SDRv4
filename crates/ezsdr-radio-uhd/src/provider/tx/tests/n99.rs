@@ -12,7 +12,7 @@ use crate::provider::test_support::probe;
 use ezsdr_radio::staging::Overlap;
 
 /// RM-11: a burst cut short after part of it was taken (`TX_UNDERFLOW` carries no reason).
-const CUT: &str = "radio.TX_UNDERFLOW ";
+const CUT: &str = "radio.TX_UNDERFLOW \"ended\"";
 
 const UR_21_OVERLAP: &str = "radio.COMMAND_REJECTED \"UR-21: the burst overlaps an accepted booking\"";
 
@@ -77,8 +77,8 @@ fn n99_u2_every_way_a_finite_burst_is_abandoned_ends_its_chain() {
             1,
         ),
         (Abandoned { case: "a stalled send", sends: vec![(0, true, false)], front: None, events: vec!["radio.COMMAND_REJECTED \"UR-22: a send did not complete within 1 s\""] }, 2),
-        (Abandoned { case: "an underflow report", sends: vec![(1000, true, false), (2, false, true)], front: Some(11_017), events: vec!["radio.TX_UNDERFLOW "] }, 3),
-        (Abandoned { case: "a sequence error report", sends: vec![(1000, true, false), (2, false, true)], front: Some(11_017), events: vec!["radio.TX_UNDERFLOW "] }, 4),
+        (Abandoned { case: "an underflow report", sends: vec![(1000, true, false), (2, false, true)], front: Some(11_017), events: vec!["radio.TX_UNDERFLOW \"ended\""] }, 3),
+        (Abandoned { case: "a sequence error report", sends: vec![(1000, true, false), (2, false, true)], front: Some(11_017), events: vec!["radio.TX_UNDERFLOW \"ended\""] }, 4),
         (Abandoned { case: "the open burst's timeline expired", sends: vec![(1000, true, false), (999, false, false), (2, false, true)], front: Some(12_004), events: vec![] }, 5),
     ];
     for (expected, how) in cases {

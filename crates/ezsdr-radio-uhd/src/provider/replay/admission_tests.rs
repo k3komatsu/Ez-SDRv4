@@ -284,6 +284,7 @@ fn rp2b_s01_s02_the_floor_is_the_earliest_start() {
     let errors = r.events(kinds::TIME_ERROR);
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].payload["outcome"], "send_asap");
+    assert_eq!(errors[0].payload["starts_at"]["ticks"], f.floor.k, "the start it was given");
     let shortfall = f.floor.floor - r.clocks[0].instant(f.floor.k - 1);
     assert_eq!(errors[0].payload["late_by_ns"], r.core.ns(shortfall), "late by the unrounded floor less the target's instant");
     let r = on_time(f.floor.k - 1, LatePolicy::DropAndFlag);

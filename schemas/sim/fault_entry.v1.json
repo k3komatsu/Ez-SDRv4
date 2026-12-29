@@ -32,6 +32,7 @@
     "at_ns": {
       "description": "Nanoseconds after T0, in the inclusive range `0..=2^62` (SE-3).",
       "format": "uint64",
+      "maximum": 4611686018427387904,
       "minimum": 0,
       "type": "integer"
     },

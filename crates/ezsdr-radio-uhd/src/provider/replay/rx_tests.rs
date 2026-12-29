@@ -512,6 +512,7 @@ fn rx4_b04_no_common_interval() {
     o.finish();
     assert_eq!(o.count("replay_rx_start"), 2, "nothing is issued again: {:?}", o.names());
     assert_eq!((o.events(kinds::LATE_COMMAND).len(), o.stat("rx_record_samples"), o.stat("rx_stops_applied"), o.applied()), (1, 0, 1, 1));
+    assert!(o.events(kinds::LATE_COMMAND)[0].payload.get("applied").is_none(), "nothing is issued any more, so no start is told");
     assert_eq!(o.count("replay_rx_stop"), 1, "the late radio is stopped; the other had recorded its whole short range: {:?}", o.names());
     assert_eq!(overflows(&o).iter().map(|row| row.1).collect::<Vec<_>>(), [2_000], "no common interval: the whole segment is lost");
     assert!(o.count("replay_play") == 0 && o.taken(0, &[0, 1]).is_empty(), "{:?}", o.names());
@@ -578,6 +579,27 @@ fn rx4_b04_no_common_interval() {
     o.finish();
     assert_eq!((o.states(), o.events(kinds::LATE_COMMAND).len(), o.events(kinds::RX_UNREAD).len(), o.applied()), (vec!["ended"], 0, 0, 1));
     assert_eq!(o.events(kinds::RX_OVERFLOW).len(), 1);
+}
+
+#[test]
+fn ur_17_a_loss_in_the_second_issue_tells_no_late_command() {
+    // The first port is issued again, and the loss comes in the second's: nothing is told of the start.
+    for (port, published) in [(0, false), (1, false), (1, true)] {
+        let mut o = own(2, 1, 0, vec![]);
+        o.start(0, LEN, None);
+        o.recording(0);
+        o.spy.short_fullness(u64::MAX);
+        if published {
+            // Another owner's loss, after every call succeeded.
+            let core = o.core.clone();
+            crate::provider::test_support::probe(&o.core, "rx_replay_before_late_command", move |_| core.device_lost(Some(0), "test: lost"));
+        } else {
+            o.spy.lose_after("replay_rx_start", port);
+        }
+        o.drive(200, |o| o.core.is_lost());
+        assert_eq!(o.count("replay_rx_start"), 2 + port + 1, "{port}: {:?}", o.names());
+        assert!(o.core.is_lost() && o.events(kinds::LATE_COMMAND).is_empty(), "{port}: {:?}", o.names());
+    }
 }
 
 /// The time and `lost` of each `RX_OVERFLOW`, which must name an overrun.
@@ -2582,17 +2604,18 @@ fn run_case(seed: u64) -> Vec<&'static str> {
     lost |= o.core.is_lost();
     seen.ended = *ended.lock().unwrap();
     // Where each late port was issued again: the event says it, and the model checks that it is where a second issue can be.
-    let late: Vec<(i64, i64)> = o.events(kinds::LATE_COMMAND).iter().map(|e| (e.payload["requested"]["ticks"].as_i64().unwrap(), e.payload["applied"]["ticks"].as_i64().unwrap())).collect();
+    let late: Vec<(i64, Option<i64>)> = o.events(kinds::LATE_COMMAND).iter().map(|e| (e.payload["requested"]["ticks"].as_i64().unwrap(), e.payload["applied"]["ticks"].as_i64())).collect();
     for (requested, applied) in &late {
         let (k, j) = (0..streams)
             .flat_map(|k| (0..case.segs[k].len()).map(move |j| (k, j)))
             .find(|&(k, j)| case.segs[k][j].origin == *requested)
             .unwrap_or_else(|| panic!("seed {seed}: no segment at {requested}"));
+        // Nothing was issued again: the model finds the port never recorded.
+        let Some(applied) = applied else { continue };
         let after = applied - requested;
         assert!(after % (2 * MN) == 0 && (MLEAD..=4 * MW + MLEAD).contains(&after), "seed {seed}: issued again {after} ticks on");
-        if after / MN < case.segs[k][j].samples {
-            seen.t1.insert((k, j), *applied);
-        }
+        assert!(after / MN < case.segs[k][j].samples, "seed {seed}: a start is told where samples are left");
+        seen.t1.insert((k, j), *applied);
     }
     // No sample goes unread in silence: a segment that left the queue before the Run's end, every begun one when nothing ended it, was read to the last chunk, or to the chunk whose retries ran out.
     for k in 0..streams {
@@ -2728,7 +2751,7 @@ fn run_case(seed: u64) -> Vec<&'static str> {
     if segs.iter().any(|s| s.late_from.is_some() && s.stopped.is_some()) {
         took.push("late and stopped");
     }
-    if late.iter().any(|(requested, applied)| !seen.t1.values().any(|t1| t1 == applied) && applied > requested) {
+    if late.iter().any(|(_, applied)| applied.is_none()) {
         took.push("never");
     }
     for (name, on) in [

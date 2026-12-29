@@ -257,6 +257,8 @@ struct Settle {
     error_tick: Option<i64>,
     /// The tick of the repeat's first TIME_ERROR, whatever the cause that ended it: a late head the owner read after a Stop is still counted from its error sample.
     late: Option<i64>,
+    /// The late head was told, with a tick or without: once a repeat.
+    told_late: bool,
     order: u64,
 }
 
@@ -972,16 +974,16 @@ impl ReplayTx {
         self.issue(clock)
     }
 
-    /// The `TIME_ERROR { send_asap }` of a move at the claim; an on-time repeat's says the new start (RM-11).
+    /// The `TIME_ERROR { send_asap }` of a move at the claim, with the new start (RM-11).
     fn moved_time_error(&self, late_by: ezsdr_kernel::time::Duration) {
         let Some(active) = self.active.as_ref() else { return };
-        let resumes_at = self.clock.filter(|_| active.held.on_time).map(|clock| TimePoint::new(clock.domain, active.held.k));
-        self.time_error_at(active.held.target, TimeErrorOutcome::SendAsap, late_by, resumes_at);
+        let starts_at = self.clock.map(|clock| TimePoint::new(clock.domain, active.held.k));
+        self.time_error_at(active.held.target, TimeErrorOutcome::SendAsap, late_by, starts_at);
     }
 
-    fn time_error_at(&self, target: TimePoint, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration, resumes_at: Option<TimePoint>) {
+    fn time_error_at(&self, target: TimePoint, outcome: TimeErrorOutcome, late_by: ezsdr_kernel::time::Duration, starts_at: Option<TimePoint>) {
         let payload =
-            serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX), target, resumes_at })
+            serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome, late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).ok(), target, resumes_at: None, starts_at })
                 .expect("a payload");
         self.core.emit_at(&self.core.stream_node(Dir::Tx, self.k), kinds::TIME_ERROR, Severity::Error, payload, self.core.event_time(self.clock.map(|c| c.domain), self.core.now()));
     }
@@ -1189,15 +1191,12 @@ impl ReplayTx {
             }
             Ok(_) => self.drain_failed = None,
         }
-        // Only a report of a drain completed after the repeat's first command (the drain count was read before its first call) and ticked at or after it is this repeat's: an earlier one (another stream's drain stashed it) ends nothing.
-        let (since_drain, since_tick) = self.active.as_ref().map_or((0, i64::MIN), |active| active.since);
         let tol = self.core.ticks(STARVE_TOL_NS);
         let (endings, valid_until) = {
             let mut block = lock(self.core.replay_block(self.device));
             let mut found = Vec::new();
             for rec in self.ports.iter().filter(|rec| rec.state == PortState::Running) {
-                let ending =
-                    block.pending(rec.port).into_iter().find(|stashed| ends_port(stashed.report.code) && stashed.drain > since_drain && stashed.report.tick.is_none_or(|tick| tick >= since_tick));
+                let ending = block.pending(rec.port).into_iter().find(|stashed| ends_port(stashed.report.code) && self.own_report(stashed));
                 found.extend(ending.map(|stashed| (rec.port, stashed.report)));
             }
             if found.is_empty() {
@@ -1285,18 +1284,34 @@ impl ReplayTx {
         Ok(queued)
     }
 
+    /// Only a report of a drain completed after the repeat's first command (the drain count was read before its first call) and ticked at or after it is this repeat's: an earlier one (another stream's
+    /// drain stashed it) ends nothing. A TIME_ERROR ticked before the repeat's start is not its lateness (UR-28d).
+    fn own_report(&self, stashed: &block::Stashed) -> bool {
+        let Some(active) = self.active.as_ref() else { return true };
+        let (since_drain, since_tick) = active.since;
+        let start = self.clock.and_then(|clock| clock.try_instant(active.held.k)).filter(|_| stashed.report.code == TxCode::TimeError);
+        stashed.drain > since_drain && stashed.report.tick.is_none_or(|tick| tick >= since_tick && start.is_none_or(|start| tick >= start))
+    }
+
     /// The event of an ending the device caused (UR-28d), timed on the stream's SampleClock at the report's tick when it has one, else at now (RM-11): a late repeat that radiated from its own start (`TIME_ERROR`, the lateness from the first error
     /// tick), or a chain that ran out of commands or memory (`TX_UNDERFLOW`; a sequence error is `lost`, as UR-28 has it). A Stop's own UNDERFLOW tells nothing (RC1).
     fn tell_ending(&self, cause: Cause, error_tick: Option<i64>, at: Option<i64>, seq: bool) {
-        use ezsdr_radio::payloads::{TxUnderflowCause, TxUnderflowPayload};
+        use ezsdr_radio::payloads::{TxUnderflowCause, TxUnderflowOutcome, TxUnderflowPayload};
         let node = self.core.stream_node(Dir::Tx, self.k);
         let time = self.core.event_time(self.clock.map(|c| c.domain), at.unwrap_or_else(|| self.core.now()));
         match (cause, self.active.as_ref(), self.clock) {
             (Cause::LateRadiated, Some(active), Some(clock)) => {
-                let late_by = error_tick.zip(clock.try_instant(active.held.k)).map_or(0, |(e, at)| self.core.ns(e.saturating_sub(at)).max(0));
-                let payload =
-                    serde_json::to_value(TimeErrorPayload { cause: TimeErrorCause::Late, outcome: TimeErrorOutcome::LateRadiated, late_by_ns: late_by, target: active.held.target, resumes_at: None })
-                        .expect("a payload");
+                // A report without a tick measures no lateness.
+                let late_by_ns = error_tick.zip(clock.try_instant(active.held.k)).map(|(e, at)| self.core.ns(e.saturating_sub(at)));
+                let payload = serde_json::to_value(TimeErrorPayload {
+                    cause: TimeErrorCause::Late,
+                    outcome: TimeErrorOutcome::LateRadiated,
+                    late_by_ns,
+                    target: active.held.target,
+                    resumes_at: None,
+                    starts_at: None,
+                })
+                .expect("a payload");
                 self.core.emit_at(&node, kinds::TIME_ERROR, Severity::Error, payload, time);
             }
             (Cause::Starved | Cause::Device, ..) => {
@@ -1305,7 +1320,7 @@ impl ReplayTx {
                     (false, Cause::Starved) => TxUnderflowCause::Starved,
                     (false, _) => TxUnderflowCause::Device,
                 };
-                let payload = serde_json::to_value(TxUnderflowPayload { cause, resumes_at: None }).expect("a payload");
+                let payload = serde_json::to_value(TxUnderflowPayload { cause, outcome: TxUnderflowOutcome::Ended, resumes_at: None }).expect("a payload");
                 self.core.emit_at(&node, kinds::TX_UNDERFLOW, Severity::Warning, payload, time);
             }
             _ => {}
@@ -1391,7 +1406,7 @@ impl ReplayTx {
         let w = super::stop_window(&self.core, &self.terms, self.clock.expect("a stream with a clock").n);
         let order = self.active.as_ref().map_or(u64::MAX, |active| active.order);
         self.drain_failed = None;
-        self.settle = Some(Settle { w, deadline: bound, refusal, cause, error_tick, late: error_tick.filter(|_| cause == Cause::LateRadiated), order });
+        self.settle = Some(Settle { w, deadline: bound, refusal, cause, error_tick, late: error_tick.filter(|_| cause == Cause::LateRadiated), told_late: cause == Cause::LateRadiated, order });
         self.mirror_settle();
         self.phase = Phase::Settling;
         self.stop_ports()?;
@@ -1489,7 +1504,6 @@ impl ReplayTx {
         // A confirmation counts when it is ticked by the deadline, whenever the owner reads it (RM-40: the report's own tick is the evidence).
         let limit = self.settle.as_ref().and_then(|settle| settle.deadline);
         let within = |tick: i64| limit.is_none_or(|limit| tick <= limit);
-        let (since_drain, since_tick) = self.active.as_ref().map_or((0, i64::MIN), |active| active.since);
         let mut did = false;
         // A zero play whose time read failed is made again first, even if the deadline has passed this turn: an EOB of zeros is harmless and the port is marked unusable below.
         for i in 0..self.ports.len() {
@@ -1522,17 +1536,15 @@ impl ReplayTx {
                         self.zero_close(i, &dram)?;
                         did = true;
                     }
-                    // A late head the owner reads after a Stop (or another ending): it is told and the record counts from its error sample, the cause stays.
-                    _ if stashed.report.code == TxCode::TimeError
-                        && self.settle.as_ref().is_some_and(|settle| settle.late.is_none())
-                        && stashed.drain > since_drain
-                        && tick.is_some_and(|t| t >= since_tick) =>
-                    {
-                        if let Some(settle) = self.settle.as_mut() {
-                            settle.late = tick;
-                        }
+                    // A late head the owner reads after a Stop (or another ending): it is told, once a repeat, and the record counts from its first error sample, the cause stays.
+                    _ if stashed.report.code == TxCode::TimeError && self.own_report(&stashed) => {
+                        let Some(settle) = self.settle.as_mut() else { continue };
+                        settle.late = settle.late.or(tick);
+                        let told = std::mem::replace(&mut settle.told_late, true);
                         self.mirror_settle();
-                        self.tell_ending(Cause::LateRadiated, tick, tick, false);
+                        if !told {
+                            self.tell_ending(Cause::LateRadiated, tick, tick, false);
+                        }
                     }
                     PortState::Closing { before, drain } if stashed.report.code == TxCode::BurstAck && stashed.drain > drain && tick.is_some_and(|tick| tick >= before && within(tick)) => {
                         self.ports[i].state = PortState::Closed;

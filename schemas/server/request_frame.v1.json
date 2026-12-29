@@ -13,7 +13,7 @@
           "type": "string"
         }
       ],
-      "description": "A channel of a stream: its number, or its name (a name needs a later stage, EA-10)."
+      "description": "A channel of a stream: its number, or the name its radio's selector gives it (EA-10a, RM-28)."
     },
     "ClockDomainId": {
       "additionalProperties": false,
@@ -227,7 +227,7 @@
           "properties": {
             "from": {
               "description": "The first event index to consider.",
-              "format": "uint",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -280,7 +280,7 @@
           "properties": {
             "from": {
               "description": "The first index.",
-              "format": "uint",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -624,7 +624,7 @@
             "type": "string"
           },
           "default": {},
-          "description": "Initial antennas by channel.",
+          "description": "Initial antennas by channel: a key is the channel's decimal number or its selector's name.",
           "type": "object"
         },
         "channels": {
@@ -640,7 +640,7 @@
             "type": "number"
           },
           "default": {},
-          "description": "Initial frequencies by channel.",
+          "description": "Initial frequencies in Hz by channel: a key is the channel's decimal number or its selector's name.",
           "type": "object"
         },
         "gain": {
@@ -649,7 +649,7 @@
             "type": "number"
           },
           "default": {},
-          "description": "Initial gains by channel.",
+          "description": "Initial gains in dB by channel: a key is the channel's decimal number or its selector's name.",
           "type": "object"
         },
         "name": {
@@ -672,7 +672,7 @@
         },
         "sample_rate": {
           "default": null,
-          "description": "The stream's sample rate.",
+          "description": "The stream's sample rate in samples per second.",
           "format": "double",
           "type": [
             "number",

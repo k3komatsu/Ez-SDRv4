@@ -183,9 +183,9 @@ fn read(server: &mut Server, uri: &str) -> Vec<u8> {
     let handled = handle(server, Request::Read { uri: uri.to_owned() }, Vec::new());
     let mut output = Vec::new();
     write_reply(&mut output, &handled).unwrap();
-    let Response::Read { size } = ok(handled) else { panic!() };
+    let Response::Read {} = ok(handled) else { panic!() };
     let (frame, body) = reply_from(&mut BufReader::new(Cursor::new(output))).unwrap();
-    assert_eq!((frame.body_bytes, body.len()), (size, size as usize));
+    assert_eq!(frame.body_bytes, body.len() as u64);
     body
 }
 
@@ -306,6 +306,42 @@ fn ea_03_handshake() {
         assert_eq!(exit, Exit::BadFrame, "{first}");
         assert_eq!(frames.len(), 1);
         assert_eq!(error_of(&frames[0].0).kind, ErrorKind::Protocol);
+    }
+}
+
+#[test]
+fn ea_04_a_body_on_hello_is_refused_like_any_other() {
+    let temp = TempDir::new("hello-body");
+    let input = b"{\"request\":{\"op\":\"hello\",\"protocol\":2},\"body_bytes\":1}\nx".to_vec();
+    let (frames, exit) = serve_bytes(&temp.0, input);
+    assert_eq!((frames.len(), error_of(&frames[0].0).message.as_str()), (1, "EA-4: this request carries no body"));
+    assert_eq!(exit, Exit::Replied);
+}
+
+#[test]
+fn ea_04_an_optional_reply_member_with_no_value_is_left_out() {
+    let temp = TempDir::new("absent-members");
+    let (mut server, now) = connected(&temp.0);
+    let entry = submit(&mut server, SessionAction::Stop { target: None }, Vec::new());
+    let (manifest, _) = finish(&mut server);
+    let manifest = Box::new(manifest);
+    for (response, absent) in [
+        (Response::Waited { index: None, event: None, now, horizon: now, events: 0 }, &["index", "event"][..]),
+        (Response::Ran { entry, manifest: None, path: None }, &["manifest", "path"]),
+        (Response::SpecRan { manifest: manifest.clone(), path: None }, &["path"]),
+        (Response::Finished { manifest, path: None }, &["path"]),
+    ] {
+        let written = serde_json::to_value(&response).unwrap();
+        for member in absent {
+            assert!(written.get(member).is_none(), "{member} is written: {}", written["op"]);
+        }
+    }
+}
+
+#[test]
+fn ea_06_the_schema_has_no_platform_width() {
+    for (name, schema) in &ezsdr_server::protocol::document_schemas() {
+        assert!(!schema.to_string().contains(r#""format":"uint""#), "{name}: a platform-width integer");
     }
 }
 
@@ -4308,7 +4344,7 @@ fn ea_13_a_capture_in_memory_has_the_same_reply_frame_as_a_file() {
     let Reply::Result(Response::Waited { event: Some(event), .. }) = &frames[3].0.reply else { panic!("{:?}", frames[3].0.reply) };
     let artifact = serde_json::from_value::<CaptureWrittenPayload>(event.payload.clone()).unwrap().artifact;
     assert_eq!(artifact.size_bytes, 3 * CHUNK_BYTES as u64);
-    assert!(matches!(frames[4].0.reply, Reply::Result(Response::Read { size }) if size == artifact.size_bytes), "{:?}", frames[4].0.reply);
+    assert!(matches!(frames[4].0.reply, Reply::Result(Response::Read {})) && frames[4].0.body_bytes == artifact.size_bytes, "{:?}", frames[4].0);
     assert_eq!(frames[4].0.body_bytes, artifact.size_bytes);
     assert_eq!(Some(ContentHash::of_bytes(&frames[4].1)), artifact.hash, "the body is the capture's bytes");
     let error = error_of(&frames[5].0);

@@ -292,7 +292,7 @@ pub fn check_simulation(environment: &BTreeMap<Namespace, Json>) -> Result<(), M
 pub fn check_rf_envelope(description: &channels::Description, requested: &BTreeMap<Key, Constraint>, environment: &BTreeMap<Namespace, Json>) -> Result<(), ModuleError> {
     if let Some((_, section)) = environment.iter().find(|(name, _)| name.as_str() == ezsdr_radio::RF_ENVELOPE_SECTION) {
         // RM-19's first refusal, here so that it comes before a device opens.
-        let envelope: ezsdr_radio::RfEnvelope = serde_json::from_value(section.clone()).map_err(|error| rejected(format!("RM-19: radio.rf_envelope does not parse: {error}")))?;
+        let envelope: ezsdr_radio::RfEnvelope = ezsdr_radio::RfEnvelope::read(section).map_err(|error| rejected(format!("RM-19: radio.rf_envelope does not parse: {error}")))?;
         return match envelope.allowed_bands.iter().any(|band| band.lo_hz > band.hi_hz) {
             true => Err(rejected("RM-19: radio.rf_envelope has a band with lo_hz above hi_hz")),
             false => Ok(()),
@@ -859,7 +859,7 @@ impl Provider for UhdRadio {
         };
         let s = core.start_up.load(Ordering::Acquire);
         if t0 < s {
-            let payload = serde_json::to_value(LateCommandPayload { requested: core.at(t0), applied: core.at(s) }).expect("a payload");
+            let payload = serde_json::to_value(LateCommandPayload { requested: core.at(t0), applied: None }).expect("a payload");
             core.emit(&core.id, kinds::LATE_COMMAND, Severity::Warning, payload);
             return Err(rejected(format!(
                 "UR-15: the start at {t0} precedes the device's start-up at {s}; the profile needs ezsdr.time.start_lead_ns ≥ {}",

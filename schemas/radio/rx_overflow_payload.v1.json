@@ -5,12 +5,12 @@
       "oneOf": [
         {
           "const": "overrun",
-          "description": "A receive overrun (RM-22).",
+          "description": "The radio had no room for the samples. On a Replay radio: they were not recorded, on every channel, in the radio's memory (RM-40).",
           "type": "string"
         },
         {
           "const": "sequence",
-          "description": "A receive sequence error (RM-22).",
+          "description": "Samples were lost between radio and host. On a Replay radio: they were recorded, and reading them out failed at every try (RM-40).",
           "type": "string"
         }
       ]
@@ -25,7 +25,7 @@
       "description": "The kind of receive loss (RM-22)."
     },
     "lost": {
-      "description": "Number of lost samples (RM-22).",
+      "description": "Number of lost samples, on each channel of the stream (RM-22).",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"

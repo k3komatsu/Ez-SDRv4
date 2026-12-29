@@ -240,6 +240,11 @@ class TimeoutCancels(unittest.TestCase):
         waits = [r for r in sdr._connection.sent if r["op"] == "wait_for"]
         self.assertEqual(waits[1]["until"], at(500), "the second wait keeps the first deadline")
 
+    def test_ea_4_a_capture_wait_reply_without_index_is_a_timeout(self) -> None:
+        sdr = session(Script([rejected(5, CANCELLED)], wait=[{"now": at(1000), "horizon": at(1000)}]))
+        with self.assertRaises(ezsdr.CaptureTimeout):
+            sdr.rx.capture(100, timeout=0.5)
+
     def test_ea_17_a_rejected_request_after_stop_stays_rejected(self) -> None:
         wait = [{"index": 2, "event": rejected(5, "HD-11: discarded by a Stop"), "now": at(10), "horizon": at(10)}]
         sdr = session(Script(wait=wait))

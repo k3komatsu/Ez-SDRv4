@@ -1696,18 +1696,31 @@ class EasyApi(unittest.TestCase):
                             self.assertIn("wait is True or False", self.refusal(lambda: take("no")))
             self.assertEqual([op for op in sent if op != "status"], [])
 
+    def test_ea_16_two_blocks_whose_instants_come_in_either_order(self) -> None:
+        for first, second in ((0.05, 0.10), (0.10, 0.05)):
+            with self.subTest(first=first), self.connect(tx={0: 0}) as sdr:
+                t1, t2 = sdr.after(first), sdr.after(second)
+                with sdr.aligned(t1, wait=False):
+                    sdr.tx.repeat(np.full(1000, 0.5, np.complex64))
+                with sdr.aligned(t2, wait=False):
+                    r = sdr.rx.request(1000)
+                heard = np.abs(sdr.rx.result(r)).max()
+                self.assertEqual(heard > 0.4, first < second, "the request hears the repeat only when it comes after it")
+                sdr.wait_until(t1)
+
     def test_ea_17j_a_passed_instant(self) -> None:
         text = ("EA-17j: the instant asked for passed 1.000 ms ago, and nothing was booked: a call waits until what it asked for has happened. Put the calls that share an instant into one "
                 "block, with sdr.aligned(sdr.after(0.05)): ..., or give a later one, sdr.after(...) rather than sdr.now")
+        tail = ". When the call or block before this one has another instant, give that one wait=False, so that it only books"
         in_capture = " (inside the block use request, and result after it)"
         with self.connect(tx={0: 0}) as sdr:
             sdr.sleep(0.01)
             at = lambda ms: {**sdr.now, "ticks": sdr.now["ticks"] + int(ms * 1e6)}
             calls = {
-                "rx.capture": (lambda t: sdr.rx.capture(10, at=t), text + in_capture),
-                "rx.request": (lambda t: sdr.rx.request(10, at=t), text + in_capture),
-                "output.request": (lambda t: sdr.output("rec").request(10, at=t), text + in_capture),
-                "output.capture": (lambda t: sdr.output("rec").capture(10, at=t, timeout=1.0), text + in_capture),
+                "rx.capture": (lambda t: sdr.rx.capture(10, at=t), text + in_capture + tail),
+                "rx.request": (lambda t: sdr.rx.request(10, at=t), text + in_capture + tail),
+                "output.request": (lambda t: sdr.output("rec").request(10, at=t), text + in_capture + tail),
+                "output.capture": (lambda t: sdr.output("rec").capture(10, at=t, timeout=1.0), text + in_capture + tail),
             }
             sdr.sleep(0.001)
             for name, (call, want) in calls.items():
@@ -1742,13 +1755,13 @@ class EasyApi(unittest.TestCase):
             sdr.rx.stop()
             past_at, rx = at(-1), sdr.rx
             del sent[:]
-            self.assertEqual(self.refusal(lambda: rx.start(at=past_at, gain={0: 1.0})), text)
+            self.assertEqual(self.refusal(lambda: rx.start(at=past_at, gain={0: 1.0})), text + tail)
             self.assertEqual(sent, [], "judged before any request")
             self.assertNotIn("EA-17j", self.refusal(lambda: sdr.rx.request(10, at={"domain": sdr._root, "ticks": False})), "a bool is no number of ticks")
             past_at = at(-1)
             with sdr.aligned(past_at):
                 del sent[:]
-                self.assertEqual(self.refusal(lambda: rx.start()), text)
+                self.assertEqual(self.refusal(lambda: rx.start()), text + tail)
                 self.assertEqual(sent, [])
                 with self.assertRaisesRegex(ezsdr.Rejected, "cannot start at its instant"):  # a transmit call keeps the radio's own refusal
                     sdr.tx.repeat(np.full(100, 0.5 + 0j))
@@ -1766,7 +1779,7 @@ class EasyApi(unittest.TestCase):
             sdr.rx.start(samples=100)
             sdr.rx.request(100, at=past)  # its samples can still come from the recording
             past = {**sdr.now, "ticks": sdr.now["ticks"] - 1_000_000}
-            self.assertEqual(self.refusal(lambda: sdr.rx.start(samples=100, at=past)), text)
+            self.assertEqual(self.refusal(lambda: sdr.rx.start(samples=100, at=past)), text + tail)
 
     def test_ea_17j_what_the_session_hands_out_is_the_caller_s_to_change(self) -> None:
         with self.connect() as sdr:
@@ -2520,7 +2533,7 @@ class ClientSays(unittest.TestCase):
     def test_ea_10_a_refused_connect_says_why(self) -> None:
         with self.connect() as sdr:
             profile = copy.deepcopy(sdr.profile)
-        profile["environment"]["radio.rf_envelope"] = {"allowed_bands": [[2.4e9, 2.48e9]], "max_gain_db": 0.0, "tx_enabled": [True, False]}
+        profile["environment"]["radio.rf_envelope"] = {"allowed_bands": [{"lo_hz": 2.4e9, "hi_hz": 2.48e9}], "max_gain_db": 0.0, "tx_enabled": [True, False]}
         text = self.refusal(lambda: ezsdr.connect(profile, runs_dir=self.runs, rx={0: 0}, tx={0: ezsdr.Stream(0, frequency={0: 2.49e9})}), ezsdr.RunEnded)
         self.assertRegex(text, "the connection was refused: .*2490000000")
 

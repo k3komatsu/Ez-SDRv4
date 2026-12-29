@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration as Wall;
 
-use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, Severity};
+use ezsdr_kernel::event::{Action, ActionId, Event, EventCollector, EventKind, EventSource, Severity};
 use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::module_api::{ActionReceiver, Dispatched};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
@@ -1154,7 +1154,16 @@ fn rm_44_a_refused_restart_is_the_segment_s_last() {
             *rig.spy.rx_start_error.lock().unwrap() = Some(refusal());
             rig.feed(RxRecv::LateCommand);
             assert_eq!(rig.reasons().len(), 1, "{case}");
-            let (told, calls, events) = (rig.story(), rig.spy.seen("rx_start"), rig.of_kind(kinds::LATE_COMMAND).len());
+            let first = rig.of_kind(kinds::LATE_COMMAND);
+            assert_eq!(first.len(), 1, "{case}: {first:?}");
+            assert_eq!(
+                (&first[0].source, &first[0].payload),
+                (&EventSource::Node { node: rig.core.stream_node(Dir::Rx, 0) }, &serde_json::json!({ "requested": rig.core.at(origin) })),
+                "{case}: refused"
+            );
+            let order: Vec<_> = rig.events().iter().map(|event| event.kind.as_str().to_owned()).filter(|kind| [kinds::LATE_COMMAND, kinds::COMMAND_REJECTED].contains(&kind.as_str())).collect();
+            assert_eq!(order, [kinds::LATE_COMMAND, kinds::COMMAND_REJECTED], "{case}: the missed start, then the refusal of its restart");
+            let (told, calls, events) = (rig.story(), rig.spy.seen("rx_start"), first.len());
             rig.pass(Wall::from_millis(1));
             rig.feed(RxRecv::LateCommand);
             assert_eq!((rig.story(), rig.spy.seen("rx_start"), rig.of_kind(kinds::LATE_COMMAND).len()), (told, calls, events), "{case}: nothing restarts, so nothing says so");
@@ -1176,6 +1185,8 @@ fn rm_44_a_refused_restart_is_the_segment_s_last() {
                 rig.turn();
                 rig.feed(RxRecv::Timeout);
             }
+            // One missed start is told once, also where a late command past the bound ends its segment.
+            assert_eq!(rig.of_kind(kinds::LATE_COMMAND).len(), 1, "{case}");
             rig.start(3, &[asks()], None);
             let at = deliver_first(&mut rig, 3, 0);
             assert!(!rig.core.is_lost(), "{case}");
@@ -1188,6 +1199,26 @@ fn rm_44_a_refused_restart_is_the_segment_s_last() {
             let first = Facts { asks: what != "not asked", ..first };
             rig.judge(&[(1, first), (3, taken())], &[(3, at)], &case);
         }
+    }
+}
+
+#[test]
+fn ur_17_a_restart_the_device_is_lost_in_tells_no_late_command() {
+    for in_the_call in [true, false] {
+        let mut rig = Rig::off(vec![]);
+        rig.start(1, &[], None);
+        rig.turn();
+        let origin = rig.origin_of(1);
+        rig.at(origin);
+        if in_the_call {
+            *rig.spy.rx_start_error.lock().unwrap() = Some(DeviceError { lost: true, ..DeviceError::failed("scripted loss") });
+        } else {
+            let core = rig.core.clone();
+            once(&rig.core.clone(), "rx_start_before_gate", move || core.device_lost(Some(0), "test: lost before the restart's gate"));
+        }
+        rig.feed(RxRecv::LateCommand);
+        assert!(rig.core.is_lost(), "{in_the_call}");
+        assert!(rig.of_kind(kinds::LATE_COMMAND).is_empty(), "{in_the_call}: {:?}", rig.events());
     }
 }
 

@@ -28,7 +28,9 @@ fn emitted(events: &EventCollector) -> Vec<(&'static str, Option<i64>)> {
                 kind if kind == ezsdr_radio::kinds::TIME_ERROR && event.payload["outcome"] == "late_at_device" => "late",
                 _ => return None,
             };
-            Some((tag, event.payload["resumes_at"]["ticks"].as_i64()))
+            let resumes = event.payload["resumes_at"]["ticks"].as_i64();
+            assert!(tag == "late" || (event.payload["outcome"] == "resumes") == resumes.is_some(), "a plan and its outcome go together: {event:?}");
+            Some((tag, resumes))
         })
         .collect()
 }
@@ -1018,6 +1020,7 @@ fn mt3d_a_switch_held_across_a_late_first_send_moves_to_the_resume_point_and_pla
     // The switch is told late once, for its own target, by its distance from R; the record's row follows it.
     let events = drained(&rig.events);
     assert_eq!(send_asaps(&events), [(15_000, 5_000_000)], "{events:#?}");
+    assert!(events.iter().any(|event| event.payload["starts_at"]["ticks"] == 20_000), "the instant the part starts at: {events:#?}");
     let row = switch_row(&rig.core, 0);
     assert_eq!((row["outcome"].as_str(), row["boundary"].as_i64()), (Some("applied"), Some(20_000)), "{row:?}");
     assert_eq!(resumes(&rig.core).len(), 1, "{:?} {:?}", lock(&rig.core.rec).timing, rig.device.calls());

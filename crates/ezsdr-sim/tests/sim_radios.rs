@@ -334,8 +334,28 @@ fn schema_accepts(schema: &JsonValue, root: &JsonValue, doc: &JsonValue) -> bool
     let object = schema.as_object().expect("a schema is an object");
     for key in object.keys() {
         assert!(
-            ["$defs", "$schema", "title", "description", "type", "properties", "required", "additionalProperties", "oneOf", "const", "not", "$ref", "items", "format", "default", "minimum", "maximum"]
-                .contains(&key.as_str()),
+            [
+                "$defs",
+                "$schema",
+                "title",
+                "description",
+                "type",
+                "properties",
+                "required",
+                "additionalProperties",
+                "oneOf",
+                "const",
+                "not",
+                "$ref",
+                "items",
+                "format",
+                "default",
+                "minimum",
+                "maximum",
+                "pattern",
+                "minItems"
+            ]
+            .contains(&key.as_str()),
             "the test evaluator does not know the keyword {key}"
         );
     }
@@ -345,6 +365,23 @@ fn schema_accepts(schema: &JsonValue, root: &JsonValue, doc: &JsonValue) -> bool
     }
     if let Some(expected) = object.get("const") {
         if doc != expected {
+            return false;
+        }
+    }
+    if let (Some(pattern), Some(text)) = (object.get("pattern"), doc.as_str()) {
+        // No regex crate is in the workspace: each pattern of the schema is pinned by its text and evaluated by hand.
+        let clean = !text.chars().any(char::is_control);
+        let matches = match pattern.as_str().expect("a pattern is a string") {
+            r"^[^.\u0000-\u001f\u007f-\u009f]+\.[^\u0000-\u001f\u007f-\u009f]+$" => clean && text.split_once('.').is_some_and(|(before, after)| !before.is_empty() && !after.is_empty()),
+            r"^[^\u0000-\u001f\u007f-\u009f]*$" => clean,
+            other => panic!("the test evaluator does not know the pattern {other}"),
+        };
+        if !matches {
+            return false;
+        }
+    }
+    if let (Some(least), Some(array)) = (object.get("minItems"), doc.as_array()) {
+        if (array.len() as u64) < least.as_u64().expect("minItems is a count") {
             return false;
         }
     }
@@ -437,9 +474,8 @@ fn ch_13_stage_schema_discriminates_by_model() {
     let gain_table = branches.iter().find(|branch| branch["properties"]["model"]["const"] == "gain_table").expect("a gain_table branch");
     assert_eq!(gain_table["additionalProperties"], false);
     assert_eq!(gain_table["required"], json!(["model", "lookup", "points"]));
-    let other = branches.iter().find(|branch| branch["properties"]["model"]["not"]["const"] == "gain_table").expect("a branch for models other than gain_table");
+    let other = branches.iter().find(|branch| branch["properties"]["model"].get("pattern").is_some()).expect("a branch for models other than gain_table");
     assert_eq!(other["properties"]["model"]["type"], "string");
-    assert_eq!(other["properties"]["version"], json!({"type": "string"}));
     assert_eq!(other["additionalProperties"], true);
     assert_eq!(other["required"], json!(["model", "version"]));
     assert_eq!(gain_table["properties"]["lookup"], json!({"$ref": "#/$defs/Lookup"}));
@@ -461,6 +497,23 @@ fn ch_13_stage_schema_discriminates_by_model() {
     assert!(!accepts(&json!({"model": "test.add", "version": 1})), "an Other stage with a numeric version is refused");
 }
 
+/// CH-13: the open `model` and `version` of the schema are what `stage::table` registers, no stricter and no looser.
+#[test]
+fn ch_13_schema_open_branches_take_what_stage_table_registers() {
+    let schema = serde_json::to_value(&ezsdr_sim::document_schemas()["radios"]).unwrap();
+    let ids = ["lab.fir", "a.b.c", "a..", "lab. x", "fir", ".fir", "fir.", ".", "", "a\tb.c", "a.b\u{9f}"];
+    let versions = ["1", "", "-", "--", "v 1", "a\nb"];
+    for (id, version) in ids.iter().map(|id| (*id, "1")).chain(versions.iter().map(|version| ("lab.fir", *version))) {
+        let registered = stage::table(&[StageImpl::new(id, version, Make::Stage(no_stage))]).is_ok();
+        for name in ["Stage", "FrontEnd"] {
+            let doc = json!({"model": id, "version": version});
+            assert_eq!(schema_accepts(&schema["$defs"][name], &schema, &doc), registered, "{name}: {doc}");
+        }
+    }
+    let empty = json!({"model": "gain_table", "lookup": "nearest", "points": []});
+    assert!(!schema_accepts(&schema["$defs"]["Stage"], &schema, &empty), "a gain_table has a point");
+}
+
 /// CH-13: the schema takes what the reader takes: `frontend` is a `FrontEnd` object, not `null` (the reader refuses `null`).
 #[test]
 fn ch_13_schema_frontend_is_an_object_not_null() {
@@ -469,7 +522,7 @@ fn ch_13_schema_frontend_is_an_object_not_null() {
     assert_eq!(property["$ref"], "#/$defs/FrontEnd");
     assert!(property.get("anyOf").is_none(), "{property}");
     assert!(!schema.to_string().contains("\"null\""), "no field of this schema is nullable");
-    assert_eq!(schema["$defs"]["FrontEnd"]["properties"]["model"]["not"]["const"], "gain_table", "a front end is never the built-in stage");
+    assert!(!schema_accepts(&schema["$defs"]["FrontEnd"], &schema, &json!({"model": "gain_table", "version": "builtin"})), "a front end is never the built-in stage");
     assert_eq!(read_doc(json!({"radio": {"frontend": null}})).unwrap_err(), "CH-13: sim.radios.radio.frontend: must be an object");
 }
 

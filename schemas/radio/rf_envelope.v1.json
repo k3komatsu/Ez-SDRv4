@@ -40,7 +40,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "RF transmit constraints supplied by a BindingProfile (RM-19).",
+  "description": "RF transmit constraints supplied by a BindingProfile (RM-19). The section and each of its bands is a JSON object.",
   "properties": {
     "allowed_bands": {
       "description": "Inclusive RF bands available at the site (RM-19).",
@@ -79,7 +79,7 @@
         }
       ],
       "default": null,
-      "description": "Whether all channels or each channel may transmit (RM-19)."
+      "description": "Which transmit channels may transmit: one value for all, or a list whose entry `n` is logical channel `n`'s (RM-19, RM-33).\nAbsent or null, every channel may; a channel past the end of the list may not, so an empty list enables none."
     }
   },
   "required": [

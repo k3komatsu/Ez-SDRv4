@@ -236,6 +236,7 @@ impl Server {
     pub fn handle(&mut self, request: Request, body: Vec<u8>) -> Handled {
         if !self.greeted {
             return match request {
+                Request::Hello { .. } if !body.is_empty() => fail(ErrorKind::Protocol, "EA-4: this request carries no body").exiting(),
                 Request::Hello { protocol } if SUPPORTED.contains(&protocol) => {
                     self.greeted = true;
                     Handled::ok(Response::Hello { protocol, server: format!("ezsdr-server {}", env!("CARGO_PKG_VERSION")), kernel_api: ezsdr_kernel::module_api::KERNEL_API.to_string() })
@@ -468,7 +469,7 @@ impl Server {
             return fail(ErrorKind::NotFound, format!("EA-13: {uri} is no artifact of this server's Runs"));
         };
         match std::fs::File::open(path).and_then(|file| Ok((file.metadata()?.len(), file))) {
-            Ok((len, file)) => Handled { reply: Reply::Result(Response::Read { size: len }), body: Body::File { file, len }, exit: false },
+            Ok((len, file)) => Handled { reply: Reply::Result(Response::Read {}), body: Body::File { file, len }, exit: false },
             Err(error) => fail(ErrorKind::Io, format!("EA-13: {path}: {error}")),
         }
     }
@@ -480,7 +481,7 @@ impl Server {
             return fail(ErrorKind::NotFound, format!("EA-13: {uri} is no artifact of this server's Runs"));
         };
         match live.store.take(&key) {
-            Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read { size: taken.len() }), body: Body::Held(taken), exit: false },
+            Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read {}), body: Body::Held(taken), exit: false },
             lost => fail(ErrorKind::NotHeld, not_held_message(uri, &lost, live.store.cap_bytes())),
         }
     }

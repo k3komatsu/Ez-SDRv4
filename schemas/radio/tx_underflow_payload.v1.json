@@ -66,6 +66,26 @@
           "type": "string"
         }
       ]
+    },
+    "TxUnderflowOutcome": {
+      "description": "What an underflow did to the transmission, as far as the Provider knows (RM-11).",
+      "oneOf": [
+        {
+          "const": "ended",
+          "description": "The Provider ended the burst or the repeat here.",
+          "type": "string"
+        },
+        {
+          "const": "resumes",
+          "description": "The Provider paused the repeat and plans to resume it at `resumes_at`.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The report ended nothing the Provider can name: samples may be missing, and the transmission may go on.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -76,6 +96,10 @@
       "$ref": "#/$defs/TxUnderflowCause",
       "description": "Why (RM-11)."
     },
+    "outcome": {
+      "$ref": "#/$defs/TxUnderflowOutcome",
+      "description": "What became of the transmission (RM-11)."
+    },
     "resumes_at": {
       "anyOf": [
         {
@@ -85,11 +109,12 @@
           "type": "null"
         }
       ],
-      "description": "The instant a repeat resumes at, where the Provider paused it (RM-11, UR-22): nothing is transmitted before it from the event's instant. Absent when the repeat ended and for a burst that is not a repeat."
+      "description": "The instant the Provider planned the paused repeat to resume at (RM-11, UR-22); present with the outcome `resumes` only. The device can\nreport the underflow after that instant: the repeat then resumes later, as a `TIME_ERROR` with the outcome `send_asap` tells."
     }
   },
   "required": [
-    "cause"
+    "cause",
+    "outcome"
   ],
   "title": "TxUnderflowPayload",
   "type": "object"

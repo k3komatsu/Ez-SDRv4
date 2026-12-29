@@ -1225,7 +1225,7 @@ pub fn rehearse_session_loopback(device: Arc<dyn Device>, exact: bool) -> Manife
         // device-late burst, or a move beyond the whole 5 ms lead, fails.
         let payloads: Vec<TimeErrorPayload> = errors.iter().map(|e| serde_json::from_value(e.payload.clone()).unwrap()).collect();
         let lead = ezsdr_radio_uhd::profile::DEVICE_LEAD_NS + ezsdr_radio_uhd::profile::DELIVERY_ALLOWANCE_NS;
-        assert!(payloads.iter().all(|p| p.outcome != TimeErrorOutcome::LateAtDevice && p.late_by_ns <= lead), "spike K6: {payloads:?}");
+        assert!(payloads.iter().all(|p| p.outcome != TimeErrorOutcome::LateAtDevice && p.late_by_ns.is_some_and(|late| late <= lead)), "spike K6: {payloads:?}");
     } else {
         assert!(errors.is_empty(), "no TIME_ERROR (spike K6): {errors:?}");
     }

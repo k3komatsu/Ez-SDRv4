@@ -117,6 +117,22 @@ class RunRequests(unittest.TestCase):
             self.assertIsNone(ezsdr.run(SPEC, server="/s", runs_dir="/r").path)
             connection.assert_called_once_with("/s", "/r")
 
+    def test_ea_4_a_reply_member_left_out_is_read_as_null(self) -> None:
+        # The server leaves `index`, `event` and `path` out when it has none (EA-4); `run`'s absent `path` is above.
+        at = {"domain": DOMAIN, "ticks": 0}
+        connected = {"run": "t", "dir": "", "profile": {"bindings": {}}, "start_instant": at, "now": at, "root_rate": {"num": 1, "den": 1},
+                     "capture_memory_bytes": 1 << 30, "event_kinds": ["radio.TIME_ERROR"], "effective": {}}
+        replies = {"wait_for": {"now": at, "horizon": at, "events": 0}, "run_child": {"entry": {"outcome": {"kind": "admitted"}}, "manifest": manifest()},
+                   "finish": {"manifest": manifest()}, "status": {"now": at, "events": 0}, "events": {"events": [], "next": 0}}
+        connection = Mock()
+        connection.abandoned = False
+        connection.call.side_effect = lambda request, *args: (replies[request["op"]], b"")
+        sdr = ezsdr.Session(connection, connected)
+        self.assertIsNone(sdr.wait_for(["radio.TIME_ERROR"], timeout=1))
+        self.assertIsNone(sdr.run(SPEC, duration=1).path)
+        sdr.close()
+        self.assertEqual((sdr.manifest, sdr.manifest_path), (manifest(), None))
+
     def test_duration_is_rounded_as_session_run_rounds_it(self) -> None:
         # P2: one rounding, the one `Session.run` uses (both are ceil(s * 1e9) ns, EA-16 Seconds).
         at = {"domain": DOMAIN, "ticks": 0}

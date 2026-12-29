@@ -47,6 +47,7 @@ pub enum FaultKind {
 #[serde(deny_unknown_fields)]
 pub struct FaultEntry {
     /// Nanoseconds after T0, in the inclusive range `0..=2^62` (SE-3).
+    #[schemars(range(max = 1_u64 << 62))]
     pub at_ns: u64,
     /// The fault to apply (SE-3).
     pub fault: FaultKind,
@@ -241,5 +242,6 @@ pub fn document_schemas() -> BTreeMap<&'static str, serde_json::Value> {
     }
     let mut seed = of::<u64>();
     seed["maximum"] = MAX_SEED.into();
+    seed["description"] = "The Run's seed, written as an integer without a point or an exponent (`1.0` and `1e3` are refused); absent means 0 (SE-2).".into();
     BTreeMap::from([("channel", of::<channel::ChannelSpec>()), ("fault_entry", of::<FaultEntry>()), ("seed", seed), ("radios", of::<radios::RadiosSpec>())])
 }

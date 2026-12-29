@@ -204,7 +204,7 @@ fn uhd_b10_a_pong_inside_the_device_lead_is_dropped_with_its_own_time_error() {
     let dropped: Vec<_> = time_errors(&manifest).into_iter().filter(|error| error.outcome == TimeErrorOutcome::Drop).collect();
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(root_ticks(&manifest, dropped[0].target), expected, "the drop names the PONG's own target");
-    assert!(dropped[0].late_by_ns >= SHORT_TURNAROUND_NS, "{dropped:?}");
+    assert!(dropped[0].late_by_ns >= Some(SHORT_TURNAROUND_NS), "{dropped:?}");
     let records = bursts(&manifest);
     assert_eq!(records.len(), 1, "only the PING was booked: {records:?}");
     assert_eq!(records[0].samples, PING_SAMPLES as u64);

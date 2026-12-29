@@ -27,6 +27,11 @@ const RX_CHANNEL_FIELDS: &[&str] = &["rx_delay_samples", "frequency_shift_hz", "
 const GAIN_TABLE_FIELDS: &[&str] = &["model", "lookup", "source", "points"];
 const GAIN_POINT_FIELDS: &[&str] = &["frequency_hz", "gain_db", "db", "deg"];
 
+/// A server's own stage id as `stage::table` takes it: a dot between two non-empty parts, no control character (CH-13).
+const MODEL_PATTERN: &str = r"^[^.\u0000-\u001f\u007f-\u009f]+\.[^\u0000-\u001f\u007f-\u009f]+$";
+/// A version label as `stage::table` takes it: no control character; `-` is refused beside it (CH-13).
+const VERSION_PATTERN: &str = r"^[^\u0000-\u001f\u007f-\u009f]*$";
+
 static RADIOS_NAMESPACE: OnceLock<Namespace> = OnceLock::new();
 
 fn radios_namespace() -> &'static Namespace {
@@ -117,8 +122,8 @@ impl JsonSchema for FrontEndSpec {
             "additionalProperties": true,
             "description": "A server-registered RF front end and its parameters (CH-13, CH-14).",
             "properties": {
-                "model": {"not": {"const": "gain_table"}, "type": "string"},
-                "version": {"type": "string"}
+                "model": {"pattern": MODEL_PATTERN, "type": "string"},
+                "version": {"not": {"const": "-"}, "pattern": VERSION_PATTERN, "type": "string"}
             },
             "required": ["model", "version"],
             "type": "object"
@@ -190,10 +195,10 @@ pub enum Lookup {
 pub struct GainPoint {
     /// Measurement frequency in hertz, on the 1 Hz grid (CH-13).
     pub frequency_hz: f64,
-    /// Measurement gain in dB, in `-400..=400` (CH-13).
+    /// The radio's gain setting in dB this point was measured at, in `-400..=400`: the key looked up with the channel's gain, not a gain that is applied (CH-13).
     #[schemars(range(min = -400.0, max = 400.0))]
     pub gain_db: f64,
-    /// Applied gain in dB, in `-400..=400` (CH-13).
+    /// The correction in dB added on top of the radio's gain, in `-400..=400`; 0 changes nothing (CH-13).
     #[schemars(range(min = -400.0, max = 400.0))]
     pub db: f64,
     /// Applied phase in degrees (CH-13).
@@ -295,6 +300,7 @@ impl JsonSchema for StageSpec {
                         "model": {"const": "gain_table", "type": "string"},
                         "points": {
                             "items": point,
+                            "minItems": 1,
                             "type": "array"
                         },
                         "source": {"type": "string"}
@@ -306,8 +312,8 @@ impl JsonSchema for StageSpec {
                     "additionalProperties": true,
                     "description": "A server-registered stage and its parameters (CH-13).",
                     "properties": {
-                        "model": {"not": {"const": "gain_table"}, "type": "string"},
-                        "version": {"type": "string"}
+                        "model": {"pattern": MODEL_PATTERN, "type": "string"},
+                        "version": {"not": {"const": "-"}, "pattern": VERSION_PATTERN, "type": "string"}
                     },
                     "required": ["model", "version"],
                     "type": "object"

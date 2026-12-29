@@ -54,10 +54,10 @@
   "properties": {
     "configured": {
       "$ref": "#/$defs/TimePoint",
-      "description": "The instant the start's configure ended (RM-22)."
+      "description": "The instant the Provider, done with the start's configuration, read the clock to issue the start (RM-22)."
     },
     "lead_left_ns": {
-      "description": "The time left between the end of the configure and the origin, in nanoseconds (RM-22).",
+      "description": "The time left from `configured` to the origin, in whole nanoseconds, rounded toward zero (RM-22).",
       "format": "int64",
       "type": "integer"
     },

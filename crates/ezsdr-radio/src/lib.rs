@@ -326,7 +326,7 @@ pub fn register(registry: &mut ModuleRegistry, checks: &mut AdmissionCheckRegist
     Ok(())
 }
 
-/// RF transmit constraints supplied by a BindingProfile (RM-19).
+/// RF transmit constraints supplied by a BindingProfile (RM-19). The section and each of its bands is a JSON object.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RfEnvelope {
@@ -335,12 +335,24 @@ pub struct RfEnvelope {
     /// Optional maximum transmit gain in decibels (RM-19).
     #[serde(default)]
     pub max_gain_db: Option<f64>,
-    /// Whether all channels or each channel may transmit (RM-19).
+    /// Which transmit channels may transmit: one value for all, or a list whose entry `n` is logical channel `n`'s (RM-19, RM-33).
+    /// Absent or null, every channel may; a channel past the end of the list may not, so an empty list enables none.
     #[serde(default)]
     pub tx_enabled: Option<TxEnabled>,
     /// Optional allowed antenna names for receive and transmit (RM-19).
     #[serde(default)]
     pub antenna_ports: Option<Vec<String>>,
+}
+
+impl RfEnvelope {
+    /// Reads the section `radio.rf_envelope` (RM-19). `serde` also reads a struct from a JSON list of its members, which the schema does not allow (OV-10).
+    pub fn read(section: &serde_json::Value) -> Result<RfEnvelope, String> {
+        let bands = section.get("allowed_bands").and_then(serde_json::Value::as_array);
+        if !section.is_object() || bands.is_some_and(|bands| !bands.iter().all(serde_json::Value::is_object)) {
+            return Err("the section and each of its allowed_bands must be a JSON object, as {\"lo_hz\": 2.40e9, \"hi_hz\": 2.48e9}".to_owned());
+        }
+        serde_json::from_value(section.clone()).map_err(|error| error.to_string())
+    }
 }
 
 /// One inclusive RF band in hertz (RM-19).
@@ -376,7 +388,7 @@ impl AdmissionCheck for RfEnvelopeCheck {
     }
 
     fn check(&self, section: &serde_json::Value, effective: &BTreeMap<Ident, BTreeMap<Key, Value>>, proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>, stage: CheckStage) -> Vec<Violation> {
-        let envelope: RfEnvelope = match serde_json::from_value(section.clone()) {
+        let envelope: RfEnvelope = match RfEnvelope::read(section) {
             Ok(envelope) => envelope,
             Err(error) => {
                 return vec![Violation::new(self.section().clone(), format!("RM-19: the section does not parse: {error}"))];
@@ -763,12 +775,12 @@ fn text(scalar: &Scalar) -> Option<&str> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TimingEnvelope {
-    /// Minimum lead for a timed command (RM-20).
+    /// Minimum lead for a timed command (RM-20). Zero is a radio that needs none.
     pub min_timed_command_lead_ns: i64,
     /// Time from arm to stream start (RM-20).
     pub startup_latency_ns: i64,
-    /// The fixed part G of RM-17's restart bound after an overrun: the restart comes at the latest G plus the
-    /// stream's receive wait (`x3xx::rx_wait_ticks`) after the reader resumes (RM-17, RM-20).
+    /// The fixed part of the restart bound after an overrun: receiving restarts at the latest this long, plus the
+    /// stream's receive wait (one received packet at its rate plus a delivery allowance), after the Provider reads the stream again (RM-17, RM-20).
     pub overflow_restart_gap_ns: i64,
     /// From a receive stream's previous cut, and from the instant its Provider is ready for
     /// it, to a new segment's first sample (RM-20, RM-25).
@@ -777,7 +789,8 @@ pub struct TimingEnvelope {
     pub tx_in_flight_ns: i64,
 }
 
-/// Throughput values recorded in a radio Provider's Manifest (RM-20).
+/// Throughput values recorded in a radio Provider's Manifest (RM-20). Each limit is on the sum over a direction's streams; a direction that
+/// plays or records through the radio's own memory (Replay) is not summed (RM-7, RM-32).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PerformanceEnvelope {
@@ -814,9 +827,9 @@ pub mod payloads {
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
     #[serde(rename_all = "snake_case")]
     pub enum RxOverflowCause {
-        /// A receive overrun (RM-22).
+        /// The radio had no room for the samples. On a Replay radio: they were not recorded, on every channel, in the radio's memory (RM-40).
         Overrun,
-        /// A receive sequence error (RM-22).
+        /// Samples were lost between radio and host. On a Replay radio: they were recorded, and reading them out failed at every try (RM-40).
         Sequence,
     }
 
@@ -826,7 +839,7 @@ pub mod payloads {
     pub struct RxOverflowPayload {
         /// The kind of receive loss (RM-22).
         pub cause: RxOverflowCause,
-        /// Number of lost samples (RM-22).
+        /// Number of lost samples, on each channel of the stream (RM-22).
         pub lost: u64,
     }
 
@@ -912,10 +925,10 @@ pub mod payloads {
         PlanViolation,
         /// Refuse the burst (RM-22).
         Refused,
-        /// The Provider handed the burst over in time by its own clock and the device
-        /// reported it late, so nothing was transmitted (RM-11, VE-3).
+        /// The Provider handed the burst over in time by its own clock, and the device reported a lateness that the Provider attributes to it. The burst may
+        /// not have been transmitted; it may also have been, on some channels or, when its acknowledgement was lost, on all (RM-11, VE-3).
         LateAtDevice,
-        /// The repeat was late and the device radiated it anyway from its own start, so samples did go out (RM-11).
+        /// The repeat was late and the device radiated it anyway, so samples did go out; the Provider stopped it (RM-11).
         LateRadiated,
     }
 
@@ -931,13 +944,28 @@ pub mod payloads {
         Device,
     }
 
+    /// What an underflow did to the transmission, as far as the Provider knows (RM-11).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TxUnderflowOutcome {
+        /// The Provider ended the burst or the repeat here.
+        Ended,
+        /// The Provider paused the repeat and plans to resume it at `resumes_at`.
+        Resumes,
+        /// The report ended nothing the Provider can name: samples may be missing, and the transmission may go on.
+        Unknown,
+    }
+
     /// `radio.TX_UNDERFLOW` data (RM-11, VE-3).
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct TxUnderflowPayload {
         /// Why (RM-11).
         pub cause: TxUnderflowCause,
-        /// The instant a repeat resumes at, where the Provider paused it (RM-11, UR-22): nothing is transmitted before it from the event's instant. Absent when the repeat ended and for a burst that is not a repeat.
+        /// What became of the transmission (RM-11).
+        pub outcome: TxUnderflowOutcome,
+        /// The instant the Provider planned the paused repeat to resume at (RM-11, UR-22); present with the outcome `resumes` only. The device can
+        /// report the underflow after that instant: the repeat then resumes later, as a `TIME_ERROR` with the outcome `send_asap` tells.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resumes_at: Option<TimePoint>,
     }
@@ -974,13 +1002,21 @@ pub mod payloads {
         pub cause: TimeErrorCause,
         /// How the Provider handled it (RM-22).
         pub outcome: TimeErrorOutcome,
-        /// How late the target was, in nanoseconds (RM-22).
-        pub late_by_ns: i64,
+        /// How late the burst was, in nanoseconds (RM-11, RM-22): by how much its target missed the earliest start the Provider judged it by, which is not
+        /// the distance to `starts_at` when another booking pushes the start further; for a repeat that keeps its phase, or a part of one, how much later than asked
+        /// or planned it starts; for a lateness the device reported, the report's instant less the start of the target's device burst. Absent when nothing was
+        /// measured or computed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub late_by_ns: Option<i64>,
         /// The requested burst target (RM-22).
         pub target: TimePoint,
-        /// The instant a repeat resumes at, where the Provider paused it after a late drop (RM-11, UR-22): nothing from the burst's start (a resumed part's, for a part) to it was transmitted. On the `send_asap` of an on-time repeat (RM-14) it is the new start. Absent otherwise.
+        /// The instant the Provider plans to resume a repeat at that it paused after a late report (RM-11, UR-22). Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resumes_at: Option<TimePoint>,
+        /// With the outcome `send_asap`, the start the Provider gave the burst, or the resumed part of a repeat, when it told this (RM-11,
+        /// RM-14). A delay of the host can move a burst later still: its burst record holds the start it had. Absent with every other outcome.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub starts_at: Option<TimePoint>,
     }
 
     /// Timed control-command lateness data (RM-22).
@@ -989,8 +1025,10 @@ pub mod payloads {
     pub struct LateCommandPayload {
         /// The requested instant (RM-22).
         pub requested: TimePoint,
-        /// The actual instant applied (RM-22).
-        pub applied: TimePoint,
+        /// The instant the Provider gave the start instead of the one asked: the origin it planned, or the restart it commanded (RM-11, RM-25). Absent when it
+        /// gave none. It is no evidence that samples came: `START_RESULT` tells that (RM-44).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub applied: Option<TimePoint>,
     }
 
     /// A receive start whose configure left less than the declared command lead before the planned origin (RM-22, RM-25).
@@ -999,9 +1037,9 @@ pub mod payloads {
     pub struct StartLeadShortPayload {
         /// The planned origin of the segment, which the start keeps (RM-22).
         pub requested: TimePoint,
-        /// The instant the start's configure ended (RM-22).
+        /// The instant the Provider, done with the start's configuration, read the clock to issue the start (RM-22).
         pub configured: TimePoint,
-        /// The time left between the end of the configure and the origin, in nanoseconds (RM-22).
+        /// The time left from `configured` to the origin, in whole nanoseconds, rounded toward zero (RM-22).
         pub lead_left_ns: i64,
         /// The declared command lead the start fell short of, in nanoseconds (RM-6, RM-22).
         pub min_lead_ns: i64,
@@ -1031,7 +1069,8 @@ pub mod payloads {
         pub action: ezsdr_kernel::event::ActionId,
         /// What became of it (RM-44).
         pub outcome: StartOutcome,
-        /// The first sample's instant on the primary root, or the planned one; absent when there is none (RM-44).
+        /// On the primary root, rounded up: with `started` always, the first sample's instant; with `planned`, the planned instant, absent when there is
+        /// nothing to receive; absent with every other outcome (RM-44).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub at: Option<TimePoint>,
     }
@@ -1040,11 +1079,11 @@ pub mod payloads {
     #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct CommandRejectedPayload {
-        /// The id of the Action refused, when the Provider refuses it as it takes it
-        /// from its queue; absent when it refuses later what it booked (RM-22, MA-14).
+        /// The id of the Action refused, whenever the Provider still has it, at receipt or later (RM-11, MA-14). Absent when no one Action is to be named.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub action: Option<ezsdr_kernel::event::ActionId>,
-        /// The Action's kind tag (RM-22).
+        /// The refused Action's `kind` tag, as the Action document spells it, or, when no Action is named, what the Provider
+        /// was doing: `tx_burst`, `tx_close`, `tx_reopen` or `tx_report` on a transmit stream, `command`, `start` (a restart) or `stop` on any stream (RM-11).
         pub kind: String,
         /// Why the Provider refused the Action (RM-22).
         pub reason: String,

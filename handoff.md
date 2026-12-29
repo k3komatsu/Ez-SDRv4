@@ -35,7 +35,7 @@
    - 並べて進めるときは，どちらも Mock の受信（`rx_code`，`publish_rx`）に触れる段を同時に走らせない（S2 と RX-2 は後の方を rebase した）．
    - RX-3 の実装は Sonnet 5.6（`sonnet`）で行った．試験は review なしでは通せない：作業指示に「番号は全部違う値に」「飛ばさず assert」「試験の時計を止める」を書く．brief で変える所と試験が決まる段は DeepSeek（RX-5：約 50 分，Blocking 0，review の Major は timeout と拒否の端の場合と試験）．
    - 揺れる試験（この段では直していない．負荷のときまれに落ちる）：`q10d_07_two_devices_each_stream_closes_once`（負荷つき 200 回に 1 回），`kc_36_a_disconnect_signal_does_nothing_for_an_ended_run`（全体の試験で 1 回，200 回の繰り返しでは 0），`vh_8_an_overrun_across_a_bound_tails_alike`（CPU を埋めた 400 回で 13 回，すべて試験自身の T0 のずれの確認．「UHD の始まりが 1 sample 遅い」は試験の T0 と poll の位相が原因で，2026-12-27 に直した）．sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちる：流す前に負荷を見る．
-   - 次の作業：凍結の切り替え（§4 の最後の未完の項目）．[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md) の残りは凍結の後でよい．
+   - 次の作業：時刻（instant）どうしの比較と加算の案を owner に伺う．その後は実機の確認（§2 の「次の bench」）．[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md) の残りは凍結の後でよい．
    - note 44 で実機で測っていないもの（次の bench）：`Stop` の終わりが 11.05 ms に入るか（20 回），周波数を変えた後の LO の lock までの時間（待ちの上限 100 ms は推定），返事の壊れた Replay の play の後の STOP，未確認の port が接続し直しで黙るか，1 秒無音の規則，`bench_8c3.py` の組．
 4. **v4.0 凍結までの残り順**（Vision §67，[28-forward-audit.md](plan/maintenance/28-forward-audit.md) 判断 7）：
    - 受信側の Replay（済み．上の 1）→ **Radio Model と UHD Module の汎用性の点検**（[33-radio-generality.md](plan/maintenance/33-radio-generality.md) §6：紙の調査は済み：HackRF・bladeRF・N3xx/X4xx の事実と当てはめ〈2026-10-25〉，時刻なし模型〈[37](plan/maintenance/37-untimed-devices.md)，段 K も着地〉．残り：(a) は 2026-12-24 に済み：Kernel は Spec の予定時刻の丸めだけを直した〈SB-16，切り下げ〉．残った点：F1 時刻指定 retune は `SetParameter` の `at` を足せば凍結の後に作れる〈[38](plan/maintenance/38-timed-retune.md)，owner 12-24〉，F2 安全枠の欄は凍結後に別の section で足す〈owner 決定 12-24〉，F8 T0 の格子が大きくなりすぎる rate の組は KL-65 に書いた〈owner 12-24〉．N3xx・X4xx は手元にないが，公開するのでどの機種も対象〈owner 2026-12-24〉．(b) BP4b 混在構成と BP4c XG は凍結の条件から外し，KL-6 に未確認のまま残す〈owner 12-24〉．**点検は済み**）→ **全規則の確認** → **凍結前の見直し**（下の §4） → **凍結レビュー** → **v4.0 凍結** → Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．
@@ -69,7 +69,8 @@
 - [x] RS-20（Session の再実行）． → 済み（12-25）：約束は残し，再実行を作る側（Kernel の外）の義務にした（12-27 に約束ごと取り下げ）．使われていない処理と `RunError` の 2 つを消した．操作の記録に波形の hash（`waveform`）を足した．
 - [x] 文書種別ごとの対応版設定． → 済み（12-25）：Spec，BindingProfile，session_spec，Manifest がそれぞれ自分の版の組で確かめる（SB-47）．
 - [x] **凍結レビュー**（Kernel だけ．owner 12-29）． → 済み：Fable・Astra・Neon が別々に読み，指摘を直した．残した 3 件は凍結の後でも形を変えずに直せる（[記録](plan/maintenance/reviews/freeze-dispositions.md)）．公開する型と関数の全文は `kernel_surface_signatures.txt` が守る（OV-12c）．
-- [ ] Kernel API を `4.0.0` に，`schema::FROZEN`（`schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．
+- [ ] **凍結は v4.0 の公開と同時に，書式 71 個のうち，暫定の `sim.radios` を除く 70 個をまとめて行う**（owner 12-30）．それまで Kernel は，見つかった誤りの直しだけ（理由を commit に書く．機能は足さない）．公開の前に：Kernel の外の書式 20 個の見直し（済み 12-30，`plan/maintenance/reviews/vocab-dispositions.md`），実機の確認（§2 の「次の bench」）．
+- [ ] Kernel API を `4.0.0` に，`schema::FROZEN`（`schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後形式へ（凍結まで版上げ禁止）．（公開の直前に）
 - [x] 凍結後 OV-12 の機械ガード． → 済み（12-25）：`EZSDR_UPDATE_SCHEMAS=1` は，凍結後は形の変わる書き換えを断る．
 - [x] 生成器見渡し：純粋規則 crate（`ezsdr-radio` 等）を crate ごとに `sweep_mutants.py`（`simq` 下）で流し生き残りを仕分け（workspace 全体は 14.7 h のため流さない，52 D1）． → 済み（12-25）：`ezsdr-sim`・`ezsdr-radio`．製品の不具合 2 件を直した（[記録](plan/maintenance/reviews/sweep-2026-12.md)）．
 - [x] 凍結定義に「Kernel major なしで凍結後に外してよい拒否」一覧を明記（少なくとも 9 件：`cross_process: true` Link [MA-28]，Island `affinity`/`rt_policy` [KC-2a]，`RealtimeEmulation` [KC-2]，装置律速の子 Run [KC-37a]，MA-22 resource 単位循環，Simulation Authority の主 root 外 `next_wakeup` [MA-29/KC-30]，Island ごと data thread [NX-14]，NX-13 `prepare` 拒否，data thread 外 Executor）． → 済み：OV-12a（12-16 の一覧を，12-27 に条件へ置き換え．[35-freeze-checks](plan/maintenance/35-freeze-checks.md)）．

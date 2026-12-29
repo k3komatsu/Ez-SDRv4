@@ -2579,7 +2579,7 @@
             "envelopes": {
               "additionalProperties": true,
               "default": {},
-              "description": "The `RadioEnvelope` document each Provider radio records in the Manifest (RM-20,\nEA-10e): one entry per Provider radio of the profile, from its binding alone.",
+              "description": "The `RadioEnvelope` document each Provider radio records in the Manifest (RM-20,\nEA-10e): one entry per Provider radio of the profile, from its binding alone. Its schema is\n`schemas/radio/envelope`, which grows without a new protocol.",
               "type": "object"
             },
             "event_kinds": {
@@ -2591,7 +2591,7 @@
             },
             "now": {
               "$ref": "#/$defs/TimePoint",
-              "description": "The Run's current instant, equal to `start_instant`."
+              "description": "The Run's instant when this reply was made: at or after `start_instant`, and it may be ahead of it on a device-paced Session."
             },
             "op": {
               "const": "connected",
@@ -2649,8 +2649,8 @@
               "description": "The entry."
             },
             "events": {
-              "description": "The number of events delivered so far.",
-              "format": "uint",
+              "description": "A count, not the events: how many have been delivered so far.",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -2684,8 +2684,8 @@
           "description": "Where the Run stands (EA-12).",
           "properties": {
             "events": {
-              "description": "The number of events delivered so far.",
-              "format": "uint",
+              "description": "A count, not the events: how many have been delivered so far.",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -2718,11 +2718,11 @@
                   "type": "null"
                 }
               ],
-              "description": "The event."
+              "description": "The event; absent when none came."
             },
             "events": {
-              "description": "The number of events delivered so far.",
-              "format": "uint",
+              "description": "A count, not the events: how many have been delivered so far.",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -2731,8 +2731,8 @@
               "description": "The instant the wait would have stood at."
             },
             "index": {
-              "description": "Its index.",
-              "format": "uint",
+              "description": "Its index; absent when no event came.",
+              "format": "uint64",
               "minimum": 0,
               "type": [
                 "integer",
@@ -2769,7 +2769,7 @@
             },
             "next": {
               "description": "The index the next event will take.",
-              "format": "uint",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -2800,8 +2800,8 @@
               "type": "object"
             },
             "events": {
-              "description": "The number of events delivered so far.",
-              "format": "uint",
+              "description": "A count, not the events: how many have been delivered so far.",
+              "format": "uint64",
               "minimum": 0,
               "type": "integer"
             },
@@ -2847,22 +2847,15 @@
         },
         {
           "additionalProperties": false,
-          "description": "The artifact's bytes follow (EA-13).",
+          "description": "The artifact's bytes follow, `body_bytes` of them (EA-13).",
           "properties": {
             "op": {
               "const": "read",
               "type": "string"
-            },
-            "size": {
-              "description": "Their number.",
-              "format": "uint64",
-              "minimum": 0,
-              "type": "integer"
             }
           },
           "required": [
-            "op",
-            "size"
+            "op"
           ],
           "type": "object"
         },
@@ -2883,14 +2876,14 @@
                   "type": "null"
                 }
               ],
-              "description": "The child's Manifest."
+              "description": "The child's Manifest; absent when the child was rejected."
             },
             "op": {
               "const": "ran",
               "type": "string"
             },
             "path": {
-              "description": "Where it was written.",
+              "description": "Where it was written; absent when there is no Manifest or it could not be written.",
               "type": [
                 "string",
                 "null"

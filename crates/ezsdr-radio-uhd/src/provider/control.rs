@@ -769,13 +769,14 @@ impl Control {
         let settings = Arc::new(ColdConfig::of_tx(values, id, generation));
         self.core.probe("tx_book_cut_checked", None);
         // One critical section from the instant read to the booking on the list: what a later Stop or `Provider::stop` finds is exactly what was accepted before it (UR-21, UR-26).
-        let time_error = |outcome: TimeErrorOutcome, late_by: Duration| {
+        let time_error = |outcome: TimeErrorOutcome, late_by: Duration, starts_at: Option<i64>| {
             let payload = serde_json::to_value(TimeErrorPayload {
                 cause: TimeErrorCause::Late,
                 outcome,
-                late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX),
+                late_by_ns: late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).ok(),
                 target: at.time_point,
                 resumes_at: None,
+                starts_at: starts_at.map(|k| TimePoint::new(clock.domain, k)),
             })
             .expect("a payload");
             // The burst's own stream (RM-29).
@@ -783,6 +784,7 @@ impl Control {
         };
         // An early refusal or drop is decided inside the section and emitted after the guard is released (an emit may block on the collector).
         let mut send_asap = None;
+        let mut placed = None;
         let early: Result<Option<Cow<'static, str>>, Early> = 'section: {
             let mut streams = lock(&self.core.streams);
             if streams.lost_at.is_some() {
@@ -991,6 +993,7 @@ impl Control {
             };
             // RM-44: booked in the section that puts it on the list, so that uhd-tx finds it booked.
             if refusal.is_none() {
+                placed = Some(start);
                 streams.asked.book(id);
             }
             if let (None, Some(floor), Some(order)) = (refusal.as_ref(), floor, order) {
@@ -1005,18 +1008,18 @@ impl Control {
             Ok(refusal) => refusal,
             Err(Early::Reject(reason)) => return reject(&reason),
             Err(Early::Dropped(outcome, late_by, reason)) => {
-                time_error(outcome, late_by);
+                time_error(outcome, late_by, None);
                 return self.core.reject_note(json!({ "kind": "tx_burst", "reason": reason }));
             }
         };
         if let Some(reason) = refusal {
             if let Some(late_by) = send_asap {
-                time_error(TimeErrorOutcome::Refused, late_by);
+                time_error(TimeErrorOutcome::Refused, late_by, None);
             }
             return reject(&reason);
         }
         if let Some(late_by) = send_asap {
-            time_error(TimeErrorOutcome::SendAsap, late_by);
+            time_error(TimeErrorOutcome::SendAsap, late_by, placed);
         }
     }
 

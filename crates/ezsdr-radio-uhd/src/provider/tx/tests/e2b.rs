@@ -990,7 +990,7 @@ const C5: &str = r#"{
 "events": [
   {"kind":"radio.COMMAND_REJECTED","payload":{"action":3,"kind":"tx_burst","reason":"UR-38: the repeat the switch replaces has not started on the device"}},
   {"kind":"radio.COMMAND_REJECTED","payload":{"action":4,"kind":"tx_burst","reason":"UR-38: the repeat the switch replaces has not started on the device"}},
-  {"kind":"radio.TIME_ERROR","payload":{"cause":"late","late_by_ns":3000000,"outcome":"send_asap","target":{"domain":{"local":3,"node":0},"ticks":20000}}}
+  {"kind":"radio.TIME_ERROR","payload":{"cause":"late","late_by_ns":3000000,"outcome":"send_asap","starts_at":{"domain":{"local":3,"node":0},"ticks":23000},"target":{"domain":{"local":3,"node":0},"ticks":20000}}}
 ],
 "rejected": [
   {"at":{"domain":{"local":2,"node":0},"ticks":4200000},"kind":"tx_burst","reason":"UR-38: the repeat the switch replaces has not started on the device"},

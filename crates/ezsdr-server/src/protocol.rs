@@ -70,21 +70,21 @@ pub struct StreamInit {
     pub name: Option<String>,
     /// The logical channels in the stream.
     pub channels: Vec<ChannelRef>,
-    /// The stream's sample rate.
+    /// The stream's sample rate in samples per second.
     #[serde(default)]
     pub sample_rate: Option<f64>,
-    /// Initial frequencies by channel.
+    /// Initial frequencies in Hz by channel: a key is the channel's decimal number or its selector's name.
     #[serde(default)]
     pub frequency: BTreeMap<String, f64>,
-    /// Initial gains by channel.
+    /// Initial gains in dB by channel: a key is the channel's decimal number or its selector's name.
     #[serde(default)]
     pub gain: BTreeMap<String, f64>,
-    /// Initial antennas by channel.
+    /// Initial antennas by channel: a key is the channel's decimal number or its selector's name.
     #[serde(default)]
     pub antenna: BTreeMap<String, String>,
 }
 
-/// A channel of a stream: its number, or its name (a name needs a later stage, EA-10).
+/// A channel of a stream: its number, or the name its radio's selector gives it (EA-10a, RM-28).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ChannelRef {
@@ -154,6 +154,7 @@ pub enum Request {
         /// The kinds that end the wait.
         kinds: Vec<EventKind>,
         /// The first event index to consider.
+        #[schemars(with = "u64")]
         from: usize,
         /// How long to wait, a duration on the primary root (EA-12); exactly one of `within`
         /// and `until` is given.
@@ -167,6 +168,7 @@ pub enum Request {
     /// Reads the delivered events from index `from` (EA-12, KC-29a).
     Events {
         /// The first index.
+        #[schemars(with = "u64")]
         from: usize,
     },
     /// Reports the Run's state (EA-12).
@@ -236,7 +238,7 @@ pub enum Response {
     Connected {
         /// The Run's id.
         run: RunId,
-        /// The Run's current instant, equal to `start_instant`.
+        /// The Run's instant when this reply was made: at or after `start_instant`, and it may be ahead of it on a device-paced Session.
         now: TimePoint,
         /// T0.
         start_instant: TimePoint,
@@ -260,7 +262,8 @@ pub enum Response {
         #[serde(default)]
         channels: BTreeMap<String, DirectionNames>,
         /// The `RadioEnvelope` document each Provider radio records in the Manifest (RM-20,
-        /// EA-10e): one entry per Provider radio of the profile, from its binding alone.
+        /// EA-10e): one entry per Provider radio of the profile, from its binding alone. Its schema is
+        /// `schemas/radio/envelope`, which grows without a new protocol.
         #[serde(default)]
         envelopes: BTreeMap<String, serde_json::Value>,
         /// The capacity of the Session's capture memory in bytes that is in force (EA-10).
@@ -277,27 +280,33 @@ pub enum Response {
         refused: Vec<Event>,
         /// The Run's instant after the submission.
         now: TimePoint,
-        /// The number of events delivered so far.
+        /// A count, not the events: how many have been delivered so far.
+        #[schemars(with = "u64")]
         events: usize,
     },
     /// Where the Run stands (EA-12).
     Advanced {
         /// The Run's instant.
         now: TimePoint,
-        /// The number of events delivered so far.
+        /// A count, not the events: how many have been delivered so far.
+        #[schemars(with = "u64")]
         events: usize,
     },
     /// The first matching event, if one came (EA-12).
     Waited {
-        /// Its index.
+        /// Its index; absent when no event came.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<u64>")]
         index: Option<usize>,
-        /// The event.
+        /// The event; absent when none came.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         event: Option<Event>,
         /// The Run's instant.
         now: TimePoint,
         /// The instant the wait would have stood at.
         horizon: TimePoint,
-        /// The number of events delivered so far.
+        /// A count, not the events: how many have been delivered so far.
+        #[schemars(with = "u64")]
         events: usize,
     },
     /// The events from the requested index (EA-12).
@@ -305,6 +314,7 @@ pub enum Response {
         /// The events.
         events: Vec<Event>,
         /// The index the next event will take.
+        #[schemars(with = "u64")]
         next: usize,
     },
     /// The Run's state (EA-12).
@@ -319,24 +329,24 @@ pub enum Response {
         root_rate: Rational,
         /// The effective configuration (KC-27).
         effective: BTreeMap<Ident, BTreeMap<Key, Value>>,
-        /// The number of events delivered so far.
+        /// A count, not the events: how many have been delivered so far.
+        #[schemars(with = "u64")]
         events: usize,
         /// The SampleClocks registered so far, in registration order (TM-13a), from which a
         /// client places an instant on a stream's samples (EA-16, `Rx.next_at`).
         sample_clocks: Vec<SampleClockRecord>,
     },
-    /// The artifact's bytes follow (EA-13).
-    Read {
-        /// Their number.
-        size: u64,
-    },
+    /// The artifact's bytes follow, `body_bytes` of them (EA-13).
+    Read {},
     /// The child Run's entry and, when admitted, its Manifest (EA-14).
     Ran {
         /// The Session's log entry.
         entry: LogEntry,
-        /// The child's Manifest.
+        /// The child's Manifest; absent when the child was rejected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         manifest: Option<Box<Manifest>>,
-        /// Where it was written.
+        /// Where it was written; absent when there is no Manifest or it could not be written.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
     /// The Manifest of the top-level Spec Run, which has ended (EA-14).
@@ -344,6 +354,7 @@ pub enum Response {
         /// The Run's Manifest.
         manifest: Box<Manifest>,
         /// Where it was written; absent when it could not be.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
     /// The Session's Manifest (EA-15).
@@ -351,6 +362,7 @@ pub enum Response {
         /// The Manifest.
         manifest: Box<Manifest>,
         /// Where it was written; absent when it could not be.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
 }

@@ -421,8 +421,13 @@ impl Rx {
         let held = lock(&self.core.streams).line(stream_key(Dir::Rx, self.k)).and_then(|line| line.segment(stream.clock.origin, stream.config)).is_some();
         let Some(asked) = stream.late.take().filter(|_| held) else { return };
         let origin = self.core.at(stream.clock.origin);
-        let payload = serde_json::to_value(LateCommandPayload { requested: self.core.at(asked), applied: origin }).expect("a payload");
-        self.core.emit_at(&self.core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, payload, origin);
+        self.late_command(asked, Some(origin), origin);
+    }
+
+    /// `LATE_COMMAND` for the root tick `requested`; `applied` is the instant given instead, absent when none was (RM-11).
+    fn late_command(&self, requested: i64, applied: Option<TimePoint>, time: TimePoint) {
+        let payload = serde_json::to_value(LateCommandPayload { requested: self.core.at(requested), applied }).expect("a payload");
+        self.core.emit_at(&self.core.stream_node(Dir::Rx, self.k), kinds::LATE_COMMAND, Severity::Warning, payload, time);
     }
 
     fn finish_locked(&mut self, chain: &mut RxChain, end: Option<i64>) {
@@ -740,39 +745,43 @@ impl Rx {
             RxRecv::LateCommand => {
                 // UR-17: the device missed the timed start; the origin stays. The new start
                 // waits the profile's start lead from now (spec 20, VF-6).
+                // A refused restart told its missed start already (RM-44).
+                let refused = matches!(stream.progress, Progress::RestartRefused);
                 let restart = match ezsdr_radio::timeline::lattice(now.saturating_add(self.core.ticks(ezsdr_radio::timeline::start_lead_ns(&self.core.description.timing))), stream.config.ratio) {
                     Ok(restart) => restart,
+                    Err(_) if refused => {
+                        self.core.refusal_row("command", "UR-17: a late command after a refused restart");
+                        return false;
+                    }
                     Err(error) => {
+                        let (missed, time) = (stream.start, self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), now));
+                        self.late_command(missed, None, time);
                         self.refuse_restart(&format!("UR-17: {error}"));
                         return false;
                     }
                 };
-                let payload = serde_json::to_value(LateCommandPayload { requested: self.core.at(stream.start), applied: self.core.at(restart) }).expect("a payload");
                 // UR-17: a restart at or past the segment's own bound would deliver nothing: no command, the segment ends at its bound.
                 let past_bound = own_bound.filter(|bound| restart >= *bound);
                 if past_bound.is_none() {
                     // UR-17: after a refused restart nothing more is commanded, so no `LATE_COMMAND` tells a new start.
-                    if matches!(stream.progress, Progress::RestartRefused) {
+                    if refused {
                         self.core.refusal_row("command", "UR-17: a late command after a refused restart");
                         return false;
                     }
                     stream.report(Pending::MissedStart);
                 }
-                self.core.emit_at(
-                    &self.core.stream_node(Dir::Rx, self.k),
-                    kinds::LATE_COMMAND,
-                    Severity::Warning,
-                    payload,
-                    self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), self.core.now()),
-                );
+                let (missed, time) = (stream.start, self.core.event_time(stream.handle.is_none().then_some(stream.clock.domain), self.core.now()));
                 if let Some(bound) = past_bound {
+                    if !refused {
+                        self.late_command(missed, None, time);
+                    }
                     self.tell_late(true); // RM-25: the segment ends here, with the clock perhaps before its origin
                     self.core.timing(json!({ "what": "rx_stop_late", "cut": bound, "at": now }));
                     self.core.rx_chain[self.k].lock().request_end_now();
                     self.try_end();
                     return false;
                 }
-                self.core.timing(json!({ "what": "rx_restart", "requested": stream.start, "at": restart }));
+                self.core.timing(json!({ "what": "rx_restart", "requested": missed, "at": restart }));
                 let result = {
                     let mut chain = self.core.rx_chain[self.k].lock();
                     // UR-29: admitted under the device gate: a device lost before it makes no start (`None`).
@@ -782,6 +791,11 @@ impl Rx {
                         self.core.rx_start_admitted(self.k, restart, "rx_start_before_gate").map(|started| chain.restart_result(restart, started))
                     }
                 };
+                // After a loss nothing is told of the start (UR-17).
+                let lost = self.core.is_lost() || result.as_ref().is_none_or(|started| started.as_ref().is_err_and(|error| error.lost));
+                if !lost {
+                    self.late_command(missed, matches!(result, Some(Ok(()))).then(|| self.core.at(restart)), time);
+                }
                 match result {
                     None => self.try_end(),
                     Some(Err(error)) if error.lost => self.core.device_failed(None, "start", &error),
@@ -2016,7 +2030,7 @@ mod tests {
         let late: Vec<_> = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() == kinds::LATE_COMMAND).collect();
         assert_eq!(late.len(), 1, "{late:?}");
         let payload: LateCommandPayload = serde_json::from_value(late[0].payload.clone()).unwrap();
-        assert_eq!(payload.applied.ticks_in(core.root).unwrap(), expected, "{payload:?}");
+        assert_eq!(payload.applied, Some(core.at(expected)), "{payload:?}");
         assert_eq!(late[0].time, core.at(core.ticks(40_000_000)), "RM-11 (#156): no block yet, so the primary root: {late:?}");
     }
 
@@ -5293,7 +5307,7 @@ mod tests {
         let late: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == kinds::LATE_COMMAND).collect();
         assert_eq!(late.len(), 1, "one missed start: {delivered:?}");
         let payload: LateCommandPayload = serde_json::from_value(late[0].payload.clone()).unwrap();
-        assert_eq!((payload.requested, payload.applied), (core.at(origin), core.at(restart)), "the missed start names its origin and its restart");
+        assert_eq!((payload.requested, payload.applied), (core.at(origin), Some(core.at(restart))), "the missed start names its origin and its restart");
         let tails: Vec<_> = delivered.iter().filter(|event| event.kind.as_str() == kinds::RX_OVERFLOW).collect();
         assert_eq!(tails.len(), 1, "one tail: {delivered:?}");
         assert_tail(tails[0], &core, TimePoint::new(clock.domain, 15_000), RxOverflowCause::Overrun, 1_000);
@@ -5562,7 +5576,7 @@ mod tests {
             rx.receive(samples(clock.instant(0), 500));
             let late = late_of(&drained(&events));
             assert_eq!(late.len(), 1, "{bound:?}: {late:?}");
-            assert_eq!(late[0].applied.ticks_in(core.root).unwrap(), clock.origin);
+            assert_eq!(late[0].applied, Some(core.at(clock.origin)));
             assert!(link.receive().is_some(), "{bound:?}: the block is published");
         }
     }
@@ -5570,14 +5584,42 @@ mod tests {
     #[test]
     fn rm_25_a_missed_start_past_its_bound_tells_the_late_start_before_it_ends() {
         // UR-17: the restart would be past the bound, so the segment ends at once, the clock still before its origin.
-        let (mut rx, core, _device, time, events, _link) = late_rig(Some(2));
+        // The two events say the same whatever the clock reads: the origin the start was given instead of the instant asked, and that the missed origin was given no other.
+        for (at, timeout) in [(20_000_000, false), (26_000_000, false), (26_000_000, true)] {
+            let (mut rx, core, _device, time, events, _link) = late_rig(Some(2));
+            let (asked, origin) = (core.at(core.ticks(15_000_000)), core.at(rx.stream.as_ref().unwrap().clock.origin));
+            time.advance_to(core.at(core.ticks(at))).unwrap();
+            if timeout {
+                rx.receive(RxRecv::Timeout);
+            }
+            rx.receive(RxRecv::LateCommand);
+            assert!(rx.stream.is_none());
+            let mut late = late_of(&drained(&events));
+            late.sort_by_key(|late| late.requested.ticks_in(core.root).unwrap());
+            assert_eq!(late, [LateCommandPayload { requested: asked, applied: Some(origin) }, LateCommandPayload { requested: origin, applied: None }], "{at} {timeout}");
+        }
+    }
+
+    #[test]
+    fn ur_17_a_restart_that_leaves_the_clock_is_told_without_an_instant() {
+        let (mut rx, core, _device, time, events, _link) = bounded_rig(None, true);
         let origin = rx.stream.as_ref().unwrap().clock.origin;
-        time.advance_to(core.at(core.ticks(20_000_000))).unwrap();
+        // No instant but 0 is on this lattice, and the next one does not fit.
+        let ratio = Rational::new(u64::MAX, 1).unwrap();
+        rx.stream.as_mut().unwrap().config.ratio = ratio;
+        {
+            let mut streams = lock(&core.streams);
+            let mut line = streams.line(stream_key(Dir::Rx, 0)).unwrap().clone();
+            line.plan.iter_mut().for_each(|segment| segment.config.ratio = ratio);
+            streams.lines.insert(stream_key(Dir::Rx, 0), line);
+        }
+        time.advance_to(core.at(origin)).unwrap();
         rx.receive(RxRecv::LateCommand);
-        assert!(rx.stream.is_none());
-        let late = late_of(&drained(&events));
-        assert_eq!(late.len(), 2, "{late:?}");
-        assert_eq!(late.iter().filter(|late| late.applied.ticks_in(core.root).unwrap() == origin).count(), 1, "{late:?}");
+        let told = drained(&events);
+        assert_eq!(late_of(&told), [LateCommandPayload { requested: core.at(origin), applied: None }]);
+        assert_eq!(of_kind(&told, kinds::COMMAND_REJECTED).len(), 1, "{told:?}");
+        rx.receive(RxRecv::LateCommand);
+        assert!(drained(&events).is_empty(), "told and refused once");
     }
 
     #[test]
@@ -5650,7 +5692,7 @@ mod tests {
                 let first = (restart - origin) / 200;
                 assert_eq!(rx.recv_len() as i64, (20_001 - first).min(core.block_len as i64), "{now}: the request after the restart");
             }
-            assert_eq!((late[0].requested.ticks_in(core.root).unwrap(), late[0].applied.ticks_in(core.root).unwrap()), (origin, restart), "{now}");
+            assert_eq!((late[0].requested, late[0].applied), (core.at(origin), restarts.then(|| core.at(restart))), "{now}: past the bound nothing is started");
             if !restarts {
                 assert_eq!(rx_starts(&device), ["rx_start 0 0".to_owned(), format!("rx_start 0 {origin}")], "{now}: no restart");
                 assert_eq!(timing_rows(&core, "rx_stop_late").len(), 1, "{now}");
@@ -5676,11 +5718,10 @@ mod tests {
         let clock = rx.stream.as_ref().unwrap().clock;
         time.advance_to(core.at(core.ticks(26_000_000))).unwrap();
         rx.receive(RxRecv::LateCommand);
-        let restart = ezsdr_radio::timeline::lattice(core.ticks(26_000_000) + core.ticks(10_000_000), Rational::new(200, 1).unwrap()).unwrap();
         let told = drained(&events);
         let late = late_of(&told);
         assert_eq!(late.len(), 1);
-        assert_eq!((late[0].requested.ticks_in(core.root).unwrap(), late[0].applied.ticks_in(core.root).unwrap()), (clock.origin, restart));
+        assert_eq!((late[0].requested, late[0].applied), (core.at(clock.origin), None), "nothing is started");
         assert_eq!(rx_starts(&device), ["rx_start 0 0".to_owned(), format!("rx_start 0 {}", clock.origin)], "no restart");
         assert!(link.receive().is_none() && of_kind(&told, kinds::RX_OVERFLOW).is_empty(), "no block, no overflow");
         let stops = timing_rows(&core, "rx_stop_late");
@@ -7012,7 +7053,7 @@ mod tests {
         let late: Vec<_> = emitted.iter().filter(|event| event.kind.as_str() == kinds::LATE_COMMAND).collect();
         assert_eq!(late.len(), 1, "{emitted:?}");
         let payload: LateCommandPayload = serde_json::from_value(late[0].payload.clone()).unwrap();
-        assert_eq!((payload.requested, payload.applied), (core.at(origin), core.at(restart)));
+        assert_eq!((payload.requested, payload.applied), (core.at(origin), Some(core.at(restart))));
         assert!(restart >= core.ticks(120_000_000), "the restart waits the start lead after now");
         assert_eq!((header.flags, header.lost), (BlockFlags::GAP_BEFORE, Some(((restart - origin) / 200) as u64)));
     }

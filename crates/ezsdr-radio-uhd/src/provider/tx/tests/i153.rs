@@ -254,6 +254,34 @@ fn ur_21_a_dispatch_start_whose_decision_sample_tick_leaves_the_clock_is_refused
 }
 
 #[test]
+fn ur_21_a_decision_sample_outside_the_clock_tells_no_lateness() {
+    // The same rig with a timed head: the policy decides, and nobody computed by how much the head is late (RM-11). An on-time burst is refused by the clock's range, in no milliseconds.
+    for (policy, on_time, outcome) in [
+        (LatePolicy::SendAsapAndFlag, false, Some("refused")),
+        (LatePolicy::DropAndFlag, false, Some("drop")),
+        (LatePolicy::RejectAtPlan, false, Some("plan_violation")),
+        (LatePolicy::DropAndFlag, true, None),
+    ] {
+        let (core, device, time, events, clock, mut tx, _guard) = txp_rig(None, 2_000);
+        let mut burst = txp_burst(&clock, 0, 1, false, policy);
+        burst.k = -(1_i64 << 60);
+        burst.on_time = on_time;
+        txp_give(&mut tx, burst);
+        set_clock(&core, &mut tx, Clock { origin: 2, n: i64::MAX, ..clock });
+        device_at(&core, &time, &device, 3);
+        assert!(tx.step());
+        let events = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        let told: Vec<_> =
+            events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::TIME_ERROR).map(|event| (event.payload["outcome"].as_str(), event.payload.get("late_by_ns"))).collect();
+        assert_eq!(told, outcome.map(|outcome| (Some(outcome), None)).into_iter().collect::<Vec<_>>(), "{policy:?} {on_time}: {events:?}");
+        if on_time {
+            let reasons: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["reason"].as_str().unwrap()).collect();
+            assert!(matches!(reasons[..], [reason] if reason.starts_with("UR-21: the burst time overflows the transmit clock")), "{reasons:?}");
+        }
+    }
+}
+
+#[test]
 fn ur_21_a_dispatch_bound_that_leaves_the_clock_keeps_drop_and_plan_violation_outcomes() {
     for (policy, outcome, note) in
         [(LatePolicy::DropAndFlag, "drop", "UR-21: the late policy dropped the burst"), (LatePolicy::RejectAtPlan, "plan_violation", "UR-21: the planned burst arrived late")]

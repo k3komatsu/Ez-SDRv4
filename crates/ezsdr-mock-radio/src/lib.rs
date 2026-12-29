@@ -1918,9 +1918,17 @@ impl MockRadio {
         }
     }
 
-    fn emit_late_burst(&self, k: usize, late_by: Duration, target: TimePoint, now_tx: TimePoint, outcome: ezsdr_radio::payloads::TimeErrorOutcome) -> Result<(), ModuleError> {
-        let late_by_ns = time::to_ns(self.clocks.as_ref().expect("prepared clocks"), late_by).unwrap_or(i64::MAX);
-        let payload = serde_json::to_value(ezsdr_radio::payloads::TimeErrorPayload { cause: ezsdr_radio::payloads::TimeErrorCause::Late, outcome, late_by_ns, target, resumes_at: None })
+    fn emit_late_burst(
+        &self,
+        k: usize,
+        late_by: Duration,
+        target: TimePoint,
+        now_tx: TimePoint,
+        outcome: ezsdr_radio::payloads::TimeErrorOutcome,
+        starts_at: Option<TimePoint>,
+    ) -> Result<(), ModuleError> {
+        let late_by_ns = time::to_ns(self.clocks.as_ref().expect("prepared clocks"), late_by).ok();
+        let payload = serde_json::to_value(ezsdr_radio::payloads::TimeErrorPayload { cause: ezsdr_radio::payloads::TimeErrorCause::Late, outcome, late_by_ns, target, resumes_at: None, starts_at })
             .expect("time error payload");
         self.emit_event(&self.tx[k].path, ezsdr_radio::kinds::TIME_ERROR, Severity::Error, payload, now_tx)
     }
@@ -2465,7 +2473,7 @@ impl MockRadio {
         if let Some(asked) = timeline::late_start(asked, segment.origin, segment.config.ratio).filter(|_| !lost) {
             let root = self.root.expect("prepared root");
             let origin = TimePoint::new(root, segment.origin);
-            let payload = serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { requested: TimePoint::new(root, asked), applied: origin }).expect("a payload");
+            let payload = serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { requested: TimePoint::new(root, asked), applied: Some(origin) }).expect("a payload");
             let path = self.rx[k].path.clone();
             self.emit_event(&path, ezsdr_radio::kinds::LATE_COMMAND, Severity::Warning, payload, origin)?;
         }
@@ -3125,12 +3133,12 @@ impl MockRadio {
                 send_asap_late_by = Some(late_by);
             }
             LateOutcome::Drop { late_by } => {
-                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Drop)?;
+                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Drop, None)?;
                 self.record_rejected_action("tx_burst", "MR-17: the late policy dropped the burst", now);
                 return self.end_start(id);
             }
             LateOutcome::PlanViolation { late_by } => {
-                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::PlanViolation)?;
+                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::PlanViolation, None)?;
                 self.record_rejected_action("tx_burst", "MR-17: the planned burst arrived late", now);
                 return self.end_start(id);
             }
@@ -3210,13 +3218,13 @@ impl MockRadio {
         self.settle_switches(k);
         if let Some(reason) = refusal {
             if let Some(late_by) = send_asap_late_by {
-                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Refused)?;
+                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Refused, None)?;
             }
             self.refuse_burst(id, &reason, now)?;
             return Ok(());
         }
         if let Some(late_by) = send_asap_late_by {
-            self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::SendAsap)?;
+            self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::SendAsap, Some(TimePoint::new(at.time_point.domain(), start)))?;
         }
         // MR-44: the burst is accepted; each of its channels' `gain_table` lookups is counted once, a Stop that cancels it later leaves the count.
         self.count_tx_lookups(&values);
@@ -3422,9 +3430,10 @@ impl MockRadio {
                 let payload = serde_json::to_value(ezsdr_radio::payloads::TimeErrorPayload {
                     cause: ezsdr_radio::payloads::TimeErrorCause::UnclosedBurst,
                     outcome: ezsdr_radio::payloads::TimeErrorOutcome::Refused,
-                    late_by_ns: 0,
+                    late_by_ns: None,
                     target: header.first_sample_time,
                     resumes_at: None,
+                    starts_at: None,
                 })
                 .expect("device error payload");
                 self.emit_event(&self.tx[k].path, ezsdr_radio::kinds::TIME_ERROR, Severity::Error, payload, header.first_sample_time)?;
@@ -4050,7 +4059,7 @@ impl Provider for MockRadio {
                 "",
                 ezsdr_radio::kinds::LATE_COMMAND,
                 Severity::Warning,
-                serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { requested: TimePoint::new(root, target), applied: TimePoint::new(root, sync_end) }).expect("late command payload"),
+                serde_json::to_value(ezsdr_radio::payloads::LateCommandPayload { requested: TimePoint::new(root, target), applied: None }).expect("late command payload"),
                 TimePoint::new(root, now),
             )?;
             return Err(
@@ -4238,6 +4247,22 @@ mod cancellation_tests {
         radio.end_open_segment(0, 5);
         assert!(shared.plan().segments.is_empty());
         assert_eq!(radio.instance.sections.get(&section("bursts")).cloned(), before);
+    }
+
+    #[test]
+    fn mr_24_an_unclosed_burst_tells_no_lateness() {
+        let (mut radio, _, events) = radio_with_reservations();
+        let held = radio.tx[0].book.list.held.remove(&20).unwrap();
+        radio.open_held(0, held).unwrap();
+        // The device model still holds an earlier burst open, which the tracker does not know.
+        let mut before =
+            BlockHeader::new(TimePoint::new(radio.tx[0].registered.as_ref().unwrap().domain, 0), 1, 1, Direction::Tx, ezsdr_kernel::contract::DataContractId::parse("ezsdr.stream.cf32").unwrap());
+        before.flags = BlockFlags::START_OF_BURST;
+        radio.tx[0].device.on_tx_block(&before).unwrap();
+        radio.emit_tx_until(0, 100_000, None).unwrap();
+        let events = events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0));
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!((&events[0].payload["cause"], events[0].payload.get("late_by_ns")), (&serde_json::json!("unclosed_burst"), None), "nothing was late: {events:?}");
     }
 
     #[test]

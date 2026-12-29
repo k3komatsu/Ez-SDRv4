@@ -1313,6 +1313,7 @@ fn rp2b_s13_slow_upload_is_late_at_the_claim_and_the_policy_decides() {
     assert_eq!(errors[0].time, TimePoint::new(clock.domain, (now - clock.origin).div_euclid(clock.n)), "{errors:?}");
     let late = o.core.late_by_in(o.core.root, floor.floor - target).unwrap().ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap();
     assert_eq!(errors[0].payload["late_by_ns"], json!(late));
+    assert_eq!(errors[0].payload["starts_at"], json!(TimePoint::new(clock.domain, floor.k)), "the start the claim gave it");
     assert_eq!(lock(&o.core.streams).replay.start_of(0), Some(floor.k), "the ledger follows the moved booking");
     stop_and_settle(&mut o, 0);
     // Drop: nothing is played, and the booking is out of the ledger.
@@ -2961,7 +2962,9 @@ fn rp2b_r2_a_stale_report_does_not_end_a_healthy_repeat() {
     let (first, end0) = (accepted(&o, 0)[0].tick_before, accepted(&o, 0)[0].end);
     // A report of a later drain, ticked before the repeat's first command (an earlier run's, read late).
     let drain = lock(o.core.replay_block(0)).drains() + 1;
-    lock(o.core.replay_block(0)).inject(0, TxReport { code: TxCode::TimeError, tick: Some(first - 1), channel: 0 }, drain);
+    for code in [TxCode::TimeError, TxCode::Underflow] {
+        lock(o.core.replay_block(0)).inject(0, TxReport { code, tick: Some(first - 1), channel: 0 }, drain);
+    }
     o.advance_to(end0);
     o.pass_all();
     assert_eq!(o.lease_plays().len(), 3, "the refill was made: {:?}", o.names());
@@ -3265,7 +3268,7 @@ fn rp2b_m01_the_manifest_rows_of_a_starved_repeat() {
     // A TX_UNDERFLOW of cause starved was told.
     let events = o.events(kinds::TX_UNDERFLOW);
     assert_eq!(events.len(), 1);
-    assert_eq!(payload_of(&events[0])["cause"], "starved");
+    assert_eq!((&payload_of(&events[0])["cause"], &payload_of(&events[0])["outcome"]), (&json!("starved"), &json!("ended")));
 }
 
 const STARVE_TOL_NS_TEST: i64 = super::tx::STARVE_TOL_NS;
@@ -3322,6 +3325,85 @@ fn rp2b_s10_a_late_head_after_the_issue_is_noticed_in_one_turn_and_stops_the_por
     assert_eq!(end[0]["cause"], "late_radiated");
     assert_eq!(end[0]["error_tick"].as_i64(), Some(e.max(first.tick_after)));
     assert!(end[0].get("onset").is_none());
+    assert_eq!(p["late_by_ns"].as_i64(), Some(o.core.ns(e.max(first.tick_after) - at)));
+}
+
+#[test]
+fn rm_11_a_late_head_reported_without_a_tick_tells_no_lateness() {
+    use crate::device::{TxCode, TxReport};
+    let mut o = own(small(380_000_000), &[1], &[LEN]);
+    issued_floor(&mut o, LEN);
+    o.advance_ns(1_000_000);
+    let drain = lock(o.core.replay_block(0)).drains() + 1;
+    lock(o.core.replay_block(0)).inject(0, TxReport { code: TxCode::TimeError, tick: None, channel: 0 }, drain);
+    o.pass_all();
+    let events = o.events(kinds::TIME_ERROR);
+    assert_eq!(events.len(), 1);
+    assert_eq!((&events[0].payload["outcome"], events[0].payload.get("late_by_ns")), (&json!("late_radiated"), None), "nothing was measured: {events:?}");
+    settle_all_owner(&mut o, 0);
+}
+
+/// A TIME_ERROR of `port` as the next drain would stash it.
+fn inject_late(o: &Own, port: usize, tick: Option<i64>) {
+    let mut block = lock(o.core.replay_block(0));
+    let drain = block.drains() + 1;
+    block.inject(port, crate::device::TxReport { code: crate::device::TxCode::TimeError, tick, channel: 0 }, drain);
+}
+
+#[test]
+fn ur_28d_a_time_error_before_the_repeats_start_is_not_its_lateness() {
+    // The first TIME_ERROR at or after the start is `late_radiated`; one ticked before it, though after the issue, is a raw report only and the repeat goes on.
+    for (stopped, by, late) in [(false, -1_000, false), (false, -1, false), (false, 0, true), (false, 1_000, true), (true, -1, false), (true, 0, true)] {
+        let mut o = own(small(380_000_000), &[1], &[LEN]);
+        let start = issued_floor(&mut o, LEN);
+        let (issue, end0) = (accepted(&o, 0)[0].tick_before, accepted(&o, 0)[0].end);
+        assert!(issue < start - 1_000, "the tick is this repeat's by the issue alone");
+        o.advance_to(start + MS);
+        if stopped {
+            o.stop(2, 0);
+        }
+        inject_late(&o, 0, Some(start + by));
+        o.pass_all();
+        assert_eq!(o.phase(0) == Phase::Settling, late || stopped, "{stopped} {by}");
+        if !late && !stopped {
+            o.advance_to(end0);
+            o.pass_all();
+            assert_eq!((o.phase(0), o.lease_plays().len()), (Phase::Live, 3), "{by}: the refill is made");
+            o.stop(2, 0);
+        }
+        settle_all_owner(&mut o, 0);
+        let errors = o.events(kinds::TIME_ERROR);
+        assert_eq!(errors.iter().map(|event| event.payload["late_by_ns"].as_i64()).collect::<Vec<_>>(), if late { vec![Some(o.core.ns(by))] } else { vec![] }, "{stopped} {by}: {errors:?}");
+        assert_eq!(end_row(&o, 0).get("error_tick").is_some(), late, "{stopped} {by}");
+    }
+}
+
+#[test]
+fn ur_28d_a_late_repeat_is_told_once_whatever_ticks_its_reports_have() {
+    // Two ports of one late head: the reports come in either order, one without a tick; and a tickless one is first read after a Stop.
+    for (what, running, settling, lateness) in
+        [("tickless, then ticked", Some(None), Some(Some(2_000)), None), ("ticked, then tickless", Some(Some(1_000)), Some(None), Some(1_000)), ("tickless after a Stop", None, Some(None), None)]
+    {
+        let mut o = own(small(380_000_000), &[2], &[LEN]);
+        let start = issued_floor(&mut o, LEN);
+        o.spy.withhold_underflows();
+        o.advance_to(start + MS);
+        match running {
+            Some(tick) => inject_late(&o, 0, tick.map(|by: i64| start + by)),
+            None => o.stop(2, 0),
+        }
+        o.pass_all();
+        assert_eq!(o.phase(0), Phase::Settling, "{what}");
+        if let Some(tick) = settling {
+            inject_late(&o, 1, tick.map(|by: i64| start + by));
+        }
+        settle_all_owner(&mut o, 0);
+        assert_eq!(o.phase(0), Phase::Idle, "{what}");
+        let errors = o.events(kinds::TIME_ERROR);
+        assert_eq!(errors.len(), 1, "{what}: {errors:?}");
+        assert_eq!((&errors[0].payload["outcome"], errors[0].payload["late_by_ns"].as_i64()), (&json!("late_radiated"), lateness.map(|by| o.core.ns(by))), "{what}");
+        let _ = o.fake.take_replay_unconfirmed();
+    }
 }
 
 #[test]
@@ -6640,13 +6722,13 @@ fn book_on_time(o: &mut Own, id: u64, len: usize, at: i64) {
     o.control.lock().unwrap().book(dispatched);
 }
 
-/// The `(resumes_at, late_by_ns)` of the `TIME_ERROR`s so far, each a `send_asap`.
+/// The `(starts_at, late_by_ns)` of the `TIME_ERROR`s so far, each a `send_asap`.
 fn told(o: &Own) -> Vec<(i64, i64)> {
     o.events(kinds::TIME_ERROR)
         .iter()
         .map(|e| {
             assert_eq!(e.payload["outcome"], json!("send_asap"), "{e:?}");
-            (e.payload["resumes_at"]["ticks"].as_i64().expect("the new start is told"), e.payload["late_by_ns"].as_i64().unwrap())
+            (e.payload["starts_at"]["ticks"].as_i64().expect("the new start is told"), e.payload["late_by_ns"].as_i64().unwrap())
         })
         .collect()
 }

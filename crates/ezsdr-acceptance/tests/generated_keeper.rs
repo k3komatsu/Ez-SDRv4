@@ -187,11 +187,10 @@ impl Remote {
 fn read_file(server: &mut Server, uri: &str) -> Option<Vec<u8>> {
     let handled = server.handle(Request::Read { uri: uri.to_owned() }, Vec::new());
     match (handled.reply, handled.body) {
-        (Reply::Result(Response::Read { size }), Body::File { file, len }) => {
-            assert_eq!(size, len, "{uri}");
+        (Reply::Result(Response::Read {}), Body::File { file, len }) => {
             let mut bytes = Vec::new();
             file.take(len).read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes.len() as u64, size, "{uri}");
+            assert_eq!(bytes.len() as u64, len, "{uri}");
             Some(bytes)
         }
         (Reply::Error(error), _) if matches!(error.kind, ErrorKind::NotFound) => None,

@@ -2371,6 +2371,572 @@
   "filter": "ov_10_the_alternative_with_the_documents_own_word_is_judged"
  },
  {
+  "id": "VR-A1",
+  "name": "RM-19: a band written as a list is read by position",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "bands.is_some_and(|bands| !bands.iter().all(serde_json::Value::is_object))",
+  "new": "bands.is_some_and(|_| false)",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_a_malformed_section_is_one_violation"
+ },
+ {
+  "id": "VR-A2",
+  "name": "RM-19: a section written as a list is read by position",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "!section.is_object() || bands",
+  "new": "bands",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_19_a_malformed_section_is_one_violation"
+ },
+ {
+  "id": "VR-A3",
+  "name": "UR-41: the UHD Module reads a band written as a list",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "ezsdr_radio::RfEnvelope::read(section).map_err",
+  "new": "serde_json::from_value(section.clone()).map_err",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_41_every_transmit_stream_and_a_section_that_does_not_parse_are_refused"
+ },
+ {
+  "id": "VR-A4",
+  "name": "RM-11: a late Replay head reported without a tick is 0 ns late",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": ".map(|(e, at)| self.core.ns(e.saturating_sub(at)));",
+  "new": ".map(|(e, at)| self.core.ns(e.saturating_sub(at))).or(Some(0));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_late_head_reported_without_a_tick_tells_no_lateness"
+ },
+ {
+  "id": "VR-A5",
+  "name": "RM-11: the Mock's unclosed burst is 0 ns late",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "late_by_ns: None,",
+  "new": "late_by_ns: Some(0),",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "lib",
+  "filter": "mr_24_an_unclosed_burst_tells_no_lateness"
+ },
+ {
+  "id": "VR-A6",
+  "name": "RM-11: the Mock's send_asap does not tell its start",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Some(TimePoint::new(at.time_point.domain(), start)))?;",
+  "new": "None)?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_16_s6_send_asap_moves_past_an_accepted_span"
+ },
+ {
+  "id": "VR-A7",
+  "name": "RM-11: uhd-control's send_asap does not tell its start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "time_error(TimeErrorOutcome::SendAsap, late_by, placed);",
+  "new": "let _ = placed;\n            time_error(TimeErrorOutcome::SendAsap, late_by, None);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_s6_send_asap_moves_past_an_accepted_span"
+ },
+ {
+  "id": "VR-A8",
+  "name": "RM-11: a dispatch's send_asap does not tell its start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "held.target, None, Some(held.k));",
+  "new": "held.target, None, None);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_first_dispatch_rechecks_all_late_policies"
+ },
+ {
+  "id": "VR-A9",
+  "name": "RM-11: a resumed part's send_asap does not tell its start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "Some(late_by), target, None, Some(next));",
+  "new": "Some(late_by), target, None, None);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "mt3d_a_switch_held_across_a_late_first_send_moves_to_the_resume_point_and_plays_from_there"
+ },
+ {
+  "id": "VR-A10",
+  "name": "RM-14: an on-time repeat's new start is told as a resume",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "held.target, None, Some(start));",
+  "new": "held.target, Some(start), None);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_14_an_on_time_repeat_late_at_dispatch_starts_a_whole_number_of_periods_after_its_instant"
+ },
+ {
+  "id": "VR-A11",
+  "name": "MR-11: a refused early start tells an instant it was applied",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "requested: TimePoint::new(root, target), applied: None }",
+  "new": "requested: TimePoint::new(root, target), applied: Some(TimePoint::new(root, sync_end)) }",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_11_start_cases"
+ },
+ {
+  "id": "VR-A12",
+  "name": "UR-15: a refused early start tells an instant it was applied",
+  "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
+  "old": "requested: core.at(t0), applied: None }",
+  "new": "requested: core.at(t0), applied: Some(core.at(t0)) }",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "ur_15_start_cases"
+ },
+ {
+  "id": "VR-A13",
+  "name": "UR-17: a missed start past its bound tells a restart",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.late_command(missed, None, time);\n                    }\n                    self.tell_late(true)",
+  "new": "self.late_command(missed, Some(self.core.at(restart)), time);\n                    }\n                    self.tell_late(true)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx1_ur_17_a_late_bounded_start_past_its_bound_makes_no_restart"
+ },
+ {
+  "id": "VR-A14",
+  "name": "UR-17: a refused restart is told as applied",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "matches!(result, Some(Ok(()))).then(",
+  "new": "true.then(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_44_a_refused_restart_is_the_segment_s_last"
+ },
+ {
+  "id": "VR-A16",
+  "name": "RM-11: a Replay record that is not issued again tells a start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "applied: issued.then(",
+  "new": "applied: true.then(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rx4_b04_no_common_interval"
+ },
+ {
+  "id": "VR-A17",
+  "name": "UR-28: an underflow report that ended nothing says ended",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "None => TxUnderflowOutcome::Unknown,",
+  "new": "None => TxUnderflowOutcome::Ended,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_told_end_marks_the_open_device_burst_only_and_a_report_is_silent_only_for_told_ones"
+ },
+ {
+  "id": "VR-A18",
+  "name": "RM-11: a report's plan is told as an end",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "Some(_) => TxUnderflowOutcome::Resumes,",
+  "new": "Some(_) => TxUnderflowOutcome::Ended,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_told_end_marks_the_open_device_burst_only_and_a_report_is_silent_only_for_told_ones"
+ },
+ {
+  "id": "VR-A19",
+  "name": "RM-11: the pause of a repeat is told as its end",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "self.underflow(cause, resumes_at.is_none(), resumes_at,",
+  "new": "self.underflow(cause, true, resumes_at,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_a_repeat_paused_at_its_expiry_tells_the_pause_when_the_streamer_reopens"
+ },
+ {
+  "id": "VR-A20",
+  "name": "RM-11: a starved Replay repeat's end is told as unknown",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "outcome: TxUnderflowOutcome::Ended,",
+  "new": "outcome: TxUnderflowOutcome::Unknown,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_m01_the_manifest_rows_of_a_starved_repeat"
+ },
+ {
+  "id": "VR-A21",
+  "name": "EA-16f: an underflow without a resume is told as an end",
+  "file": "python/ezsdr/session.py",
+  "old": "if outcome == \"ended\":\n",
+  "new": "if resumes is None:\n",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "VR-A22",
+  "name": "EA-16f: an interval that runs backwards is named",
+  "file": "python/ezsdr/session.py",
+  "old": "passed = when.before(resumes, event[\"time\"])",
+  "new": "passed = False",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "VR-A23",
+  "name": "EA-16f: a late start's text reads resumes_at",
+  "file": "python/ezsdr/session.py",
+  "old": "at = payload.get(\"starts_at\")",
+  "new": "at = payload.get(\"resumes_at\")",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "VR-A24",
+  "name": "EA-16f: a receive start that did not start raises KeyError",
+  "file": "python/ezsdr/session.py",
+  "old": "payload[\"requested\"], payload.get(\"applied\")",
+  "new": "payload[\"requested\"], payload[\"applied\"]",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "VRS-1",
+  "name": "a body on the first hello is swallowed again",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "Request::Hello { .. } if !body.is_empty() =>",
+  "new": "Request::Hello { .. } if body.len() == usize::MAX =>",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_04_a_body_on_hello_is_refused_like_any_other"
+ },
+ {
+  "id": "VRS-2",
+  "name": "a waited reply writes a null index",
+  "file": "crates/ezsdr-server/src/protocol.rs",
+  "old": "/// Its index; absent when no event came.\n        #[serde(default, skip_serializing_if = \"Option::is_none\")]",
+  "new": "/// Its index; absent when no event came.\n        #[serde(default)]",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_04_an_optional_reply_member_with_no_value_is_left_out"
+ },
+ {
+  "id": "VRS-3",
+  "name": "a finished reply writes a null path",
+  "file": "crates/ezsdr-server/src/protocol.rs",
+  "old": "#[serde(default, skip_serializing_if = \"Option::is_none\")]\n        path: Option<String>,\n    },\n}",
+  "new": "#[serde(default)]\n        path: Option<String>,\n    },\n}",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_04_an_optional_reply_member_with_no_value_is_left_out"
+ },
+ {
+  "id": "VRS-4",
+  "name": "a capture wait indexes an absent `index`",
+  "file": "python/ezsdr/session.py",
+  "old": "if result.get(\"index\") is None:\n",
+  "new": "if result[\"index\"] is None:\n",
+  "python": "test_cancel.TimeoutCancels.test_ea_4_a_capture_wait_reply_without_index_is_a_timeout"
+ },
+ {
+  "id": "VRS-5",
+  "name": "wait_for indexes an absent `index`",
+  "file": "python/ezsdr/session.py",
+  "old": "index, event = result.get(\"index\"), result.get(\"event\")",
+  "new": "index, event = result[\"index\"], result.get(\"event\")",
+  "python": "test_run.RunRequests.test_ea_4_a_reply_member_left_out_is_read_as_null"
+ },
+ {
+  "id": "VRS-6",
+  "name": "run_child indexes an absent `path`",
+  "file": "python/ezsdr/session.py",
+  "old": "result[\"manifest\"], result.get(\"path\"))\n",
+  "new": "result[\"manifest\"], result[\"path\"])\n",
+  "python": "test_run.RunRequests.test_ea_4_a_reply_member_left_out_is_read_as_null"
+ },
+ {
+  "id": "VRS-7",
+  "name": "finish indexes an absent `path`",
+  "file": "python/ezsdr/session.py",
+  "old": "manifest_path=result.get(\"path\"))",
+  "new": "manifest_path=result[\"path\"])",
+  "python": "test_run.RunRequests.test_ea_4_a_reply_member_left_out_is_read_as_null"
+ },
+ {
+  "id": "VRS-8",
+  "name": "the next event index is a platform-width integer",
+  "file": "crates/ezsdr-server/src/protocol.rs",
+  "old": "#[schemars(with = \"u64\")]\n        next: usize,",
+  "new": "next: usize,",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_06_the_schema_has_no_platform_width"
+ },
+ {
+  "id": "VRS-10",
+  "name": "the schema takes any coupling gain",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "    #[schemars(range(min = -400.0, max = 400.0))]\n    pub gain_db",
+  "new": "    pub gain_db",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_12_the_schemas_state_the_bounds_the_readers_enforce"
+ },
+ {
+  "id": "VRS-11",
+  "name": "the schema takes any delay",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "    #[schemars(range(max = MAX_DELAY_NS))]\n",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_12_the_schemas_state_the_bounds_the_readers_enforce"
+ },
+ {
+  "id": "VRS-12",
+  "name": "the schema takes any noise level",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "\"format\": \"double\", \"minimum\": -400.0, \"maximum\": 100.0}",
+  "new": "\"format\": \"double\"}",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_12_the_schemas_state_the_bounds_the_readers_enforce"
+ },
+ {
+  "id": "VRS-13",
+  "name": "the schema takes any fault instant",
+  "file": "crates/ezsdr-sim/src/lib.rs",
+  "old": "    #[schemars(range(max = 1_u64 << 62))]\n",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_vocabulary",
+  "filter": "se_12_the_schemas_state_the_bounds_the_readers_enforce"
+ },
+ {
+  "id": "VRS-14",
+  "name": "the schema takes an undotted front end model",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "\"description\": \"A server-registered RF front end and its parameters (CH-13, CH-14).\",\n            \"properties\": {\n                \"model\": {\"pattern\": MODEL_PATTERN, \"type\": \"string\"},",
+  "new": "\"description\": \"A server-registered RF front end and its parameters (CH-13, CH-14).\",\n            \"properties\": {\n                \"model\": {\"type\": \"string\"},",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_schema_open_branches_take_what_stage_table_registers"
+ },
+ {
+  "id": "VRS-15",
+  "name": "the schema takes a stage version `-`",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "\"description\": \"A server-registered stage and its parameters (CH-13).\",\n                    \"properties\": {\n                        \"model\": {\"pattern\": MODEL_PATTERN, \"type\": \"string\"},\n                        \"version\": {\"not\": {\"const\": \"-\"}, \"pattern\": VERSION_PATTERN, \"type\": \"string\"}",
+  "new": "\"description\": \"A server-registered stage and its parameters (CH-13).\",\n                    \"properties\": {\n                        \"model\": {\"pattern\": MODEL_PATTERN, \"type\": \"string\"},\n                        \"version\": {\"pattern\": VERSION_PATTERN, \"type\": \"string\"}",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_schema_open_branches_take_what_stage_table_registers"
+ },
+ {
+  "id": "VRS-16",
+  "name": "the schema takes a gain table without points",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "                            \"minItems\": 1,\n",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_schema_open_branches_take_what_stage_table_registers"
+ },
+ {
+  "id": "VR-A25",
+  "name": "RM-25: a late-booked start tells no origin",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.late_command(asked, Some(origin), origin);",
+  "new": "self.late_command(asked, None, origin);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_25_a_missed_start_past_its_bound_tells_the_late_start_before_it_ends"
+ },
+ {
+  "id": "VR-A45",
+  "name": "UR-17: a second late command off the clock refuses the restart again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "Err(_) if refused =>",
+  "new": "Err(_) if refused && stream.start == i64::MIN =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_restart_that_leaves_the_clock_is_told_without_an_instant"
+ },
+ {
+  "id": "VR-A26",
+  "name": "UR-17: a restart that does not fit the clock tells no missed start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "self.late_command(missed, None, time);\n                        self.refuse_restart(",
+  "new": "let _ = (missed, time);\n                        self.refuse_restart(",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_restart_that_leaves_the_clock_is_told_without_an_instant"
+ },
+ {
+  "id": "VR-A27",
+  "name": "RM-44: a late command past the bound tells a refused restart's missed start again",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "if !refused {\n                        self.late_command(missed, None, time);\n                    }\n                    self.tell_late(true)",
+  "new": "if true {\n                        self.late_command(missed, None, time);\n                    }\n                    self.tell_late(true)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_44_a_refused_restart_is_the_segment_s_last"
+ },
+ {
+  "id": "VR-A28",
+  "name": "UR-17: a refused restart tells no LATE_COMMAND",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "if !lost {",
+  "new": "if !lost && matches!(result, Some(Ok(()))) {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_44_a_refused_restart_is_the_segment_s_last"
+ },
+ {
+  "id": "VR-A29",
+  "name": "UR-17: a restart lost in its call tells a missed start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "|| result.as_ref().is_none_or(|started| started.as_ref().is_err_and(|error| error.lost));",
+  "new": "|| result.is_none();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_restart_the_device_is_lost_in_tells_no_late_command"
+ },
+ {
+  "id": "VR-A30",
+  "name": "UR-17: a loss before the restart's gate tells a missed start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "if !lost {",
+  "new": "if !lost || result.is_none() {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_restart_the_device_is_lost_in_tells_no_late_command"
+ },
+ {
+  "id": "VR-A31",
+  "name": "UR-17: a loss in the second issue's call tells a missed start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "&mut issued)?;\n        core.probe(\"rx_replay_before_late_command\", None);\n        if core.is_lost() {\n            return Ok(broken);\n        }",
+  "new": "&mut issued).unwrap_or(true);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_loss_in_the_second_issue_tells_no_late_command"
+ },
+ {
+  "id": "VR-A32",
+  "name": "UR-17: a loss another owner publishes in the second issue tells a missed start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": "if core.is_lost() {\n            return Ok(broken);",
+  "new": "if false {\n            return Ok(broken);",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_17_a_loss_in_the_second_issue_tells_no_late_command"
+ },
+ {
+  "id": "VR-A33",
+  "name": "UR-28d: an error before the repeat's start is its lateness",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "start.is_none_or(|start| tick >= start)",
+  "new": "start.is_none_or(|_| true)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_28d_a_time_error_before_the_repeats_start_is_not_its_lateness"
+ },
+ {
+  "id": "VR-A34",
+  "name": "UR-28d: an error at the repeat's start is not its lateness",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "start.is_none_or(|start| tick >= start)",
+  "new": "start.is_none_or(|start| tick > start)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_28d_a_time_error_before_the_repeats_start_is_not_its_lateness"
+ },
+ {
+  "id": "VR-A35",
+  "name": "UR-28d: every port's late report is told",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "if !told {",
+  "new": "let _ = told;\n                        if true {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_28d_a_late_repeat_is_told_once_whatever_ticks_its_reports_have"
+ },
+ {
+  "id": "VR-A36",
+  "name": "UR-28d: a tickless late report read after a Stop is dropped",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "stashed.report.code == TxCode::TimeError && self.own_report(&stashed) =>",
+  "new": "stashed.report.code == TxCode::TimeError && tick.is_some() && self.own_report(&stashed) =>",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_28d_a_late_repeat_is_told_once_whatever_ticks_its_reports_have"
+ },
+ {
+  "id": "VR-A37",
+  "name": "UR-28d: a late repeat's settlement forgets it was told",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "told_late: cause == Cause::LateRadiated,",
+  "new": "told_late: false,",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_28d_a_late_repeat_is_told_once_whatever_ticks_its_reports_have"
+ },
+ {
+  "id": "VR-A38",
+  "name": "UR-28d: a late head read after a Stop leaves the record's start",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
+  "old": "settle.late = settle.late.or(tick);",
+  "new": "let _ = &settle.late;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rp2b_k17_a_stop_read_before_a_late_heads_time_error_still_tells_it_and_counts_from_the_error"
+ },
+ {
+  "id": "VR-A39",
+  "name": "RM-11: an underflow says resumes without an instant",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "let resumes_at = self.point(resumes_at);\n        let outcome = match resumes_at {",
+  "new": "let planned = resumes_at;\n        let resumes_at = self.point(planned);\n        let outcome = match planned {",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_11_an_underflow_read_after_its_clock_ended_plans_no_resume"
+ },
+ {
+  "id": "VR-A40",
+  "name": "RM-11: a head whose decision sample leaves the clock tells the stand-in",
+  "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
+  "old": "now.map(|_| late_by)",
+  "new": "Some(late_by)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "ur_21_a_decision_sample_outside_the_clock_tells_no_lateness"
+ },
+ {
+  "id": "VR-A41",
+  "name": "EA-16f: an order of two instants does not list the clocks",
+  "file": "python/ezsdr/session.py",
+  "old": "first, second = self._ticks(a), self._ticks(b)",
+  "new": "first, second = (_root_ticks(point, self.root, self.clocks) for point in (a, b))",
+  "python": "test_telling.Texts.test_ea_16c_an_order_across_clocks_lists_the_clocks_too"
+ },
+ {
+  "id": "VR-A42",
+  "name": "EA-16f: late_at_device says the burst was not sent",
+  "file": "python/ezsdr/session.py",
+  "old": "elif outcome == \"late_at_device\":",
+  "new": "elif outcome == \"-\":",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "VR-A43",
+  "name": "EA-16f: late_radiated says to send again",
+  "file": "python/ezsdr/session.py",
+  "old": "elif outcome == \"late_radiated\":",
+  "new": "elif outcome == \"-\":",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "VR-A44",
+  "name": "EA-16f: one asked instant with two answers is one warning",
+  "file": "python/ezsdr/session.py",
+  "old": "(str(requested), str(applied)))",
+  "new": "str(requested))",
+  "python": "test_telling.Texts.test_ea_16c_a_late_start_and_a_device_miss_are_told_apart"
+ },
+ {
   "id": "SPR-1",
   "name": "RunResult.capture ignores its index",
   "file": "python/ezsdr/session.py",
@@ -7193,8 +7759,8 @@
   "id": "P667",
   "name": "a moved send_asap burst is not reported late twice (UR-21)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-   "old": "        if held.open.late.is_none() {\n            self.time_error(TimeErrorOutcome::SendAsap, late_by, held.target);\n        }",
-   "new": "        self.time_error(TimeErrorOutcome::SendAsap, late_by, held.target);",
+   "old": "        if held.open.late.is_none() {\n            self.time_error_at(TimeErrorOutcome::SendAsap, Some(late_by), held.target, None, Some(held.k));\n        }",
+   "new": "        self.time_error_at(TimeErrorOutcome::SendAsap, Some(late_by), held.target, None, Some(held.k));",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_21_a_send_asap_judged_again_at_dispatch_is_not_reported_again"
@@ -13609,8 +14175,8 @@
     "id": "N47S4-44",
     "name": "a burst dropped at booking still counts as booked (RM-21, P4)",
     "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-    "old": "Err(Early::Dropped(outcome, late_by, reason)) => { time_error(outcome, late_by);",
-    "new": "Err(Early::Dropped(outcome, late_by, reason)) => { time_error(outcome, late_by); lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, k)).book.record.book(Some(i64::MAX));",
+    "old": "Err(Early::Dropped(outcome, late_by, reason)) => { time_error(outcome, late_by, None);",
+    "new": "Err(Early::Dropped(outcome, late_by, reason)) => { time_error(outcome, late_by, None); lock(&self.core.streams).stream_mut(stream_key(Dir::Tx, k)).book.record.book(Some(i64::MAX));",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_a_burst_dropped_at_booking_is_not_booked"
@@ -14267,7 +14833,7 @@
     "id": "N47S5-31",
     "name": "5b-3: UHD's dispatch-time move takes no collision check (RM-14, UR-21, Sol 3)",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "Err((MoveRefusal::Overlap, refusal)) => {\n                        self.refuse(&held, refusal, late_by, \"UR-21: the moved start overlaps an accepted booking\");\n                        None\n                    }",
+    "old": "Err((MoveRefusal::Overlap, refusal)) => {\n                        self.refuse(&held, refusal, Some(late_by), \"UR-21: the moved start overlaps an accepted booking\");\n                        None\n                    }",
     "new": "Err((MoveRefusal::Overlap, _refusal)) => {\n                        held.k = start;\n                        self.report_send_asap(&held, late_by);\n                        held.open.late = Some(late);\n                        held.open.requested_target = held.open.requested_target.or(Some(held.target));\n                        Some(held)\n                    }",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
@@ -14427,8 +14993,8 @@
     "id": "N47S5-61",
     "name": "5c (D24): a late joined burst that cannot move is refused, not sent",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "Err((MoveRefusal::Overlap, refusal)) => {\n                        self.refuse(&held, refusal, late_by, \"UR-21: the moved start overlaps an accepted booking\");\n                        None\n                    }",
-    "new": "Err((MoveRefusal::Overlap, refusal)) => {\n                        self.refuse(&held, refusal, late_by, \"UR-21: the moved start overlaps an accepted booking\");\n                        Some(held)\n                    }",
+    "old": "Err((MoveRefusal::Overlap, refusal)) => {\n                        self.refuse(&held, refusal, Some(late_by), \"UR-21: the moved start overlaps an accepted booking\");\n                        None\n                    }",
+    "new": "Err((MoveRefusal::Overlap, refusal)) => {\n                        self.refuse(&held, refusal, Some(late_by), \"UR-21: the moved start overlaps an accepted booking\");\n                        Some(held)\n                    }",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
     "filter": "ur_21_a_late_joined_burst_cannot_move_and_is_refused"
@@ -14911,7 +15477,7 @@
     "test_bin": "mock_radio",
     "filter": "mr_16_untimed_repeat_on_a_playing_stream_is_refused_without_time_error",
     "old": "if let Some(reason) = refusal {",
-    "new": "if let Some(reason) = refusal { if untimed { self.emit_late_burst(k, Duration::new(ClockDomainId::HOST_MONOTONIC, 0), at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Refused)?; }"
+    "new": "if let Some(reason) = refusal { if untimed { self.emit_late_burst(k, Duration::new(ClockDomainId::HOST_MONOTONIC, 0), at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Refused, None)?; }"
   },
   {
     "id": "N47S5-117",
@@ -24874,8 +25440,8 @@
   "id": "MT3D-29",
   "name": "a stale Underflow's event is suppressed (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "self.underflow(cause, resumes_at, time);",
-  "new": "if dropped != Dropped::Nothing { self.underflow(cause, resumes_at, time); }",
+  "old": "self.underflow(cause, dropped == Dropped::Ended, resumes_at, time);",
+  "new": "if dropped != Dropped::Nothing { self.underflow(cause, dropped == Dropped::Ended, resumes_at, time); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_stale_report_of_the_dropped_burst_does_not_drop_the_resumed_part"
@@ -25084,7 +25650,7 @@
   "id": "MT3D-50",
   "name": "a part that starts later than planned is not told (UR-22, V17, V18)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "self.time_error(TimeErrorOutcome::SendAsap, late_by, target);",
+  "old": "self.time_error_at(TimeErrorOutcome::SendAsap, Some(late_by), target, None, Some(next));",
   "new": "let _ = (late_by, target);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -25275,7 +25841,7 @@
   "name": "a missed resume point that does not fit the clock does not end the repeat (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
   "old": "return self.end_unfit(\"UR-22: the resume point does not fit the clock; burst not resumed\");\n            };",
-  "new": "self.underflow(TxUnderflowCause::Starved, None, self.core.event_time(self.sample_clock, self.core.now()));\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                return true;\n            };",
+  "new": "self.underflow(TxUnderflowCause::Starved, true, None, self.core.event_time(self.sample_clock, self.core.now()));\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the resume point does not fit the clock; burst not resumed\" }));\n                return true;\n            };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repeat_with_a_note"
@@ -25285,7 +25851,7 @@
   "name": "a switch boundary that does not fit the clock does not end the repeat (UR-22)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
   "old": "return self.end_unfit(\"UR-22: the switch's boundary does not fit the clock; burst not resumed\");\n        };",
-  "new": "self.underflow(TxUnderflowCause::Starved, None, self.core.event_time(self.sample_clock, self.core.now()));\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the switch's boundary does not fit the clock; burst not resumed\" }));\n                return true;\n        };",
+  "new": "self.underflow(TxUnderflowCause::Starved, true, None, self.core.event_time(self.sample_clock, self.core.now()));\n                self.core.reject_note(json!({ \"kind\": \"tx_burst\", \"reason\": \"UR-22: the switch's boundary does not fit the clock; burst not resumed\" }));\n                return true;\n        };",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_resume_point_or_a_switch_boundary_the_clock_cannot_hold_ends_the_repeat_with_a_note"
@@ -26514,8 +27080,8 @@
   "id": "N106-40",
   "name": "the Kernel bursts a dropped device burst joined do not carry its resume's plan (UR-28, #106)",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "for target in reached.targets { self.time_error_resuming(TimeErrorOutcome::LateAtDevice, Duration::new(ClockDomainId::HOST_MONOTONIC, late_by_ns), target, resumes_at); }",
-  "new": "for (n, target) in reached.targets.into_iter().enumerate() { self.time_error_resuming(TimeErrorOutcome::LateAtDevice, Duration::new(ClockDomainId::HOST_MONOTONIC, late_by_ns), target, resumes_at.filter(|_| n == 0)); }",
+  "old": "for target in reached.targets { self.time_error_at(TimeErrorOutcome::LateAtDevice, Some(Duration::new(ClockDomainId::HOST_MONOTONIC, late_by_ns)), target, resumes_at, None); }",
+  "new": "for (n, target) in reached.targets.into_iter().enumerate() { self.time_error_at(TimeErrorOutcome::LateAtDevice, Some(Duration::new(ClockDomainId::HOST_MONOTONIC, late_by_ns)), target, resumes_at.filter(|_| n == 0), None); }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "mt3d_a_switch_that_joins_a_resumed_part_is_named_with_it"
@@ -38008,10 +38574,10 @@
  },
  {
   "id": "N73S3-05",
-  "name": "EA-13a: the reply names no size for a capture in memory",
+  "name": "EA-13a: the reply of a capture in memory carries no body",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "Response::Read { size: taken.len() }",
-  "new": "Response::Read { size: 0 }",
+  "old": "Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read {}), body: Body::Held(taken), exit: false },",
+  "new": "Take::Bytes(taken) => { drop(taken); Handled { reply: Reply::Result(Response::Read {}), body: Body::Bytes(Vec::new()), exit: false } }",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_13_a_capture_in_memory_is_read_once"
@@ -38052,8 +38618,8 @@
   "id": "N73S3-09",
   "name": "EA-13a: the capture is copied and its chunks returned before the body is written",
   "file": "crates/ezsdr-server/src/lib.rs",
-  "old": "Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read { size: taken.len() }), body: Body::Held(taken), exit: false },",
-  "new": "Take::Bytes(taken) => { let mut copy = Vec::new(); taken.write_to(&mut copy).unwrap(); let size = copy.len() as u64; drop(taken); Handled { reply: Reply::Result(Response::Read { size }), body: Body::Bytes(copy), exit: false } }",
+  "old": "Take::Bytes(taken) => Handled { reply: Reply::Result(Response::Read {}), body: Body::Held(taken), exit: false },",
+  "new": "Take::Bytes(taken) => { let mut copy = Vec::new(); taken.write_to(&mut copy).unwrap(); drop(taken); Handled { reply: Reply::Result(Response::Read {}), body: Body::Bytes(copy), exit: false } }",
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_13_a_full_cap_body_in_hand_neither_blocks_the_run_nor_is_reused"
@@ -46512,8 +47078,8 @@
   "id": "P10F4-1",
   "name": "EA-17f: a timed-out request is not cancelled",
   "file": "python/ezsdr/session.py",
-  "old": "            if result[\"index\"] is None:\n                return self._cancel(handle, start, timeout)",
-  "new": "            if result[\"index\"] is None:\n                handle._timed_out = timeout\n                return None, True",
+  "old": "            if result.get(\"index\") is None:\n                return self._cancel(handle, start, timeout)",
+  "new": "            if result.get(\"index\") is None:\n                handle._timed_out = timeout\n                return None, True",
   "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_never_started_is_cancelled_and_has_no_artifact"
  },
  {
@@ -50959,8 +51525,8 @@
   "id": "RP2B-168",
   "name": "8c-2b-3b fix: a report stashed before the repeat's first drain ends it",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "ends_port(stashed.report.code) && stashed.drain > since_drain &&",
-  "new": "ends_port(stashed.report.code) &&",
+  "old": "stashed.drain > since_drain && stashed.report.tick",
+  "new": "let _ = since_drain;\n        stashed.report.tick",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_r2_"
@@ -50969,8 +51535,8 @@
   "id": "RP2B-169",
   "name": "8c-2b-3b fix: a report ticked before the repeat's first command ends it",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "stashed.report.tick.is_none_or(|tick| tick >= since_tick)",
-  "new": "true",
+  "old": "tick >= since_tick && start",
+  "new": "tick >= since_tick.min(i64::MIN) && start",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rp2b_r2_"
@@ -55556,8 +56122,8 @@
   "id": "Q10D-09",
   "name": "8c-3 3a: the slot's late tick of a late head read in the settlement is dropped",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": "self.mirror_settle();\n                        self.tell_ending(Cause::LateRadiated, tick, tick, false);",
-  "new": "self.tell_ending(Cause::LateRadiated, tick, tick, false);",
+  "old": "self.mirror_settle();\n                        if !told",
+  "new": "if !told",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "q10d_06"
@@ -55940,7 +56506,7 @@
     "id": "I153-11",
     "name": "#153 (UR-21): a timed SendAsap clock refusal emits COMMAND_REJECTED only (no TIME_ERROR refused)",
     "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-    "old": "Err((MoveRefusal::ClockRange(tick), refusal)) => {\n                        self.refuse(&held, refusal, late_by, &clock_range_reason(tick));\n                        None\n                    }",
+    "old": "Err((MoveRefusal::ClockRange(tick), refusal)) => {\n                        self.refuse(&held, refusal, Some(late_by), &clock_range_reason(tick));\n                        None\n                    }",
     "new": "Err((MoveRefusal::ClockRange(tick), refusal)) => {\n                        self.core.tell_refusal(refusal, &clock_range_reason(tick));\n                        None\n                    }",
     "crate": "ezsdr-radio-uhd",
     "test_bin": "lib",
@@ -66794,8 +67360,8 @@
   "id": "LR09",
   "name": "RM-14: only an on-time repeat's first dispatch move is told",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "if held.on_time {\n                            self.time_error_resuming",
-  "new": "if false {\n                            self.time_error_resuming",
+  "old": "if held.on_time {\n                            self.time_error_at",
+  "new": "if false {\n                            self.time_error_at",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_14_an_on_time_repeat_late_at_dispatch_starts_a_whole_number_of_periods_after_its_instant"
@@ -66822,10 +67388,10 @@
  },
  {
   "id": "LR12",
-  "name": "RM-11: an on-time Replay move does not say the new start",
+  "name": "RM-11: a Replay move at the claim does not say the new start",
   "file": "crates/ezsdr-radio-uhd/src/provider/replay/tx.rs",
-  "old": ".filter(|_| active.held.on_time)",
-  "new": ".filter(|_| false)",
+  "old": "let starts_at = self.clock.map(",
+  "new": "let starts_at = self.clock.filter(|_| false).map(",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_14_an_on_time_replay_repeat_late_at_the_claim_waits_for_the_new_issue_edge_on_its_lattice"
@@ -67390,7 +67956,7 @@
   "id": "TL39",
   "name": "UR-22: a resume point past the clock ends the repeat silently",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "fn end_unfit(&mut self, reason: &str) -> bool {\n        self.underflow(TxUnderflowCause::Starved, None, self.core.event_time(self.sample_clock, self.core.now()));\n",
+  "old": "fn end_unfit(&mut self, reason: &str) -> bool {\n        self.underflow(TxUnderflowCause::Starved, true, None, self.core.event_time(self.sample_clock, self.core.now()));\n",
   "new": "fn end_unfit(&mut self, reason: &str) -> bool {\n",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -68056,7 +68622,7 @@
  "id": "LS12",
  "name": "EA-16f: a late start and a device miss are one warning",
  "file": "python/ezsdr/session.py",
- "old": "str(requested))\n",
+ "old": "(str(requested), str(applied)))\n",
  "new": "None)\n",
  "python": "test_telling.Texts.test_ea_16c_a_late_start_and_a_device_miss_are_told_apart"
 },
@@ -68646,8 +69212,8 @@
   "id": "N44-2c-14",
   "name": "RM-44: the booking's refusal bypasses the answer",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "ezsdr_radio::payloads::TimeErrorOutcome::Refused)?; } self.refuse_burst(id, &reason, now)?;",
-  "new": "ezsdr_radio::payloads::TimeErrorOutcome::Refused)?; } self.reject_action_at(Some(id), \"tx_burst\", &reason, now)?;",
+  "old": "ezsdr_radio::payloads::TimeErrorOutcome::Refused, None)?; } self.refuse_burst(id, &reason, now)?;",
+  "new": "ezsdr_radio::payloads::TimeErrorOutcome::Refused, None)?; } self.reject_action_at(Some(id), \"tx_burst\", &reason, now)?;",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_44_every_refusal_is_answered"
@@ -69067,7 +69633,7 @@
   "name": "RM-14: MockRadio tells a late marked send by a TIME_ERROR too",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
   "old": "LateOutcome::SendAsap { late_by } | LateOutcome::Drop { late_by } if on_time => {\n                let late_ns",
-  "new": "LateOutcome::SendAsap { late_by } | LateOutcome::Drop { late_by } if on_time => {\n                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Drop)?;\n                let late_ns",
+  "new": "LateOutcome::SendAsap { late_by } | LateOutcome::Drop { late_by } if on_time => {\n                self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::Drop, None)?;\n                let late_ns",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_14_a_late_send_with_the_mark_is_refused"
@@ -69077,7 +69643,7 @@
   "name": "RM-14: the UHD Module tells a refusal at receipt by a TIME_ERROR too",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
   "old": "Err(Early::Reject(reason)) => return reject(&reason),",
-  "new": "Err(Early::Reject(reason)) => { time_error(TimeErrorOutcome::Drop, Duration::new(ClockDomainId::HOST_MONOTONIC, 1)); return reject(&reason) }",
+  "new": "Err(Early::Reject(reason)) => { time_error(TimeErrorOutcome::Drop, Duration::new(ClockDomainId::HOST_MONOTONIC, 1), None); return reject(&reason) }",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_14_a_late_send_with_the_mark_is_refused"
@@ -69086,8 +69652,8 @@
   "id": "N44-2d-10",
   "name": "RM-14: the UHD Module tells a late marked send at dispatch by a TIME_ERROR too",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "self.core.tell_refusal(refusal, &ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX)));",
-  "new": "self.time_error(TimeErrorOutcome::Drop, late_by, _held.target);\n                    self.core.tell_refusal(refusal, &ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX)));",
+  "old": "self.core.tell_refusal(refusal, &reason);\n                    return None;",
+  "new": "self.time_error(TimeErrorOutcome::Drop, known(late_by), _held.target);\n                    self.core.tell_refusal(refusal, &reason);\n                    return None;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_14_a_late_send_with_the_mark_is_refused"
@@ -69186,8 +69752,8 @@
   "id": "N44-2d-11",
   "name": "RM-14: the UHD Module's dispatch refusal names no Action",
   "file": "crates/ezsdr-radio-uhd/src/provider/tx.rs",
-  "old": "self.core.tell_refusal(refusal, &ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX)));",
-  "new": "let _ = refusal;\n                    self.core.command_rejected(None, \"tx_burst\", &ezsdr_radio::staging::on_time_refusal(late_by.ticks_in(ClockDomainId::HOST_MONOTONIC).unwrap_or(i64::MAX)));",
+  "old": "self.core.tell_refusal(refusal, &reason);\n                    return None;",
+  "new": "let _ = refusal;\n                    self.core.command_rejected(None, \"tx_burst\", &reason);\n                    return None;",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_14_a_late_send_with_the_mark_is_refused"
@@ -69606,7 +70172,7 @@
   "id": "N44-3a-35",
   "name": "RM-44: a late command after a refused restart restarts again",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "if matches!(stream.progress, Progress::RestartRefused) {\n                        self.core.refusal_row",
+  "old": "if refused {\n                        self.core.refusal_row",
   "new": "if false {\n                        self.core.refusal_row",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -69898,8 +70464,8 @@
   "id": "N44-3a-44",
   "name": "UR-17: a late command after a refused restart leaves no row",
   "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
-  "old": "self.core.refusal_row(\"command\", \"UR-17: a late command after a refused restart\");",
-  "new": "{}",
+  "old": "if refused {\n                        self.core.refusal_row(\"command\", \"UR-17: a late command after a refused restart\");",
+  "new": "if refused {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_44_a_refused_restart_is_the_segment_s_last"
@@ -70994,8 +71560,8 @@
   "id": "N44-F-11",
   "name": "EA-16c: the text of a late start replaces the Session's starts",
   "file": "python/ezsdr/session.py",
-  "old": "late = f\"starts at {when.seconds(resumes)}\"",
-  "new": "starts = late = f\"starts at {when.seconds(resumes)}\"",
+  "old": "start = \"as soon as it can\" if at is None",
+  "new": "starts = start = \"as soon as it can\" if at is None",
   "python": "test_telling.Answers.test_ea_16c_a_refused_start_claims_no_more_than_its_answer"
  },
  {

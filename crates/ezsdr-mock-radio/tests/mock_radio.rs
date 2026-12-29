@@ -1046,6 +1046,7 @@ fn mr_11_start_cases() {
     let late = early.iter().find(|event| event.kind.as_str() == ezsdr_radio::kinds::LATE_COMMAND).unwrap();
     assert_eq!(late.source, node_src("mock"));
     assert_eq!(late.time, TimePoint::new(ROOT, 0));
+    assert_eq!(late.payload, serde_json::json!({ "requested": TimePoint::new(ROOT, 1_999_999_999) }), "nothing starts, so no instant is told");
     harness.mock.start(Some(TimePoint::new(ROOT, 2_000_000_000))).unwrap();
     // RM-25: the receive segment begins at T0, its SampleClock registered at its first block,
     // published once its last sample, at 2 ms, has passed.
@@ -1613,6 +1614,7 @@ fn mr_16_s6_send_asap_moves_past_an_accepted_span() {
     assert_eq!(moved.len(), 1, "{events:?}");
     assert_eq!(moved[0].payload["outcome"], "send_asap");
     assert_eq!(moved[0].payload["target"]["ticks"], 2_001_000, "the requested target is reported, not the moved start");
+    assert_eq!(moved[0].payload["starts_at"], serde_json::json!(TimePoint::new(domain, 2_004_004)), "and the start past the other booking");
     harness.step(2_030_000_000).unwrap();
     let records = harness.mock.instance().sections[&Namespace::parse("ezsdr.radio.mock.bursts").unwrap()].as_array().unwrap().clone();
     let moved_burst: ezsdr_kernel::stream::BurstRecord = serde_json::from_value(records.iter().find(|record| record["samples"] == 40).unwrap().clone()).unwrap();

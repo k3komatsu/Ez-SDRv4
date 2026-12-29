@@ -4679,6 +4679,9 @@ fn rp_s2_parity_an_at_before_the_earliest_start_moves_to_it_or_is_dropped_by_the
         let moved = |r: &ezsdr_kernel::stream::BurstRecord| r.target.ticks_in(r.target.domain()).unwrap() - r.requested_target.unwrap().ticks_in(r.target.domain()).unwrap();
         assert!((moved(m) - moved(u)).abs() <= 1, "the repeat moved by the same number of samples, to within the clocks' sub-sample phase: {m:?} {u:?}");
         assert!(moved(m) > 0 && m.late_by.is_some(), "{m:?}");
+        for (events, record) in [(&ended.mock_events, m), (&ended.uhd_events, u)] {
+            assert_eq!(events_of(events, ezsdr_radio::kinds::TIME_ERROR)[0].payload["starts_at"], serde_json::json!(record.target), "the event told the start the repeat had");
+        }
         let late_ns = |r: &ezsdr_kernel::stream::BurstRecord| r.late_by.map(|d| d.ticks_in(d.domain()).unwrap());
         assert_eq!((late_ns(m), late_ns(u)), (Some(ml), Some(ul)), "each record's lateness is its event's `late_by_ns`");
     }

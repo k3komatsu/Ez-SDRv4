@@ -37,6 +37,7 @@ pub struct ChannelSpec {
     /// fragment, added to every receive channel of that fragment; the receive gain scales it, and it does not
     /// follow the sample rate (CH-1, CH-5).
     #[serde(default)]
+    #[schemars(extend("additionalProperties" = {"type": "number", "format": "double", "minimum": -400.0, "maximum": 100.0}))]
     pub noise_dbfs_at_0db_gain: BTreeMap<Ident, f64>,
 }
 
@@ -53,9 +54,11 @@ pub struct Coupling {
     /// The receive channel of `rx` (CH-1).
     pub rx_channel: u16,
     /// The path's amplitude gain in dB, in `−400..=400`; negative is a loss (CH-1, CH-4).
+    #[schemars(range(min = -400.0, max = 400.0))]
     pub gain_db: f64,
     /// The path's delay in nanoseconds, in `0..=2^62` (CH-1, CH-4).
     #[serde(default)]
+    #[schemars(range(max = MAX_DELAY_NS))]
     pub delay_ns: u64,
     /// The path's carrier phase in degrees, in `−360..=360` (CH-1, CH-4).
     #[serde(default)]

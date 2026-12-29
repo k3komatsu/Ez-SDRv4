@@ -18,12 +18,14 @@
       "description": "A server-registered RF front end and its parameters (CH-13, CH-14).",
       "properties": {
         "model": {
-          "not": {
-            "const": "gain_table"
-          },
+          "pattern": "^[^.\\u0000-\\u001f\\u007f-\\u009f]+\\.[^\\u0000-\\u001f\\u007f-\\u009f]+$",
           "type": "string"
         },
         "version": {
+          "not": {
+            "const": "-"
+          },
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
           "type": "string"
         }
       },
@@ -38,7 +40,7 @@
       "description": "One measured point of a `gain_table` (CH-13).",
       "properties": {
         "db": {
-          "description": "Applied gain in dB, in `-400..=400` (CH-13).",
+          "description": "The correction in dB added on top of the radio's gain, in `-400..=400`; 0 changes nothing (CH-13).",
           "format": "double",
           "maximum": 400.0,
           "minimum": -400.0,
@@ -55,7 +57,7 @@
           "type": "number"
         },
         "gain_db": {
-          "description": "Measurement gain in dB, in `-400..=400` (CH-13).",
+          "description": "The radio's gain setting in dB this point was measured at, in `-400..=400`: the key looked up with the channel's gain, not a gain that is applied (CH-13).",
           "format": "double",
           "maximum": 400.0,
           "minimum": -400.0,
@@ -168,6 +170,7 @@
               "items": {
                 "$ref": "#/$defs/GainPoint"
               },
+              "minItems": 1,
               "type": "array"
             },
             "source": {
@@ -186,12 +189,14 @@
           "description": "A server-registered stage and its parameters (CH-13).",
           "properties": {
             "model": {
-              "not": {
-                "const": "gain_table"
-              },
+              "pattern": "^[^.\\u0000-\\u001f\\u007f-\\u009f]+\\.[^\\u0000-\\u001f\\u007f-\\u009f]+$",
               "type": "string"
             },
             "version": {
+              "not": {
+                "const": "-"
+              },
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
               "type": "string"
             }
           },

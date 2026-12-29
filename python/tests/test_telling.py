@@ -39,8 +39,9 @@ def event(of: str, ms: float = 1, severity: str = "warning", stream: str = "radi
     return {"kind": of, "severity": severity, "time": point(ms), "source": {"kind": "node", "node": {"node": 0, "path": stream}}, "payload": payload}
 
 
-def underflow(ms: float, resumes: float = None, cause: str = "starved") -> dict:
-    return event("radio.TX_UNDERFLOW", ms, cause=cause, **({} if resumes is None else {"resumes_at": point(resumes)}))
+def underflow(ms: float, resumes: float = None, cause: str = "starved", outcome: str = None) -> dict:
+    outcome = outcome or ("ended" if resumes is None else "resumes")
+    return event("radio.TX_UNDERFLOW", ms, cause=cause, outcome=outcome, **({} if resumes is None else {"resumes_at": point(resumes)}))
 
 
 class Scripted:
@@ -117,10 +118,17 @@ class Texts(unittest.TestCase):
             (underflow(1, 2), T, "radio/tx/s0 ran out of samples at 0.001000 s and resumes at 0.002000 s: the host did not keep up. Lower the rate, or play the repeat from the device with \"tx_replay\": true; see KL-5"),
             (underflow(1, cause="lost"), T, "transmission on radio/tx/s0 ended at 0.001000 s (lost): start it again with repeat()"),
             (underflow(1, 2, "lost"), T, "radio/tx/s0 sent nothing, or not all, from 0.001000 s to 0.002000 s: the device got the samples late or lost some"),
-            (event("radio.TIME_ERROR", severity="error", outcome="send_asap", resumes_at=point(3), **late), T, "radio/tx/s0 was asked to start at 0.001000 s and starts at 0.003000 s: ask further ahead"),
-            (event("radio.TIME_ERROR", severity="error", outcome="send_asap", **late), T, "radio/tx/s0 was asked to start at 0.001000 s and starts 0.002000 s late: ask further ahead"),
+            (underflow(1, cause="lost", outcome="unknown"), T, "samples may be missing on radio/tx/s0 at 0.001000 s (lost): the radio does not say whether the transmission goes on"),
+            (underflow(1, outcome="a_later_one"), T, "samples may be missing on radio/tx/s0 at 0.001000 s (starved): the radio does not say whether the transmission goes on"),
+            (underflow(2, 1), T, "radio/tx/s0 ran out of samples, as reported at 0.002000 s, and was to resume at 0.001000 s: the host did not keep up. Lower the rate, or play the repeat from the device with \"tx_replay\": true; see KL-5"),
+            (underflow(2, 1, "lost"), T, "radio/tx/s0 sent nothing, or not all, until 0.001000 s or later, as reported at 0.002000 s: the device got the samples late or lost some"),
+            (event("radio.TIME_ERROR", severity="error", outcome="send_asap", starts_at=point(3), **late), T, "radio/tx/s0 was asked to start at 0.001000 s and starts at 0.003000 s: ask further ahead"),
+            (event("radio.TIME_ERROR", severity="error", outcome="send_asap", **late), T, "radio/tx/s0 was asked to start at 0.001000 s and starts as soon as it can: ask further ahead"),
+            (event("radio.TIME_ERROR", severity="error", cause="late", outcome="late_radiated", target=point(1)), T, "a repeat on radio/tx/s0 for 0.001000 s started late: samples went out, and the radio stopped it. Ask further ahead"),
             (event("radio.TIME_ERROR", severity="error", outcome="late_at_device", resumes_at=point(3), **late), T,
-             "radio/tx/s0 sent nothing, or not all, from 0.001000 s to 0.003000 s: the device got the samples late or lost some"),
+             "the device reported a burst on radio/tx/s0 for 0.001000 s as late: it may not have been sent, or not on every channel, and is to resume at 0.003000 s; ask further ahead"),
+            (event("radio.TIME_ERROR", severity="error", outcome="late_at_device", **late), T,
+             "the device reported a burst on radio/tx/s0 for 0.001000 s as late: it may not have been sent, or not on every channel; ask further ahead"),
             (event("radio.TIME_ERROR", severity="error", outcome="drop", **late), T, "a burst on radio/tx/s0 for 0.001000 s was not sent as asked (late, drop): ask further ahead and send it again"),
             (event("radio.COMMAND_REJECTED", severity="error", action=3, kind="tx_burst", reason="RM-13: no"), E,
              "tx_burst on radio/tx/s0 was refused after its call returned: RM-13: no"),
@@ -136,7 +144,9 @@ class Texts(unittest.TestCase):
              "ezsdr.LINK_BACKPRESSURE from radio/rx/s0 at 0.001000 s: {}. See the event tables of the specifications for what to do"),
             (event("radio.LATE_COMMAND", applied=1), E, 'radio.LATE_COMMAND from radio/tx/s0 at 0.001000 s: {"applied": 1}. See the event tables of the specifications for what to do'),
             ({**event("radio.LATE_COMMAND", requested=point(1), applied=point(3)), "source": {"kind": "node", "node": {"node": 0, "path": "radio/rx/s0"}}}, E,
-             "rx stream 0 of radio was asked to start at 0.001000 s and started at 0.003000 s: ask further ahead"),
+             "rx stream 0 of radio was asked to start at 0.001000 s and was moved to 0.003000 s: ask further ahead"),
+            ({**event("radio.LATE_COMMAND", requested=point(1)), "source": {"kind": "node", "node": {"node": 0, "path": "radio/rx/s0"}}}, E,
+             "rx stream 0 of radio was asked to start at 0.001000 s and did not start then: ask further ahead"),
         ]
         for given, cls, text in rows:
             with self.subTest(text=text):
@@ -145,10 +155,12 @@ class Texts(unittest.TestCase):
     def test_ea_16c_a_late_start_and_a_device_miss_are_told_apart(self) -> None:
         source = {"kind": "node", "node": {"node": 0, "path": "radio2/rx/s1"}}
         start, miss = [{**event("radio.LATE_COMMAND", requested=point(a), applied=point(b)), "source": source} for a, b in ((1, 3), (3, 4))]
-        self.assertEqual([text for _, text in self.told(start, miss)], [
-            "rx stream 1 of radio2 was asked to start at 0.001000 s and started at 0.003000 s: ask further ahead",
-            "rx stream 1 of radio2 was asked to start at 0.003000 s and started at 0.004000 s: ask further ahead",
-        ])
+        refused = {**event("radio.LATE_COMMAND", requested=point(3)), "source": source}
+        self.assertEqual([text for _, text in self.told(start, miss, refused)], [
+            "rx stream 1 of radio2 was asked to start at 0.001000 s and was moved to 0.003000 s: ask further ahead",
+            "rx stream 1 of radio2 was asked to start at 0.003000 s and was moved to 0.004000 s: ask further ahead",
+            "rx stream 1 of radio2 was asked to start at 0.003000 s and did not start then: ask further ahead",
+        ], "one asked instant with two answers is two warnings")
 
     def test_ea_16c_the_silent_events(self) -> None:
         for quiet in (
@@ -193,6 +205,13 @@ class Texts(unittest.TestCase):
             self.assertEqual(when.seconds({"domain": {"node": 1, "local": 2}, "ticks": 5}), "tick 5")
         self.assertEqual(len(listed), 1)
 
+    def test_ea_16c_an_order_across_clocks_lists_the_clocks_too(self) -> None:
+        domain = {"node": 1, "local": 2}
+        clock = {"domain": domain, "root": ROOT, "origin": point(0), "root_ticks_per_tick": {"num": 2, "den": 1}}
+        when = S._When(ROOT, S.Fraction(10**9), S.Fraction(0), [], lambda: [clock])
+        self.assertTrue(when.before({"domain": domain, "ticks": 500_000}, point(2)))
+        self.assertFalse(when.before({"domain": domain, "ticks": 1_500_000}, point(2)))
+
     def test_ea_16c_clipping_is_the_radio_s_own_rule(self) -> None:
         def clips(value: float) -> bool:
             with recorded() as caught:
@@ -216,7 +235,7 @@ class Texts(unittest.TestCase):
         ((_, text),) = self.told(*(underflow(i + 1, i + 2) for i in range(1000)))
         self.assertIn("ran out of samples at 0.001000 s", text)
         self.assertTrue(text.endswith("; 1000 times, last at 1.000000 s"), text)
-        self.assertEqual(len(self.told(underflow(1, 2), underflow(2), underflow(3, 4, "lost"), event("radio.TX_UNDERFLOW", stream="radio/tx/s1", cause="starved"))), 4)
+        self.assertEqual(len(self.told(underflow(1, 2), underflow(2), underflow(3, 4, "lost"), event("radio.TX_UNDERFLOW", stream="radio/tx/s1", cause="starved", outcome="ended"))), 4)
 
 
 class Cursor(unittest.TestCase):
@@ -508,7 +527,7 @@ class Answers(unittest.TestCase):
                 self.repeat(sdr, wait=False)
                 sdr.sleep(0.001)
                 self.assertEqual(caught, [])
-        moved = event("radio.TIME_ERROR", outcome="send_asap", target=point(1), resumes_at=point(3), late_by_ns=2_000_000, cause="late")
+        moved = event("radio.TIME_ERROR", outcome="send_asap", target=point(1), starts_at=point(3), late_by_ns=2_000_000, cause="late")
         for later in (answer("uncertain"), {**refusal(), "payload": {**refusal()["payload"], "kind": "command"}}):
             with self.subTest("after a late start in the same reply", kind=later["kind"]), recorded() as caught:
                 sdr, _ = answering(later=[moved, later])
@@ -926,7 +945,7 @@ class Mock(unittest.TestCase):
                 sdr.rx.start(at=at)
                 sdr.sleep(0.05)
             self.assertEqual([w.category for w in caught], [ezsdr.EzsdrWarning])
-            self.assertRegex(str(caught[0].message), r"^rx stream 0 of radio was asked to start at [\d.]+ s and started at [\d.]+ s: ask further ahead$")
+            self.assertRegex(str(caught[0].message), r"^rx stream 0 of radio was asked to start at [\d.]+ s and was moved to [\d.]+ s: ask further ahead$")
             with self.assertRaisesRegex(ezsdr.Error, "passed"):
                 sdr.rx.capture(1000, at=at)
 

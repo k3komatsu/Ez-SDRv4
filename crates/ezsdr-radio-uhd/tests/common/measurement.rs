@@ -5109,7 +5109,7 @@ mod tests {
             kind: EventKind::parse(kind).unwrap(),
             payload,
         };
-        let late = |requested: i64| serde_json::to_value(LateCommandPayload { requested: at(requested), applied: at(requested + 1) }).unwrap();
+        let late = |requested: i64| serde_json::to_value(LateCommandPayload { requested: at(requested), applied: Some(at(requested + 1)) }).unwrap();
         let short =
             |requested: i64, lead_left_ns: i64| serde_json::to_value(StartLeadShortPayload { requested: at(requested), configured: at(requested - 1), lead_left_ns, min_lead_ns: 10_000 }).unwrap();
         let mut unreadable = short(400, 1);
