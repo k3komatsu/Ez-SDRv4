@@ -6,8 +6,9 @@
 
 ## 1. 今の状態
 
-- **凍結の前に机の上でする作業は終わった**．v4.0 の公開までに残る大きな作業は，**実機の確認**（2027-01-06 ごろから）と**公開の作業**（§4）．
-- **Kernel は「凍結したつもり」で扱う**（owner 12-30）：見つかった誤りの直しだけ．理由を commit に書き，機能は足さない．凍結そのものは v4.0 の公開と同時．
+- **公開の前に机の上でする見直しは終わった**．v4.0 の公開までに残る大きな作業は，**実機の確認**（2027-01-06 ごろから）と**公開の作業**（§4）．
+- **v4.0 で Kernel を凍結しない**（owner 12-30．同じ日の「公開と同時に凍結」は取り消し）．4.0.x では壊さない．4.0 → 4.1 では Kernel も Python も壊してよく，変更点に直し方を書く．公開した書式を壊すときは番号を上げる（[00](design/00-documents-and-crates.md) OV-12d）．
+- **配り方**（owner 12-30）：PyPI の wheel `ezsdr`（client と模擬用の server）と，UHD 入り server の image `ghcr.io/k3komatsu/ezsdr-server:<版>-uhd<UHD の版>`．Linux x86_64 と UHD 4.10 で始め，UHD の版は後から並べて足せる形にする（実機で確かめた版だけ出す）．名前の先取りはしない．版は wheel と image を `4.0.0` にそろえる．
 - **Gate X 受理済み**：Phase 1〜7，Phase 8（[00-overview](plan/phase8/00-overview.md)），8c（送信 Replay，[01-replay](plan/phase8c/01-replay.md)），Phase 10（[00-overview](plan/phase10/00-overview.md)）．受信 Replay も着地（[02-rx-replay](plan/phase8c/02-rx-replay.md)）．8b（複数台）は実装済みで，KL-6 の bench が残る．
 - **直近の着地（12-25〜30）**．中身は各記録と `git log`：
 
@@ -21,7 +22,7 @@
 | 12-30 | v3 の実験を v4 で書き直して見つけた直しと，[MIGRATING_FROM_V3.md](MIGRATING_FROM_V3.md)（`5081cd96`） | [port](plan/maintenance/reviews/port-dispositions.md) |
 | 12-30 | サイト https://k3komatsu.github.io/Ez-SDRv4/ を作り直して公開（`gh-pages` の `9ca397c0`） | `gh-pages` の `AGENTS.md`（誰に何を伝えるか，書き方） |
 
-- **open issue**：**#130** 回線の上限を装置ごとに（2 台の実機で測ってから），**#133** `raw=True`（需要が出たら）．**#168〜#178** は凍結の後（#168 予約した受信の取り消し，#169 未確認の USRP・盤，#170 XG の 10 GbE 2 本，#171 LO の位相の再現，#172 DC 除去の設定，#173 SigMF の周波数と日時，#174 大きな Replay の警告，#175 回線の速さの読み取り，#176 受信を止めずに gain を変える，#177 模擬の窓が大きすぎるときに断る，#178 部品のパラメータの型の確認）．
+- **open issue**：**#130** 回線の上限を装置ごとに（2 台の実機で測ってから），**#133** `raw=True`（需要が出たら）．**#168〜#178** は公開の後（#168 予約した受信の取り消し，#169 未確認の USRP・盤，#170 XG の 10 GbE 2 本，#171 LO の位相の再現，#172 DC 除去の設定，#173 SigMF の周波数と日時，#174 大きな Replay の警告，#175 回線の速さの読み取り，#176 受信を止めずに gain を変える，#177 模擬の窓が大きすぎるときに断る，#178 部品のパラメータの型の確認）．
 
 ## 2. 次にすること
 
@@ -29,7 +30,7 @@
 2. **実機で測る**．送信の前に，owner に 30 dB 以上の減衰器を確認してもらう（配線ごと，日ごと．[bench-env](plan/maintenance/bench-env.md)）．
 3. **公開の作業**（§4）．始める前に owner に聞く．
 
-待つ間にできること（どれも必須ではない．使い方に関わるものは owner に 1 件ずつ伺う）：模擬 radio の拒否の文が `devices`・`tx_replay` という中の名前で言うこと，rate が違う模擬や 200 MS/s の模擬が遅いこと（KL-19）の知らせ方，RF 前段の模型（`frontend`）のパラメータの一覧，意図した停止が Manifest に `client_disconnect` と出ること，[plan 36](plan/maintenance/36-sim-impairments.md) の S3 → M1 → M2 → S4（NF の段を含む．凍結の前後どちらでもよい）．
+待つ間にできること（どれも必須ではない．使い方に関わるものは owner に 1 件ずつ伺う）：模擬 radio の拒否の文が `devices`・`tx_replay` という中の名前で言うこと，rate が違う模擬や 200 MS/s の模擬が遅いこと（KL-19）の知らせ方，RF 前段の模型（`frontend`）のパラメータの一覧，意図した停止が Manifest に `client_disconnect` と出ること，[plan 36](plan/maintenance/36-sim-impairments.md) の S3 → M1 → M2 → S4（NF の段を含む．公開の前後どちらでもよい）．
 
 **次の bench で測るもの**
 
@@ -54,25 +55,26 @@
 
 | 項目 | 中身 | いつ・どこで |
 |---|---|---|
-| HackRF・bladeRF への対応 | 時刻なし模型の設計は済み（[37](plan/maintenance/37-untimed-devices.md)）．凍結の後に段 H1・B1．N3xx・X4xx は手元にないが，公開するのでどの機種も対象（[33](plan/maintenance/33-radio-generality.md)） | 凍結の後 |
-| 時刻指定の retune | `SetParameter` に `at` はある．機能は凍結の後（[38](plan/maintenance/38-timed-retune.md)）．時刻指定の gain も，必要になったら（owner 12-28） | 凍結の後 |
-| 仕様書 10・14・16 の書式 | 規則と経緯を分ける形への書き直し（11 を 08 へ統合する案は取りやめ．owner 12-29） | 凍結の後，その spec を大きく変えるとき |
-| 凍結レビューで残した 3 件 | 公開の形を変えずに直せる（[freeze-dispositions](plan/maintenance/reviews/freeze-dispositions.md)） | 凍結の後 |
+| HackRF・bladeRF への対応 | 時刻なし模型の設計は済み（[37](plan/maintenance/37-untimed-devices.md)）．公開の後に段 H1・B1．N3xx・X4xx は手元にないが，公開するのでどの機種も対象（[33](plan/maintenance/33-radio-generality.md)） | 公開の後 |
+| 時刻指定の retune | `SetParameter` に `at` はある．機能は公開の後（[38](plan/maintenance/38-timed-retune.md)）．時刻指定の gain も，必要になったら（owner 12-28） | 公開の後 |
+| 仕様書 10・14・16 の書式 | 規則と経緯を分ける形への書き直し（11 を 08 へ統合する案は取りやめ．owner 12-29） | 公開の後，その spec を大きく変えるとき |
+| 凍結レビューで残した 3 件 | 公開の形を変えずに直せる（[freeze-dispositions](plan/maintenance/reviews/freeze-dispositions.md)） | いつでも |
 | 見直しで残した小さなもの | A31 開始をそろえるときの警告（任意．[prefreeze-queue](plan/maintenance/reviews/prefreeze-queue.md)），schema の道具が `*.v1.json` しか知らないこと，`Ran.path` の説明に「書けなかったときは無い」 | 任意 |
 | Provider の id 名乗り重複 | 拒否時の id 付与が MockRadio・UHD に約 15 か所ずつ | 3 つ目の radio Provider のとき（52 §2d #8） |
 | 後の phase へ | artifact store（frontend），Phase 2 test ceilings（[implementation-notes](plan/phase2/implementation-notes.md)），設定エディタ（[34](plan/maintenance/34-future-config-editor.md)） | Phase 11+ |
 
 別の PC から使うときは ssh で server の標準入出力を運ぶ（owner 2026-10-30．listener は作らない）．
 
-## 4. v4.0 の公開と凍結のチェックリスト（残り）
+## 4. v4.0 の公開のチェックリスト（残り）
 
 済んだ項目の記録：[24-prefreeze-audit](plan/maintenance/24-prefreeze-audit.md)，[32](plan/maintenance/32-test-line-sweep.md)（全規則の確認），[35-freeze-checks](plan/maintenance/35-freeze-checks.md)，[39](plan/maintenance/39-prefreeze-review.md)（凍結前の見直し），[freeze-dispositions](plan/maintenance/reviews/freeze-dispositions.md)（凍結レビュー），[spec-reading](plan/maintenance/reviews/spec-reading-dispositions.md)（仕様を見せない予想）．
 
 - [ ] 実機の確認（§2 の表）．
-- [ ] owner に公開の日と配り方（tag，package，image）を聞く．
-- [ ] **凍結**：書式 71 個のうち，暫定の `sim.radios` を除く 70 個を一度に（owner 12-30）．`schema::FROZEN`（`crates/ezsdr-kernel/src/schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を凍結後の形式に，crate と Python package の版を上げる（Kernel は今 `4.0.0-alpha.1`．それまで版は上げない）．
+- [ ] 配る道具：wheel を作る script，UHD の版を選べる Dockerfile，image を起動する command．
+- [ ] owner に公開の日を聞く．
+- [ ] **書式の番号を守り始める**：公開した書式の形はもう書き換えない（暫定の `sim.radios` を除く 70 個．OV-12）．`schema::FROZEN`（`crates/ezsdr-kernel/src/schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を公開後の形式に，crate と Python package の版を上げる（Kernel は今 `4.0.0-alpha.1`．それまで版は上げない）．
 - [ ] v3 の README に v4 への案内を 1 行足す（v3 は `k3komatsu/Ez-SDR` で v3.1 を開発中なので，そちらの作業で）．
-- [ ] v4 で image を配るなら `ghcr.io/k3komatsu/ezsdr` とは別の名にする（それは v3 のもの）．UHD とつないだ実行ファイルや image は，全体として GPLv3 の条件に従う（README に記載）．
+- [ ] UHD とつないだ実行ファイルや image は，全体として GPLv3 の条件に従う（README に記載）．
 - [ ] サイトのバージョン表記（今は「v4.0 alpha」）．サイトは owner が頼んだときだけ変える．
 
 その後：Phase 11+（Packet/PDU + TUN/TAP，WASM，GPU…）．

@@ -1,4 +1,4 @@
-# OV-12c: what outside code compiles against. After the freeze a line that goes or changes is a Kernel major, and so is a new `(required)` one of a trait that was there; any other new line is a minor's. Rewrite with EZSDR_UPDATE_SURFACE=1.
+# OV-12c: what outside code compiles against. From the v4.0 release a line that goes or changes is a breaking change (OV-12d), and so is a new `(required)` one of a trait that was there; any other new line is not. Rewrite with EZSDR_UPDATE_SURFACE=1.
 binding: mod
 binding::AdmissionCheck: trait: Send + Sync
 binding::AdmissionCheck::fn check(&self, section: &serde_json::Value, effective: &BTreeMap<Ident, BTreeMap<Key, Value>>, proposed: &BTreeMap<Ident, BTreeMap<Key, Value>>, stage: CheckStage) -> Vec<Violation> (required)

@@ -5,10 +5,10 @@ use std::path::Path;
 
 use super::{drift, render};
 
-/// Whether v4.0 has frozen, which makes each committed schema's shape immutable (OV-12). Set at the freeze, never back.
+/// Whether v4.0 is released, which makes each published schema's shape immutable (OV-12). Set at the release, never back.
 pub const FROZEN: bool = false;
 
-/// The committed file name for a document type (OV-10). Every document is at version 1 until the first change after the freeze (OV-12b).
+/// The committed file name for a document type (OV-10). Every document is at version 1 until the first change after the v4.0 release (OV-12b).
 fn file_name(name: &str) -> String {
     format!("{name}.v1.json")
 }

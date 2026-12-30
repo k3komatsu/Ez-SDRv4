@@ -32,7 +32,7 @@ pub enum Reaction {
 ///
 /// A kind's default reaction is declared where the kind is registered: putting a
 /// radio kind's default reaction in the Kernel would be a radio policy decision
-/// inside a frozen tier.
+/// inside the Kernel.
 ///
 /// Rule: RS-27, RS-28.
 #[cfg_attr(not(feature = "testing"), non_exhaustive)]

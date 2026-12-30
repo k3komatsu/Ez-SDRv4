@@ -1143,7 +1143,7 @@ fn ma_06_role_signatures_name_only_documents_and_handles() {
     assert!(ma6_violations(&fine, &allowed).is_empty());
 }
 
-/// Whether a struct may gain a field at a minor: `#[non_exhaustive]`, plain or as `cfg_attr(not(feature = "testing"), …)` (OV-12c). An enum takes the plain one alone.
+/// Whether a struct may gain a field without breaking its users: `#[non_exhaustive]`, plain or as `cfg_attr(not(feature = "testing"), …)` (OV-12c). An enum takes the plain one alone.
 fn may_grow(attrs: &[syn::Attribute]) -> bool {
     has_attr(attrs, "non_exhaustive")
         || attrs.iter().any(|a| matches!(&a.meta, syn::Meta::List(l) if a.path().is_ident("cfg_attr") && l.tokens.to_string().replace(' ', "") == "not(feature=\"testing\"),non_exhaustive"))
@@ -1235,9 +1235,9 @@ fn ov_12c_what_a_minor_may_not_change_is_listed() {
     assert!(
         may_add.is_empty() && major.is_empty() && gone.is_empty(),
         "OV-12c: tests/kernel_surface_shapes.txt is not what src/ holds.\n\
-         Listed and not in src/ (a field or variant removed, renamed, no longer public or changed: a Kernel major): {gone:#?}\n\
-         In src/, a closed shape that is new or changed (a Kernel major, unless the type is new): {major:#?}\n\
-         In src/, a new field or variant of a type that may grow (a minor may add it; add the line): {may_add:#?}"
+         Listed and not in src/ (a field or variant removed, renamed, no longer public or changed: a breaking change): {gone:#?}\n\
+         In src/, a closed shape that is new or changed (a breaking change, unless the type is new): {major:#?}\n\
+         In src/, a new field or variant of a type that may grow (not breaking; add the line): {may_add:#?}"
     );
 }
 
@@ -1409,7 +1409,7 @@ fn ov_12c_what_outside_code_compiles_against_is_listed() {
     }
     let found: BTreeSet<String> = found.into_iter().filter(|(key, _)| kept(key)).map(|(_, line)| line).collect();
     let file = crate_dir().join("tests/kernel_surface_signatures.txt");
-    let head = "# OV-12c: what outside code compiles against. After the freeze a line that goes or changes is a Kernel major, and so is a new `(required)` one of a trait that was there; any other new line is a minor's. Rewrite with EZSDR_UPDATE_SURFACE=1.\n";
+    let head = "# OV-12c: what outside code compiles against. From the v4.0 release a line that goes or changes is a breaking change (OV-12d), and so is a new `(required)` one of a trait that was there; any other new line is not. Rewrite with EZSDR_UPDATE_SURFACE=1.\n";
     if std::env::var_os("EZSDR_UPDATE_SURFACE").is_some() {
         std::fs::write(&file, format!("{head}{}\n", found.iter().cloned().collect::<Vec<_>>().join("\n"))).expect("the list is written");
     }
@@ -1418,7 +1418,7 @@ fn ov_12c_what_outside_code_compiles_against_is_listed() {
     let (gone, new): (Vec<_>, Vec<_>) = (listed.difference(&found).collect(), found.difference(&listed).collect());
     assert!(
         gone.is_empty() && new.is_empty(),
-        "OV-12c: tests/kernel_surface_signatures.txt is not what src/ holds.\nListed and not in src/ (a Kernel major): {gone:#?}\nIn src/ and not listed: {new:#?}"
+        "OV-12c: tests/kernel_surface_signatures.txt is not what src/ holds.\nListed and not in src/ (a breaking change): {gone:#?}\nIn src/ and not listed: {new:#?}"
     );
 }
 

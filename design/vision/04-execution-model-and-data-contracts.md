@@ -81,7 +81,7 @@ Examples:
 - IBFD control logic,
 - smart-antenna controller.
 
-A component's Actions are the closed Kernel Action set — `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` — and adding one is a Kernel major ([design/04-run-and-session.md](../04-run-and-session.md), rules RS-48…RS-52).
+A component's Actions are the closed Kernel Action set — `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` — and adding one is a breaking change ([design/04-run-and-session.md](../04-run-and-session.md), rules RS-48…RS-52).
 
 The Core defines this concept.
 

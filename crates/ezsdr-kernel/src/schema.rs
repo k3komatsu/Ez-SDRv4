@@ -188,7 +188,7 @@ pub fn render(schema: &serde_json::Value) -> String {
 
 /// How a committed schema differs from the regenerated one, or `None` when they are
 /// byte-identical (OV-10). A difference only in `description` or `title` is not a
-/// change of shape, so after the freeze it is a correction of the committed file rather
+/// change of shape, so from the v4.0 release it is a correction of the committed file rather
 /// than a new version (OV-12).
 pub fn drift(committed: &str, rendered: &str) -> Option<&'static str> {
     if committed == rendered {
@@ -201,7 +201,7 @@ pub fn drift(committed: &str, rendered: &str) -> Option<&'static str> {
     };
     match (shape(committed), shape(rendered)) {
         (Some(a), Some(b)) if a == b => Some("in a description or title only"),
-        _ => Some("in shape, which after the freeze is a new version (OV-12)"),
+        _ => Some("in shape, which from the v4.0 release is a new version (OV-12)"),
     }
 }
 

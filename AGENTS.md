@@ -10,11 +10,11 @@ Bench host & hardware setup: [plan/maintenance/bench-env.md](plan/maintenance/be
 ## Safety core (every agent, every task)
 
 - Never push `master` or v3 tags, never `git push --tags`/`--all`, never `git add v3/` (§1). Only the orchestrator commits and pushes (§9).
-- Mutation rows run only through `plan/maintenance/tools/remote/remote_mutate.py`; never run `mutate.py` locally or apply a mutant to a checkout (§7). Mutant sweeps (`sweep_mutants.py` under `simq`) likewise run only in a sim container on the tool's own copy (per-crate check of pure-rule crates before freeze, not a gate).
+- Mutation rows run only through `plan/maintenance/tools/remote/remote_mutate.py`; never run `mutate.py` locally or apply a mutant to a checkout (§7). Mutant sweeps (`sweep_mutants.py` under `simq`) likewise run only in a sim container on the tool's own copy (per-crate check of pure-rule crates before the release, not a gate).
 - One agent edits a tree at a time (except orchestrator edits to process/plan/record files outside the implementer's task); reviewers stay read-only (§9).
 - Kill processes by PID, never by name pattern. Test temp files go on `/tmp`. Build output never goes inside the tree (§7).
 - Before any transmit on the bench, the owner confirms >= 30 dB attenuators are in the loopback ([bench-env.md](plan/maintenance/bench-env.md)).
-- No version bumps and no `schemas/SCHEMA_CHANGELOG.md` entries before the v4.0 freeze (§6).
+- No version bumps and no `schemas/SCHEMA_CHANGELOG.md` entries before the v4.0 release (§6).
 - Implementers run `cargo fmt --all` before reporting; read-only reviewers never format (§9).
 - `agy --dangerously-skip-permissions` runs only in a disposable `/tmp` copy of the tree, never in a checkout ([workflow-ops.md](plan/maintenance/workflow-ops.md)).
 
@@ -38,14 +38,14 @@ Rules:
 ## 2. Design truth & accepted specs
 
 - **Vision:** index [Ez-SDR_v4_ARCHITECTURE_VISION.md](Ez-SDR_v4_ARCHITECTURE_VISION.md), body [design/vision/](design/vision) (§1–§68). Never renumber, merge, or delete `§N` (audits cite `§N` and `CMA §N`). [design/archive/Ez-SDR_v4_core_module_architecture.md](design/archive/Ez-SDR_v4_core_module_architecture.md) is frozen; never edit it. When editing the Vision, preserve navigation headers/footers and add an index revision row. Vision sections covered by accepted specs keep their rationale and end in a `Normative:` line; do not add normative text to the Vision.
-- **Accepted specs (`design/00-documents-and-crates.md` … `design/18-uhd-radio.md`):** normative text only (DA-1 format: one topic in a few lines, ending in `*Test:*` or `*Producer obligation*`; rationale/history belong in the closing `## Changes` table and linked decision record). One home per topic; Provider specs cite Vocabulary rules. Never renumber or reuse rule IDs (withdrawn rules keep a one-line stub). `plan/maintenance/tools/rules.py` must pass (`--base` pre-change commit; `--self-test` checks the tool). The OV/PO rules (schemas, the freeze, hashes, crates, checks) are in `design/00-documents-and-crates.md`.
+- **Accepted specs (`design/00-documents-and-crates.md` … `design/18-uhd-radio.md`):** normative text only (DA-1 format: one topic in a few lines, ending in `*Test:*` or `*Producer obligation*`; rationale/history belong in the closing `## Changes` table and linked decision record). One home per topic; Provider specs cite Vocabulary rules. Never renumber or reuse rule IDs (withdrawn rules keep a one-line stub). `plan/maintenance/tools/rules.py` must pass (`--base` pre-change commit; `--self-test` checks the tool). The OV/PO rules (schemas, releases, hashes, crates, checks) are in `design/00-documents-and-crates.md`.
 - **User-visible limitations:** [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Update in the same commit that adds/changes a user-visible Ceiling or fixes a listed entry. Never reuse KL numbers. GitHub-tracked bugs do not go there.
 - **Reading order:** new agents read index "How to read" -> Vision Part 01 -> §65 (42 invariants) -> relevant `design/` specs -> §58. Returning agents read [handoff.md](handoff.md), the brief, touched contracts, and connected code.
 
 ## 3. Settled design constraints (do not relitigate)
 
 Full list: Vision §65 (42 invariants). Core rules that shape every type:
-- **Kernel stays small:** three tiers — Kernel (frozen at v4.0), Vocabulary (additive), Extensions (namespaced). Nothing on §6's exclusion list (UHD API, CUDA, wasmtime, RFNoC graphs, 802.11, placement optimisers, metrics frameworks) enters Kernel crates.
+- **Kernel stays small:** three tiers — Kernel (never breaks in a patch release, OV-12d), Vocabulary (additive), Extensions (namespaced). Nothing on §6's exclusion list (UHD API, CUDA, wasmtime, RFNoC graphs, 802.11, placement optimisers, metrics frameworks) enters Kernel crates.
 - **"Kernel" means only the Core tier.** The simulator is the **Simulation Engine** (`sim-engine`), never a kernel.
 - **Time is integer ticks at a rational rate; every timestamp names its `ClockDomain`.** Never floating-point seconds. A sample-rate change starts a new `SampleClock`.
 - **Stream Contract is normative:** `SampleBlock`s are immutable-after-publish refcounted handles tagged with a `MemoryDomain`; gaps are flags + time jumps, never filled; validity is per channel; TX bursts use `START_OF_BURST`/`END_OF_BURST`; in-burst jumps are `TX_DISCONTINUITY`, never zero-padded.
@@ -59,7 +59,7 @@ Full list: Vision §65 (42 invariants). Core rules that shape every type:
 
 ## 4. Order of work
 
-Vision §67: Phases 1–7 -> Phase 8 (Mock <-> X310 parity, accepted) -> 8b (multi-device, implemented; bench checks left) -> 8c (RFNoC Replay, accepted) -> receive Replay (landed) -> Radio/UHD generality audit (done) -> Phase 10 (native components, accepted) -> full rule verification & freeze review (done) -> bench checks (next) -> **v4.0 release with the Kernel freeze** -> Phase 11+ (Packet/PDU + TUN/TAP, WASM, GPU).
+Vision §67: Phases 1–7 -> Phase 8 (Mock <-> X310 parity, accepted) -> 8b (multi-device, implemented; bench checks left) -> 8c (RFNoC Replay, accepted) -> receive Replay (landed) -> Radio/UHD generality audit (done) -> Phase 10 (native components, accepted) -> full rule verification & Kernel review (done) -> bench checks (next) -> **v4.0 release** (no freeze, OV-12d) -> Phase 11+ (Packet/PDU + TUN/TAP, WASM, GPU).
 
 - Most tests run without hardware (§61); parity tests fail if Mock is looser than measured hardware (§59).
 - Logical boundaries matter, not crate count (§60).
@@ -71,7 +71,7 @@ Use `v3/` only for behavioural requirements and historical lessons (cite as `v3/
 ## 6. Design & engineering discipline
 
 - **Adversarial, evidence-driven, minimal-core:** verify claims against repo and primary sources; tag `VERIFIED` vs `INFERRED`. "Not in Core" is a good answer; scope creep equals a missing feature. Lead with one recommendation plus rejected alternatives, not a menu. Review-only tasks edit no design docs unless asked.
-- **Pre-release: long-term benefit over compatibility:** before v4.0 freeze (at the public release, owner 2026-12-30), breaking changes are allowed when clearly better long-term; in the Kernel, reviewed for the freeze, only to repair a found fault. Do not bump crate/module/schema/package versions or write `SCHEMA_CHANGELOG.md` entries before freeze; keep `schema_freeze` green and refuse unsupported versions.
+- **Pre-release: long-term benefit over compatibility:** before the v4.0 release breaking changes are allowed, in the Kernel too, when clearly better long-term. v4.0 freezes nothing (owner 2026-12-30): 4.0.x never breaks, 4.x may, with a change-log entry (OV-12d). Do not bump crate/module/schema/package versions or write `SCHEMA_CHANGELOG.md` entries before the release; keep `schema_freeze` green and refuse unsupported versions.
 - **Simplify, but stay in control:** every simplification lands with pinning tests, independent review, and the mutation gate; stage large changes so every step stays green.
 - **Three strikes on one failure mechanism -> doubt the design:** count bugs, issues, and review findings alike by root mechanism (`mech:<name>`), not symptom (`area:<name>`); review FAILs that are only a missing test or a stale copy of a rule do not count. Ledger: [plan/maintenance/failure-mechanisms.md](plan/maintenance/failure-mechanisms.md). Every commit naming an issue requires a `mech:` label + ledger update (or a `mech: none — <reason>` comment; enforced by `land.sh`). On the third strike for a mechanism, stop patching locally and write a design note before fixing any open bug of that mechanism.
 

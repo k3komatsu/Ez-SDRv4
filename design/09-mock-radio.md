@@ -4,7 +4,7 @@
 |---|---|
 | Status | Accepted at Gate P (owner, 2026-09-24) and ratified at Gate X (owner, 2026-09-25; [`plan/phase2/00-overview.md`](../plan/phase2/00-overview.md) §11). Normative for `crates/ezsdr-mock-radio`. Its amendments are listed in the closing Changes table. |
 | Scope | The MockRadio Provider Module: construction from a binding, the `x3xx` and `ideal` layout profiles, the resource tree and capabilities, `coerce`, `prepare`, `arm`, `start`, receive streams and their test patterns and block-length jitter, transmit bursts, parameter updates, fault injection, `stop`, the device model that raises `TIME_ERROR`, its events and Manifest sections; and its radio-side SimulationChannel model (MR-31…MR-36). |
-| Not in scope | RF impairments beyond spec 11's models. A transmit port (after the v4.0 freeze). RealtimeEmulation (KC-2). Peripherals. |
+| Not in scope | RF impairments beyond spec 11's models. A transmit port (after the v4.0 release). RealtimeEmulation (KC-2). Peripherals. |
 | Crate | `crates/ezsdr-mock-radio`, library `ezsdr_mock_radio`. Depends on `ezsdr-kernel`, `ezsdr-radio`, `ezsdr-sim`, `ezsdr-hostmem`, `serde`, `serde_json`. Dev-dependency: `ezsdr-kernel` with `testing` (for `ManualTimeAuthority`). |
 | Modal verbs | "must" and "must not" are normative (OV-4a). |
 
@@ -467,7 +467,7 @@ The layout tests are in `crates/ezsdr-mock-radio/tests/mock_layout.rs`, whose ha
 
 ## 8. Deferred
 
-A transmit port and `TX_UNDERFLOW` (after the v4.0 freeze); `ALIGNMENT` injection, with the UHD Provider's alignment behaviour (spec 18); a nonzero receive path delay (MR-35); an offset between the devices of one Mock and a loss of one device that leaves the others running (MR-2, MR-20).
+A transmit port and `TX_UNDERFLOW` (after the v4.0 release); `ALIGNMENT` injection, with the UHD Provider's alignment behaviour (spec 18); a nonzero receive path delay (MR-35); an offset between the devices of one Mock and a loss of one device that leaves the others running (MR-2, MR-20).
 
 ## Changes
 
@@ -549,7 +549,7 @@ A transmit port and `TX_UNDERFLOW` (after the v4.0 freeze); `ALIGNMENT` injectio
 | 2026-12-03 | MR-2, MR-6, M1, §8 | 8b-5: the `x3xx` selector key `devices` (1…64, default 1) is the device count the Mock gives the layout parser (RM-28), so one Mock holds several X3xx devices on one simulated clock and one loss, with RM-31 and RM-39 judged per device and RM-32 over the sum of every device's channels against the slowest link, by the shared description; the shared lists are absent or one entry per device (MR-2's table said a list of one); MR-6's item 4 names the whole judgement (RM-39 was not listed); MR-2's closing sentence lists the accepted keys; M1 and §8 no longer defer a multi-device Mock | [`plan/phase8b/01-device-bundle.md`](../plan/phase8b/01-device-bundle.md); owner decision 2026-12-03 |
 | 2026-12-03 | MR-3, MR-21, §6 | overflow_restart A2: an overrun's restart is `f + overflow_restart_gap_ns + w` (RM-17), `w` the profile's receive wait (`x3xx::rx_wait_ticks` over the Mock's block and the X300's packet; 0 on `ideal`); at 1 MS/s an overrun loses 144 996 samples, not 140 000; the §6 rows' literals follow | the orchestrator's overflow_restart plan; decided by the orchestrator |
 | 2026-12-04 | MR-13, MR-32, MR-35, MR-36 | #74 S5: the Mock puts the `sc16` wire on both views of its samples: a transmitted component is `D(Q(x))` and a received one is `D(Q(v))` after the gain (`v` as `f32`), `Q` and `D` as RM-2 and RM-13 define them; the ramp is on the device's lattice (`re = D(k mod 65 536 as a wrapping i16)`, `im = D(512 · c)`), so its values, and a run's hashes that cover them, change once; the clip to `[−1, 1]` becomes `Q`'s saturation, so −32 768 is reachable and `tx_clipped` and `rx_clipped` count saturations, `tx_clipped` for every held burst with or without `sim.channel` (the bytes are decoded in every mode); the stats keep their names; no new refusal | #74, owner decision D5 and D7, 2026-12-04 |
-| 2026-12-05 | §0 Not in scope, §10 | the label of the transmit port is after the v4.0 freeze, not Phase 10 | Phase 10 stage A (owner decision P10-1…P10-7) |
+| 2026-12-05 | §0 Not in scope, §10 | the label of the transmit port is after the v4.0 release, not Phase 10 | Phase 10 stage A (owner decision P10-1…P10-7) |
 | 2026-12-05 | MR-4, MR-7, MR-13, MR-14, MR-19, MR-39, §6 | #74 S2: the Mock builds the `rx<k>_sc16` view beside `rx<k>` (RM-2): the same header with the `sc16` contract, 4 bytes per sample from its own pool, only while a link is attached to it; a stream is linked when either view is, and RM-38's refusal counts both views; before, `rx<k>` alone | #74 |
 | 2026-12-08 | MR-32 | the bytes of a burst are read as MA-5a says, a generated waveform's from the `Dispatched` | Phase 10 stage E, S1 |
 | 2026-12-09 | MR-2, MR-43 | 8c-1c: the `replay` selector key and a Replay radio's Mock mechanism (refusal order, the link schedule read from the live bookings, the Stop bound); the rules both Providers follow are RM-13, RM-14, RM-37 and RM-40 | 8c-1 (owner, 2026-12-08) |

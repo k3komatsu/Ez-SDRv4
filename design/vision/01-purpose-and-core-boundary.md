@@ -140,20 +140,20 @@ The Core coordinates the experiment.
 
 The Modules implement concrete execution.
 
-The Core box has two tiers: the **Kernel** (frozen contracts) and the **Vocabulary** crates (versioned, additive). §5 defines both.
+The Core box has two tiers: the **Kernel** (contracts that may break at a minor release) and the **Vocabulary** crates (versioned, additive). §5 defines both.
 
 ---
 
 # 5. What belongs in Core: three stability tiers
 
-"Core" must not mean two different things at once. Earlier drafts used it both for the experiment microkernel and for the whole shared domain vocabulary (about 45 concepts once §19–§49 are counted). Freezing all of them together paralyses evolution; freezing none of them makes "stable Module Contracts" an empty promise.
+"Core" must not mean two different things at once. Earlier drafts used it both for the experiment microkernel and for the whole shared domain vocabulary (about 45 concepts once §19–§49 are counted). Holding all of them together paralyses evolution; holding none of them makes "stable Module Contracts" an empty promise.
 
 The Core is therefore split into **three tiers with three stability policies**:
 
 ```text
 Tier          Stability                        Contents
 ────────────  ───────────────────────────────  ─────────────────────────────────────────────────
-Kernel        frozen at v4.0, strict semver    lifecycle, ownership, time primitives, data-plane
+Kernel        may break at a minor release     lifecycle, ownership, time primitives, data-plane
                                                primitives, event/action vocabulary, generic
                                                matching, envelopes of Spec/Binding/Plan/Manifest,
                                                Module API
@@ -162,7 +162,7 @@ Vocabulary    versioned per crate,             Radio Model, Calibration, Periphe
 Extensions    unstable, namespaced             backend-specific power (uhd.*, mock.*, ...)
 ```
 
-## Kernel (frozen)
+## Kernel
 
 ```text
 Run / Session lifecycle and transaction   prepare → arm → start → stop → cleanup, dependency DAG

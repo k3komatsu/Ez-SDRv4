@@ -2,7 +2,7 @@
 
 Ez-SDR v4 is a clean-sheet Rust rewrite of Ez-SDR — an SDR experiment runtime built around a small experiment microkernel (the Core tier) and replaceable Modules, with software simulation (`MockRadio` + `SimulationChannel`) treated as a first-class execution target equal to physical SDR hardware (USRP X300/X310 via UHD 4.10).
 
-Phases 1–8 (Kernel, Radio Model, Simulation Engine, MockRadio, SimulationChannel, Native Executor, Server & Python Easy API, Native UHD Provider, Mock <-> X310 parity), RFNoC Replay transmit (8c) and Phase 10 (in-experiment native components) are accepted, and receive Replay (`rx_replay`: record into the device memory, then read out) is implemented, as is the use of several USRPs together (8b), whose remaining bench checks come before the v4.0 release and its Kernel freeze. The v3 line lives in a separate repository.
+Phases 1–8 (Kernel, Radio Model, Simulation Engine, MockRadio, SimulationChannel, Native Executor, Server & Python Easy API, Native UHD Provider, Mock <-> X310 parity), RFNoC Replay transmit (8c) and Phase 10 (in-experiment native components) are accepted, and receive Replay (`rx_replay`: record into the device memory, then read out) is implemented, as is the use of several USRPs together (8b), whose remaining bench checks come before the v4.0 release. The v3 line lives in a separate repository.
 
 ## Quick Start (Software Mock — no hardware required)
 
@@ -195,6 +195,16 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=python \
     EZSDR_EXAMPLE_SERVER="$TARGET_DIR/debug/ezsdr-example-server" \
     python3 -m unittest discover -s python/tests
 ```
+
+## Versions
+
+From the v4.0 release:
+
+- **4.0.0 to 4.0.1** repairs faults. Programs, saved files and Rust components keep working. (A profile's `sim.radios` is provisional: KL-68.) A result that was wrong without a warning is repaired here too, and the change log says so.
+- **4.0 to 4.1** may change the Python calls and what a Rust component is written against, and may refuse a file that 4.0 saved. The change log gives the old form and the new one. A saved file is refused by its version number; it is never read with another meaning.
+- **5.0** is a redesign.
+
+A program that must keep running stays on one line of releases: `ezsdr~=4.0.0` takes 4.0.x only.
 
 ## License
 

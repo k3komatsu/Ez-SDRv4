@@ -19,7 +19,7 @@ fn ov_22_schema_freeze() {
     let problems = ezsdr_kernel::schema::check_committed(&schemas_dir(), &document_schemas(), update, ezsdr_kernel::schema::FROZEN);
     assert!(
         problems.is_empty(),
-        "OV-10: the committed schema is the contract. Re-run with EZSDR_UPDATE_SCHEMAS=1 and, after the freeze, add a SCHEMA_CHANGELOG.md entry (OV-12).\n{}",
+        "OV-10: the committed schema is the contract. Re-run with EZSDR_UPDATE_SCHEMAS=1 and, from the v4.0 release on, add a SCHEMA_CHANGELOG.md entry (OV-12).\n{}",
         problems.join("\n")
     );
 }
@@ -79,7 +79,7 @@ fn ov_12_a_description_or_title_is_not_the_shape() {
     assert_eq!(edited(|s| s["properties"]["description"]["description"] = "Fixed.".into()), annotation);
     assert_eq!(edited(|s| s["$defs"]["Inner"]["title"] = "Other".into()), annotation);
     assert_eq!(edited(|s| s["oneOf"][0]["description"] = "Fixed.".into()), annotation);
-    let shape = Some("in shape, which after the freeze is a new version (OV-12)");
+    let shape = Some("in shape, which from the v4.0 release is a new version (OV-12)");
     assert_eq!(
         edited(|s| {
             s["properties"].as_object_mut().unwrap().remove("description");

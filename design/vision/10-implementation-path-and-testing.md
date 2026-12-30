@@ -102,7 +102,7 @@ Hardware-specific extensions are allowed.
 
 Hardware-specific rewrites of experiment logic should not be the normal path.
 
-The parity test also measures the hardware's envelope — minimum timed-command lead, coercion grid, start lead and restart readiness, restart gap, sustainable throughput — and **fails if the Mock profile is more permissive than the measurement**. Profile values are updated from that measurement; versions follow AGENTS.md §6 (no version changes before the v4.0 freeze). A Mock that is stricter than the hardware is acceptable; one that is looser is a defect.
+The parity test also measures the hardware's envelope — minimum timed-command lead, coercion grid, start lead and restart readiness, restart gap, sustainable throughput — and **fails if the Mock profile is more permissive than the measurement**. Profile values are updated from that measurement; versions follow AGENTS.md §6 (no version changes before the v4.0 release). A Mock that is stricter than the hardware is acceptable; one that is looser is a defect.
 
 ---
 
@@ -113,7 +113,7 @@ This is directional, not a requirement to create every crate immediately.
 ```text
 Ez-SDR/
 │
-├── core/                      Kernel: frozen at v4.0 (§5)
+├── core/                      Kernel (§5)
 │   ├── ezsdr-types
 │   ├── ezsdr-kernel
 │   ├── ezsdr-module-api

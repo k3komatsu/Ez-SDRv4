@@ -1298,7 +1298,7 @@ impl WaveformRef {
 }
 
 /// The closed Kernel Action set: what a component emits into the real-time path.
-/// Adding a member is a Kernel major.
+/// Adding a member is a breaking change (OV-12d).
 ///
 /// Every timed Action names its instant with an `AbsoluteDeadline`, which Vision
 /// §19 defines for exactly this and which TM-15 made a distinct type so that
@@ -1311,7 +1311,7 @@ impl WaveformRef {
 pub enum Action {
     /// One transmit burst. Carries no channel list: which channels a burst uses is
     /// the Radio Model's (RS-49, RM-13), and deciding it here would put a radio
-    /// field in a frozen Kernel document. A radio burst's `metadata` is empty or
+    /// field in a Kernel document. A radio burst's `metadata` is empty or
     /// holds only parameters the Radio Model defines (RM-13, RM-14, RM-37, RM-44).
     TxBurst {
         /// The transmit stream (RS-49).

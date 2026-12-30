@@ -1,4 +1,4 @@
-# OV-12c: what outside code relies on. `T = …` is a closed shape, where a changed or new line is a Kernel major; `T.field` and `T::Variant` belong to a type that may grow, where a minor may add a line. A line that goes is always a major.
+# OV-12c: what outside code relies on. `T = …` is a closed shape, where a changed or new line is a breaking change (OV-12d); `T.field` and `T::Variant` belong to a type that may grow, where a new line is not. A line that goes always is.
 binding::AdmissionResult.coercions_preview
 binding::AdmissionResult.matched
 binding::AdmissionResult.rejected

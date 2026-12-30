@@ -236,7 +236,7 @@ RunError         RunNotRunning | UnknownEventKind { kind } | SectionNamespaceFor
 
 ### The Kernel Action set
 
-- **RS-48** The Kernel Action set is closed: `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` (Vision §5, §19). Adding a member is a Kernel major.
+- **RS-48** The Kernel Action set is closed: `TxBurst`, `SetTimer`, `UpdateParameter`, `Command`, `Emit`, `Stop`, `Abort` (Vision §5, §19). Adding a member is a breaking change (OV-12d).
   *Test:* `rs_48_action_set_is_closed_and_schematised`.
 - **RS-49** An Action is a document with a schema (spec 00 OV-10). Each carries its own fields, and all but `Abort` name a `Target` (§4), resolved per role by spec 06 KC-23, which `Stop` may leave unset (RS-50):
 
@@ -558,3 +558,4 @@ Subsampling and any export of counters (Sink Modules). Authentication (Vision §
 | 2026-12-29 | RS-49 | `Abort` carries `message`, not a `StopCause`: a Module could name the client as the cause | freeze review |
 | 2026-12-29 | RS-32d | a decoder's panic in the last cut lost the bodies it had taken | freeze review |
 | 2026-12-29 | RS-38 | `admission.needs` had left with SB-36 | freeze review |
+| 2026-12-30 | RS-48 | a new Action is a breaking change, which a minor release may make (OV-12d) | owner 2026-12-30 |

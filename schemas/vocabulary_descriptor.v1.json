@@ -69,7 +69,7 @@
     },
     "EventKindDecl": {
       "additionalProperties": false,
-      "description": "What a Vocabulary or the Kernel declares when it registers an event kind.\n\nA kind's default reaction is declared where the kind is registered: putting a\nradio kind's default reaction in the Kernel would be a radio policy decision\ninside a frozen tier.\n\nRule: RS-27, RS-28.",
+      "description": "What a Vocabulary or the Kernel declares when it registers an event kind.\n\nA kind's default reaction is declared where the kind is registered: putting a\nradio kind's default reaction in the Kernel would be a radio policy decision\ninside the Kernel.\n\nRule: RS-27, RS-28.",
       "properties": {
         "default": {
           "$ref": "#/$defs/Reaction",
