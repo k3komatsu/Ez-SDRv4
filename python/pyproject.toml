@@ -9,6 +9,14 @@ description = "Ez-SDR v4 Easy API: a client of ezsdr-server (design/16-easy-api.
 requires-python = ">=3.9"
 dependencies = ["numpy"]
 license = { text = "MIT" }
+urls = { Homepage = "https://github.com/k3komatsu/Ez-SDRv4" }
+
+[project.scripts]
+ezsdr-server-usrp = "ezsdr._usrp:main"
 
 [tool.setuptools]
 packages = ["ezsdr"]
+
+# What dist.py adds to a wheel: the simulated radio's server and the notices of what it links.
+[tool.setuptools.package-data]
+ezsdr = ["bin/*"]

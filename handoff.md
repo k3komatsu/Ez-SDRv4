@@ -70,7 +70,9 @@
 済んだ項目の記録：[24-prefreeze-audit](plan/maintenance/24-prefreeze-audit.md)，[32](plan/maintenance/32-test-line-sweep.md)（全規則の確認），[35-freeze-checks](plan/maintenance/35-freeze-checks.md)，[39](plan/maintenance/39-prefreeze-review.md)（凍結前の見直し），[freeze-dispositions](plan/maintenance/reviews/freeze-dispositions.md)（凍結レビュー），[spec-reading](plan/maintenance/reviews/spec-reading-dispositions.md)（仕様を見せない予想）．
 
 - [ ] 実機の確認（§2 の表）．
-- [ ] 配る道具：wheel を作る script，UHD の版を選べる Dockerfile，image を起動する command．
+- [x] 配る道具（12-30）：[dist.py](plan/maintenance/tools/dist.py)（`wheel`，`image --uhd`，`check`．公開はしない），[docker/server/Dockerfile](docker/server/Dockerfile)，起動用の command `ezsdr-server-usrp`（[_usrp.py](python/ezsdr/_usrp.py)）．image は模擬の radio と，装置が無いときの UHD の返事までしか試していない．
+- [ ] bench で `ezsdr-server-usrp` から実機の送受信を 1 回通す．
+- [ ] 公開の日にすること：README に `pip install ezsdr` と image の入れ方（FPGA を 4.10 に合わせること，共有の USRP を書き換えると他の人が困ること，WSL2 の案内）を書く．PyPI の project の説明文も．ghcr の package を公開に切り替える．
 - [ ] owner に公開の日を聞く．
 - [ ] **書式の番号を守り始める**：公開した書式の形はもう書き換えない（暫定の `sim.radios` を除く 70 個．OV-12）．`schema::FROZEN`（`crates/ezsdr-kernel/src/schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を公開後の形式に，crate と Python package の版を上げる（Kernel は今 `4.0.0-alpha.1`．それまで版は上げない）．
 - [ ] v3 の README に v4 への案内を 1 行足す（v3 は `k3komatsu/Ez-SDR` で v3.1 を開発中なので，そちらの作業で）．

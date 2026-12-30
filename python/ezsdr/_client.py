@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sysconfig
 from typing import Any, Optional, Tuple
 
 PROTOCOL = 2
@@ -69,8 +70,18 @@ def encode_header(request: dict, body: bytes) -> bytes:
 
 
 def find_server(server: Optional[str] = None) -> str:
-    """``server``, else ``EZSDR_SERVER``, else ``ezsdr-server`` on ``PATH`` (A8)."""
-    path = server or os.environ.get("EZSDR_SERVER") or shutil.which("ezsdr-server")
+    """``server``, else ``EZSDR_SERVER``, else ``ezsdr-server`` on ``PATH``, else the one in the installed package (A8). A bare
+    name is looked up on ``PATH``, then beside this Python, where a package installed in an environment that is not activated puts its commands."""
+    named = server or os.environ.get("EZSDR_SERVER")
+    if named:
+        named = os.fspath(named)
+        if os.path.dirname(named):
+            return named
+        path = shutil.which(named) or shutil.which(named, path=sysconfig.get_path("scripts"))
+        if not path:
+            raise Error(f"the server {named!r} was not found on PATH")
+        return path
+    path = shutil.which("ezsdr-server") or shutil.which(os.path.join(os.path.dirname(__file__), "bin", "ezsdr-server"))
     if not path:
         raise Error(
             "ezsdr-server was not found: build it with `cargo build -p ezsdr-server` "
