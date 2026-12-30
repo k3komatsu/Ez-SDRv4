@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import pickle
 import shutil
 import signal
 import subprocess
@@ -564,6 +565,62 @@ class EasyApi(unittest.TestCase):
         profile["bindings"]["rec"].pop("feed", None)
         profile["placements"]["links"][0]["from"]["port"] = "rx0"
         return spec, profile
+
+    def test_ea_16j_instants_order_and_count_in_seconds(self) -> None:
+        with self.connect() as sdr:
+            t = sdr.after(0.05)
+            for point in (t, sdr.now, sdr.start_instant, sdr.sleep(0.001), sdr.wait_until(sdr.after(0.001)), sdr.rx.next_at(sdr.start_instant, 1000)):
+                self.assertIsInstance(point, ezsdr.Instant)
+            later = t + 0.0000000011  # 1.1 ticks of 1 ns
+            self.assertEqual((later["ticks"] - t["ticks"], later["domain"]), (2, t["domain"]))
+            self.assertEqual([(t - 0.0000000011)["ticks"] - t["ticks"], (np.float32(0.1) + t)["ticks"] - t["ticks"]], [-1, 100_000_000])
+            self.assertEqual((later - t, t - later, t + 0.1 - t), (2e-9, -2e-9, 0.1))
+            self.assertEqual(sorted([later, t]), [t, later])
+            self.assertEqual([t < later, t <= t, t < t, later > t, t >= t, t > t], [True, True, False, True, True, False])
+            plain = {**t, "ticks": t["ticks"] + 1}
+            self.assertEqual((type(plain), t < plain, plain < later, later - plain, plain - later), (dict, True, True, 1e-9, -1e-9))
+            self.assertEqual((json.loads(json.dumps(t)), t), (dict(t), dict(t)))
+            self.assertEqual((type(t.copy()), str(dict(t) - t)), (ezsdr.Instant, "0.0"))
+            for wrong in (lambda: {} - t, lambda: t + "1", lambda: t + True, lambda: t + t, lambda: t < 1, lambda: t - {}, lambda: 1 - t):
+                self.assertRaises(TypeError, wrong)
+            self.assertEqual(sdr.rx.capture(100, at=t + 0.01).shape, (100,))
+        for kept in (pickle.loads(pickle.dumps(t)), copy.deepcopy(t)):
+            self.assertEqual((kept + 0.1 - t, kept < later), (0.1, True), "after the Session's end")
+
+    def test_ea_16j_a_pieces_start_goes_with_the_sessions_instants(self) -> None:
+        with self.connect() as sdr:
+            t = sdr.after(0.01)
+            (first,) = sdr.rx.pieces(sdr.rx.request(100, at=t))
+            self.assertNotEqual(first.start["domain"], t["domain"])
+            self.assertEqual((first.start - t, t - first.start, first.start <= t, first.start >= t), (0.0, 0.0, True, True))
+            self.assertEqual((first.start - (t - 0.01), (t - 0.01) - first.start), (0.01, -0.01))
+            self.assertEqual((first.start + 0.0000015)["ticks"] - first.start["ticks"], 2, "1.5 samples at 1 MS/s, rounded up")
+            sdr.rx.stop()
+            sdr.rx.start()
+            (second,) = sdr.rx.pieces(sdr.rx.request(100))
+            self.assertNotEqual(second.start["domain"], first.start["domain"])
+            self.assertTrue(t < second.start and first.start < second.start)
+            self.assertEqual(second.start - first.start, second.start - t, "two receive starts, through their root")
+            changed = first.start.copy()
+            changed["domain"] = dict(t["domain"])
+            for wrong in (lambda: changed - t, lambda: t < changed, lambda: changed + 0.1):
+                with self.assertRaisesRegex(ezsdr.Error, "was changed since"):
+                    wrong()
+            with self.assertRaisesRegex(ezsdr.Error, "relation of the clocks"):
+                first.start < {"domain": {"node": 9, "local": 9}, "ticks": 0}
+
+    def test_ea_16j_instants_of_two_runs_do_not_go_together(self) -> None:
+        with self.connect() as sdr:
+            spec, profile = self.cf32_child(sdr)
+            result = sdr.run(spec, profile=profile, duration=0.01)
+            (artifact,) = result.manifest["artifacts"]["rec"]
+            (piece,), (again,) = result.pieces(artifact), sdr.pieces(artifact)
+            self.assertEqual((again.start - piece.start, (piece.start + 0.001)["ticks"] - piece.start["ticks"]), (0.0, 1000))
+            clock = next(c for c in result.manifest["clocks"]["sample_clocks"] if c["domain"] == piece.start["domain"])
+            self.assertEqual(piece.start - clock["origin"], piece.start["ticks"] / 1e6, "placed by the child's Manifest")
+            for mix in (lambda: sdr.now < again.start, lambda: again.start - sdr.now, lambda: max(sdr.now, piece.start)):
+                with self.assertRaisesRegex(ezsdr.Error, "two Runs"):
+                    mix()
 
     def test_ea_17_a_child_runs_artifact_is_read_by_the_session_and_by_its_result(self) -> None:
         # The Session's default recorder is fed from `rx0_sc16`, the child's from `rx0`: the Session knows the view of the artifacts of a child Run it
@@ -2738,7 +2795,7 @@ class DurationRequests(unittest.TestCase):
         # One exact reading and one rounding up, sent as ticks of the 1 GHz root (`run` as
         # nanoseconds); the last two cases are read under numpy's legacy printing, where `str`
         # would write 0.3 for the first.
-        reply = {"now": {}, "index": None, "entry": {"outcome": {"kind": "admitted"}}, "manifest": {}, "path": "", "events": []}
+        reply = {"now": {"domain": self.ROOT, "ticks": 0}, "index": None, "entry": {"outcome": {"kind": "admitted"}}, "manifest": {}, "path": "", "events": []}
         cases = [
             (0.0, 0, False), (1e-12, 1, False), (1e-9, 1, False), (1.0000000001e-9, 2, False),
             (0.0041, 4_100_000, False), (np.float64(0.0041), 4_100_000, False),

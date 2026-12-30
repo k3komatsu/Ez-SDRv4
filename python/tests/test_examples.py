@@ -75,10 +75,8 @@ class Examples(unittest.TestCase):
         # The sweep's three peaks: 6 dB more transmit gain, twice the amplitude.
         peaks = [float(line.split()[1]) for line in out.getvalue().splitlines() if line.split()[0] in ("0", "6", "12")]
         np.testing.assert_allclose(peaks, [0.25, 0.5, 1.0], rtol=0.01)
-        seconds = [float(line.split()[0]) for line in out.getvalue().splitlines() if line.endswith(" s")]
-        self.assertEqual(len(seconds), 1)
-        # 1000 samples at 1 MS/s, the first at the call's own instant: 999 sample periods to the last.
-        self.assertGreaterEqual(seconds[0], 0.000999)
+        # Two captures asked for by instant: each begins where it was asked to.
+        self.assertEqual([line for line in out.getvalue().splitlines() if line.endswith(" s")], ["0.01 s: 0.01 s", "0.02 s: 0.02 s"])
 
     def test_timed_loopback_finds_the_chirp_at_the_same_sample_every_time(self) -> None:
         r = example("timed_loopback")

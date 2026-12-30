@@ -117,18 +117,21 @@ A radio connected with receive Replay (it records into its own memory and reads 
 
 ### Instants, streams and errors
 
-An instant (`sdr.now`, `sdr.after(s)`) is a dict, `{"domain": ..., "ticks": n}`. The tick rate is in the Manifest, which exists only after the `with` block (`sdr.manifest` is `None` inside it). A piece's `start` (`sdr.pieces`) is on another clock, which counts the samples of one receive start: do not subtract one from the other.
+An instant (`sdr.now`, `sdr.after(s)`, the `start` of a piece) compares, and counts in seconds. `t1 - t0` is a `float`; adding seconds rounds up to a tick of the clock. Instants of two Sessions do not go together (`ezsdr.Error`).
 
 ```python
 import ezsdr
 with ezsdr.connect(rx={0: 0}) as sdr:
-    t0 = sdr.now
-    sdr.rx.capture(1000)
-    t1 = sdr.now
-root = next(d for d in sdr.manifest["clocks"]["domains"] if d["id"] == t0["domain"])
-rate = root["kind"]["tick_rate"]
-print((t1["ticks"] - t0["ticks"]) * rate["den"] / rate["num"], "s")
+    t0 = sdr.after(0.05)
+    captures = {}
+    for t in sorted([t0 + 0.02, t0 + 0.01]):      # one stream's captures are asked for in their order
+        with sdr.aligned(t, wait=False):
+            captures[t - t0] = sdr.rx.request(1000)
+    for seconds, request in captures.items():
+        print(seconds, "s:", sdr.rx.pieces(request)[0].start - t0, "s")
 ```
+
+It is also a dict, `{"domain": ..., "ticks": n}`, as Specs and Manifests write it. One you build yourself, `{**t, "ticks": n}`, is a plain dict: it can be given as `at`, and compared with an instant, but takes no seconds.
 
 With several streams, `sdr.rx` and `sdr.tx` are stream 0; the others are in `sdr.rx_streams` and `sdr.tx_streams`. To capture both channels together put them in one stream, `rx={0: [0, 1]}`. Without a profile every receive stream can be captured; a profile of your own needs a recorder for each stream you capture. A profile's `environment` section under `sim.`, `radio.`, `sink.` or `ezsdr.` that does not exist (a misspelling) is refused, and a real radio refuses every `sim.` section; a section of your own name is kept as a note.
 

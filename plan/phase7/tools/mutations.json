@@ -409,7 +409,7 @@
   "id": "V10",
   "name": "sleep returns None",
   "file": "python/ezsdr/session.py",
-  "old": "        self._tell()\n        return now\n\n    def wait_until",
+  "old": "        self._tell()\n        return self._instant(now)\n\n    def wait_until",
   "new": "        self._tell()\n\n    def wait_until",
   "python": "test_easy_api.EasyApi.test_sleep_returns_the_instant"
  },

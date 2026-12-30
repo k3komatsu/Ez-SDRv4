@@ -2937,6 +2937,86 @@
   "python": "test_telling.Texts.test_ea_16c_a_late_start_and_a_device_miss_are_told_apart"
  },
  {
+  "id": "ITM-1",
+  "name": "EA-16j: instants of two Runs compare",
+  "file": "python/ezsdr/session.py",
+  "old": "if isinstance(other, Instant) and other._run != self._run:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16j_instants_of_two_runs_do_not_go_together"
+ },
+ {
+  "id": "ITM-2",
+  "name": "EA-16j: a SampleClock's origin is left out",
+  "file": "python/ezsdr/session.py",
+  "old": "(root[0], root[1] + t[\"ticks\"] * root[2])",
+  "new": "(root[0], t[\"ticks\"] * root[2])",
+  "python": "test_easy_api.EasyApi.test_ea_16j_a_pieces_start_goes_with_the_sessions_instants"
+ },
+ {
+  "id": "ITM-3",
+  "name": "EA-16j: unrelated clocks compare",
+  "file": "python/ezsdr/session.py",
+  "old": "if placed[0][0] != placed[1][0]:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16j_a_pieces_start_goes_with_the_sessions_instants"
+ },
+ {
+  "id": "ITM-4",
+  "name": "EA-16j: a difference across clocks takes the sample rate",
+  "file": "python/ezsdr/session.py",
+  "old": "                rate = rate * root[2]\n",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16j_a_pieces_start_goes_with_the_sessions_instants"
+ },
+ {
+  "id": "ITM-5",
+  "name": "EA-16j: a SampleClock's rate is not its nominal rate",
+  "file": "python/ezsdr/session.py",
+  "old": "for k in (\"root_ticks_per_tick\", \"nominal_rate\"))",
+  "new": "for k in (\"root_ticks_per_tick\", \"root_ticks_per_tick\"))",
+  "python": "test_easy_api.EasyApi.test_ea_16j_a_pieces_start_goes_with_the_sessions_instants"
+ },
+ {
+  "id": "ITM-6",
+  "name": "EA-16j: added seconds round down",
+  "file": "python/ezsdr/session.py",
+  "old": "math.ceil(s * self._known(self._rate))",
+  "new": "math.floor(s * self._known(self._rate))",
+  "python": "test_easy_api.EasyApi.test_ea_16j_instants_order_and_count_in_seconds"
+ },
+ {
+  "id": "ITM-7",
+  "name": "EA-16j: a child's capture is placed on the Session's clocks",
+  "file": "python/ezsdr/session.py",
+  "old": "self._child_instants.get(_identity(artifact), self._instant)",
+  "new": "self._instant",
+  "python": "test_easy_api.EasyApi.test_ea_16j_instants_of_two_runs_do_not_go_together"
+ },
+ {
+  "id": "ITM-8",
+  "name": "EA-16j: numpy takes the addition",
+  "file": "python/ezsdr/session.py",
+  "old": "    __array_ufunc__ = None  # a numpy number leaves ``+`` to this class\n",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16j_instants_order_and_count_in_seconds"
+ },
+ {
+  "id": "ITM-9",
+  "name": "EA-16j: an instant whose domain was changed counts on its old clock",
+  "file": "python/ezsdr/session.py",
+  "old": "        if self[\"domain\"] != self._domain:",
+  "new": "        if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16j_a_pieces_start_goes_with_the_sessions_instants"
+ },
+ {
+  "id": "ITM-10",
+  "name": "EA-16j: a document less an instant has the wrong sign",
+  "file": "python/ezsdr/session.py",
+  "old": "return 0.0 - (self - other) if",
+  "new": "return (self - other) if",
+  "python": "test_easy_api.EasyApi.test_ea_16j_instants_order_and_count_in_seconds"
+ },
+ {
   "id": "SPR-1",
   "name": "RunResult.capture ignores its index",
   "file": "python/ezsdr/session.py",
@@ -39253,8 +39333,8 @@
   "id": "N73S4-26",
   "name": "S4 pieces allocates its arrays (sc16 at any channel count, cf32 for several) after the read",
   "file": "python/ezsdr/session.py",
-  "old": "outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read\n        buffer = self._read_into(artifact)",
-  "new": "buffer = self._read_into(artifact)\n        outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]",
+  "old": "outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read\n        starts = [instant({**m[\"first\"], \"ticks\": begin}) for m, begin, *_ in runs]\n        buffer = self._read_into(artifact)",
+  "new": "starts = [instant({**m[\"first\"], \"ticks\": begin}) for m, begin, *_ in runs]\n        buffer = self._read_into(artifact)\n        outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]",
   "python": "test_capture_memory.CaptureInMemory.test_ea_16_a_failed_output_allocation_leaves_the_pieces_of_a_capture_to_be_read"
  },
  {
@@ -68064,8 +68144,8 @@
   "id": "TL60",
   "name": "EA-16: pieces reads before it tells",
   "file": "python/ezsdr/session.py",
-  "old": "        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f\"{late}: ask further ahead, or after the earlier requests\", artifact)])\n        return self._pieces(artifact, self._bare_output(handle.recorder))",
-  "new": "        read = self._pieces(artifact, self._bare_output(handle.recorder))\n        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f\"{late}: ask further ahead, or after the earlier requests\", artifact)])\n        return read",
+  "old": "        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f\"{late}: ask further ahead, or after the earlier requests\", artifact)])\n        return self._pieces(artifact, self._instant, self._bare_output(handle.recorder))",
+  "new": "        read = self._pieces(artifact, self._instant, self._bare_output(handle.recorder))\n        self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f\"{late}: ask further ahead, or after the earlier requests\", artifact)])\n        return read",
   "python": "test_telling.Mock.test_ea_16c_a_capture_tells_before_it_reads_and_a_promoted_warning_keeps_its_samples"
  },
  {
@@ -71515,27 +71595,19 @@
    "python": "test_telling.Answers.test_ea_16c_a_refused_start_claims_no_more_than_its_answer"
  },
  {
-   "id": "N44-4b-46",
-   "name": "EA-16i: the instant a call returns is the Session's own record",
-   "file": "python/ezsdr/session.py",
-   "old": "self._now = dict(result[\"now\"])",
-   "new": "self._now = result[\"now\"]",
-   "python": "test_easy_api.EasyApi.test_ea_17j_what_the_session_hands_out_is_the_caller_s_to_change"
- },
- {
    "id": "N44-4b-47",
-   "name": "EA-16i: the start instant handed out is the one the warnings count from",
+   "name": "EA-16j: an instant shares its clock's document with what the Session keeps",
    "file": "python/ezsdr/session.py",
-   "old": "self._start: dict = copy.deepcopy(self.start_instant)",
-   "new": "self._start: dict = self.start_instant",
+   "old": "super().__init__({**point, \"domain\": dict(point[\"domain\"])})",
+   "new": "super().__init__(point)",
    "python": "test_easy_api.EasyApi.test_ea_17j_what_the_session_hands_out_is_the_caller_s_to_change"
  },
  {
    "id": "N44-4b-48",
    "name": "EA-16i: next_pps() hands out the Session's own root",
    "file": "python/ezsdr/session.py",
-   "old": "return {\"domain\": dict(self._root), \"ticks\": (-(-earliest",
-   "new": "return {\"domain\": self._root, \"ticks\": (-(-earliest",
+   "old": "return self._instant({\"domain\": self._root, \"ticks\": (-(-earliest // second) + int(k) - 1) * second})",
+   "new": "return {\"domain\": self._root, \"ticks\": (-(-earliest // second) + int(k) - 1) * second}",
    "python": "test_easy_api.EasyApi.test_ea_17j_what_the_session_hands_out_is_the_caller_s_to_change"
  },
  {

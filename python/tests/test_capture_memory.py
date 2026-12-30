@@ -666,7 +666,7 @@ class WholeCapture(unittest.TestCase):
         # A cf32 view is not judged.
         loud = np.full(5, 2 + 0j, "<c8").tobytes()
         self.assertEqual(read(lambda held: held._read_capture(piece_artifact([clean_map()], 40)), loud)[1], [])
-        self.assertEqual(read(lambda held: held._pieces(piece_artifact([clean_map()], 40)), loud)[1], [])
+        self.assertEqual(read(lambda held: held._pieces(piece_artifact([clean_map()], 40), dict), loud)[1], [])
         # A Run's result.
         result = types.SimpleNamespace(manifest={"artifacts": {"rec": [whole]}}, _session=None)
 
@@ -681,9 +681,9 @@ class WholeCapture(unittest.TestCase):
         artifact = piece_artifact([m], 9 * 2 * 4, contract="ezsdr.stream.sc16")
         codes = np.zeros((9, 2, 2), "<i2")
         codes[1:3, 1] = 32767  # ticks 2 and 3 of channel 1: invalid
-        self.assertEqual(read(lambda held: held._pieces(artifact), codes.tobytes())[1], [])
+        self.assertEqual(read(lambda held: held._pieces(artifact, dict), codes.tobytes())[1], [])
         codes[0, 0] = codes[5, 0] = 32767
-        got, told = read(lambda held: held._pieces(artifact), codes.tobytes())
+        got, told = read(lambda held: held._pieces(artifact, dict), codes.tobytes())
         self.assertEqual([str(t).split(" are at")[0] for t in told], ["2 of 16 received samples (row 0)"])
         self.assertIs(told[0].samples, got)
 
@@ -809,6 +809,7 @@ class Pieces(unittest.TestCase):
         sdr = ezsdr.Session(Mock(), {"run": "t", "dir": "", "profile": {"bindings": bindings}, "start_instant": at, "now": at,
                                      "root_rate": {"num": 1, "den": 1}, "capture_memory_bytes": 1 << 30, "event_kinds": [], "effective": {}})
         sdr._read_into = Mock(return_value=bytearray(data))
+        sdr._connection.call.return_value = ({"now": at, "sample_clocks": []}, b"")  # a `status` that knows no other clock
         # What these tests pin is the reading; the identity (id, uri, hash, continuity) has tests of its own.
         sdr._artifacts = Any_()
         return sdr

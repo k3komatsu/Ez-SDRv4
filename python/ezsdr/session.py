@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import math
+import operator
 import os
 import re
 import sys
@@ -455,13 +456,116 @@ class CaptureGap(Error):
         self.artifact = artifact
 
 
+class Instant(dict):
+    """An instant as a ``TimePoint`` document, ``{"domain": ..., "ticks": n}``, that also compares and counts in seconds (EA-16j): ``t1 < t2`` (so ``sorted`` and ``max``),
+    ``t + 0.1``, ``t - 0.1`` (rounded up to a tick, as ``Session.after`` does) and ``t2 - t1`` in seconds. The start of a ``Piece``, which counts samples, and the
+    Run's own instants go together; instants of two Runs, or on clocks whose relation is not known, raise ``Error``. ``==`` compares the documents."""
+
+    __array_ufunc__ = None  # a numpy number leaves ``+`` to this class
+
+    def __init__(self, point: dict, run: Optional[str], rate: Optional[Fraction], root: Optional[Tuple[dict, Fraction, Fraction]] = None):
+        """``rate`` is the ticks per second of ``point``'s clock, ``root`` a SampleClock's root, its origin there and the root ticks of one tick (``None``: ``point`` is on a root)."""
+        super().__init__({**point, "domain": dict(point["domain"])})  # the caller's to change
+        self._run, self._domain, self._rate, self._root = run, dict(point["domain"]), rate, root
+
+    def copy(self) -> "Instant":
+        return copy.deepcopy(self)
+
+    def _unchanged(self) -> None:
+        """What is known here is of the clock the instant was given on."""
+        if self["domain"] != self._domain:
+            raise Error(f"EA-16j: this instant was given on the clock {self._domain} and its `domain` was changed since")
+
+    def _with(self, other: dict) -> Tuple[Fraction, Fraction, Optional[Fraction]]:
+        """The ticks of both on one clock, and its rate."""
+        if isinstance(other, Instant) and other._run != self._run:
+            raise Error("EA-16j: these instants are of two Runs, whose clocks have no known relation")
+        same, placed, rates = self["domain"] == other["domain"], [], []
+        for t in (self, other):
+            rate = root = None
+            if isinstance(t, Instant):
+                t._unchanged()
+                rate, root = t._rate, t._root
+            if root is None or same:
+                placed.append((t["domain"], Fraction(t["ticks"])))
+            else:
+                placed.append((root[0], root[1] + t["ticks"] * root[2]))
+                rate = rate * root[2]
+            rates.append(rate)
+        if placed[0][0] != placed[1][0]:
+            raise Error(f"EA-16j: the relation of the clocks {self['domain']} and {other['domain']} is not known here")
+        return placed[0][1], placed[1][1], rates[0] or rates[1]
+
+    def _compare(self, other: Any, holds: Any) -> Any:
+        if not _is_point(other):
+            return NotImplemented
+        a, b, _ = self._with(other)
+        return holds(a, b)
+
+    def __lt__(self, other: Any) -> bool:
+        return self._compare(other, operator.lt)
+
+    def __le__(self, other: Any) -> bool:
+        return self._compare(other, operator.le)
+
+    def __gt__(self, other: Any) -> bool:
+        return self._compare(other, operator.gt)
+
+    def __ge__(self, other: Any) -> bool:
+        return self._compare(other, operator.ge)
+
+    def __add__(self, seconds: Any) -> "Instant":
+        if isinstance(seconds, dict):
+            return NotImplemented
+        s = _seconds(seconds)
+        self._unchanged()
+        return Instant({**self, "ticks": self["ticks"] + math.ceil(s * self._known(self._rate))}, self._run, self._rate, self._root)
+
+    __radd__ = __add__
+
+    def __sub__(self, other: Any) -> Any:
+        if _is_point(other):
+            a, b, rate = self._with(other)
+            return float((a - b) / self._known(rate))
+        return NotImplemented if isinstance(other, dict) else self + -_seconds(other)
+
+    def __rsub__(self, other: Any) -> Any:
+        return 0.0 - (self - other) if _is_point(other) else NotImplemented
+
+    def _known(self, rate: Optional[Fraction]) -> Fraction:
+        if rate is None:
+            raise Error(f"EA-16j: the rate of the clock {self['domain']} is not known here")
+        return rate
+
+
+def _instant(point: dict, run: Optional[str], rates: Mapping[Tuple[int, int], Fraction], clock: Optional[dict]) -> Instant:
+    """``point`` as an ``Instant``: ``rates`` are the known roots' ticks per second, ``clock`` its SampleClock record when it is on one."""
+    if clock is None:
+        return Instant(point, run, rates.get(_key(point["domain"])))
+    per, rate = (Fraction(clock[k]["num"], clock[k]["den"]) for k in ("root_ticks_per_tick", "nominal_rate"))
+    return Instant(point, run, rate, (dict(clock["root"]), Fraction(clock["origin"]["ticks"]), per))
+
+
+def _manifest_instant(manifest: dict) -> Any:
+    """What makes an ``Instant`` of a point of the Run whose Manifest this is."""
+    clocks = manifest.get("clocks") or {}
+    rates = {_key(d["id"]): Fraction(d["kind"]["tick_rate"]["num"], d["kind"]["tick_rate"]["den"]) for d in clocks.get("domains", []) if d["kind"]["kind"] == "root"}
+    listed = {_key(c["domain"]): c for c in clocks.get("sample_clocks", [])}
+    run = (manifest.get("run") or {}).get("id")
+    return lambda point: _instant(point, run, rates, listed.get(_key(point["domain"])))
+
+
+def _key(domain: dict) -> Tuple[int, int]:
+    return domain["node"], domain["local"]
+
+
 @dataclass(frozen=True)
 class Piece:
     """One run of a capture without a gap on one SampleClock (EA-17): ``start`` is the ``TimePoint`` of its first sample,
     ``samples`` ``(channels, n)``, or ``(n,)`` when ``connect`` asked for the stream with a bare channel, and ``invalid`` per channel the stretches
     ``(begin, end)`` of the piece (sample numbers, ``end`` excluded) that channel did not receive validly: empty when valid."""
 
-    start: dict
+    start: Instant
     samples: np.ndarray
     invalid: List[List[Tuple[int, int]]]
 
@@ -557,9 +661,13 @@ def _front(n: int, rate: Fraction) -> int:
     return max(n, 4) + max(3, math.ceil(rate * 15 / 10**6)) if n <= 32 else n + 4
 
 
+def _is_point(value: Any) -> bool:
+    return isinstance(value, dict) and "domain" in value and "ticks" in value
+
+
 def _is_instant(at: Any) -> None:
     """``Error`` unless ``at`` is ``None`` or a ``TimePoint`` document: a number of seconds is the likely mistake (EA-16)."""
-    if at is not None and not (isinstance(at, dict) and "domain" in at and "ticks" in at):
+    if at is not None and not _is_point(at):
         raise Error(f"EA-16: an instant is what sdr.after(seconds) returns, e.g. at=sdr.after(0.05), not {at!r}")
 
 
@@ -1167,7 +1275,7 @@ class Rx(_Stream):
         return entry
 
 
-    def next_at(self, start: dict, period: int, ahead: Any = 0.05) -> dict:
+    def next_at(self, start: dict, period: int, ahead: Any = 0.05) -> Instant:
         """The first instant ``start`` plus a whole number of ``period`` receive samples that
         is at least ``ahead`` seconds after the Run's current instant, as a ``TimePoint`` on
         the primary root — where a capture of a waveform repeated from ``start`` begins at its
@@ -1198,7 +1306,7 @@ class Rx(_Stream):
         ticks = math.floor(index * per)
         if math.ceil(ticks / per) != index:  # per < 1 only
             raise Error(f"EA-16: {path} has more than one sample per root tick, and no tick names sample {index}")
-        return {"domain": start["domain"], "ticks": origin + ticks}
+        return self._session._instant({"domain": start["domain"], "ticks": origin + ticks})
 
     def _output(self) -> "Output":
         return Output(self._session, self._session._recorder(self._radio, self._number), self)
@@ -1537,11 +1645,11 @@ class _Readers:
         uri = artifact["uri"] if isinstance(artifact, dict) else artifact
         return self._call({"op": "read", "uri": uri})[1]
 
-    def _pieces(self, artifact: dict, bare: bool = False) -> List[Piece]:
+    def _pieces(self, artifact: dict, instant: Any, bare: bool = False) -> List[Piece]:
         """A capture's runs without a gap, read once (EA-17): one ``Piece`` for each run of its continuity on one SampleClock
         and channel count, with the channels it did not receive validly marked (``Piece.invalid``), as ``complex64``
         by its ``contract``. ``Error`` before anything is sent when it states no contract this package decodes or the
-        continuity does not account for ``size_bytes``; the bytes of a capture in memory are read once (``not_held``
+        continuity does not account for ``size_bytes``; ``instant`` makes the pieces' starts (EA-16j); the bytes of a capture in memory are read once (``not_held``
         after that), a file's again and again."""
         bps = _width(artifact)
         runs = _runs(artifact, bps)
@@ -1552,9 +1660,10 @@ class _Readers:
                 "read its bytes with read()"
             )
         outs = [None if channels == 1 and bps == CF32_BYTES else np.empty((channels, end - begin), dtype=np.complex64) for _, begin, end, _, channels in runs]  # before the read
+        starts = [instant({**m["first"], "ticks": begin}) for m, begin, *_ in runs]
         buffer = self._read_into(artifact)
         pieces, walks = [], {}
-        for (m, begin, end, offset, channels), out in zip(runs, outs):
+        for (m, begin, end, offset, channels), out, start in zip(runs, outs, starts):
             n = end - begin
             flat = _decode(buffer, offset, n, channels, bps, into=None if out is None else out.T)
             marks = []
@@ -1563,7 +1672,7 @@ class _Readers:
                     walks[(id(m), c)] = _Validity(m, c)
                 marks.append(walks[(id(m), c)].invalid(begin, end))
             rows = flat.T if out is None else out
-            pieces.append(Piece({**m["first"], "ticks": begin}, rows[0] if bare and channels == 1 else rows, marks))
+            pieces.append(Piece(start, rows[0] if bare and channels == 1 else rows, marks))
         if bps == SC16_BYTES:
             _full_scale(pieces, pieces)
         return pieces
@@ -1614,7 +1723,7 @@ class RunResult(_Strict):
         """The runs of a capture without a gap, as ``Session.pieces`` returns them, of an artifact this Run wrote (``Error`` otherwise)."""
         if not any(_identity(a) == _identity(artifact) for listed in self.manifest.get("artifacts", {}).values() for a in listed):
             raise Error(f"EA-17: {artifact.get('id')} is not an artifact this Run wrote; read it with the result of the Run that wrote it")
-        return self._session._pieces(artifact)
+        return self._session._pieces(artifact, _manifest_instant(self.manifest))
 
     def capture(self, output: str, index: Optional[int] = None) -> np.ndarray:
         """The capture the Run's output ``output`` wrote, always ``(channels, n)``, one channel included. With several captures (a schedule or a component can ask for more), ``index`` names one,
@@ -1718,12 +1827,14 @@ class Session(_Strict, _Readers):
         # Read once too: the record bound `N` (RS-34a).
         self._bound: int = ((connected["profile"].get("environment") or {}).get("ezsdr.events") or {}).get("delivered_per_source_kind", 1000)
         # What is kept and also handed out is copied: the caller's changes to it are the caller's alone.
-        self.start_instant: dict = connected["start_instant"]
-        self._start: dict = copy.deepcopy(self.start_instant)
+        self._start: dict = connected["start_instant"]
         self._now: dict = dict(connected["now"])
         # The primary root and its nominal rate, on which a Duration's ticks count (EA-12).
         self._root: dict = dict(connected["now"]["domain"])
         self._rate = Fraction(connected["root_rate"]["num"], connected["root_rate"]["den"])
+        self.start_instant: Instant = self._instant(connected["start_instant"])
+        # What makes the pieces' starts of a child Run's captures, by artifact (EA-16j).
+        self._child_instants: Dict[Tuple[Any, Any, Any, str], Any] = {}
         # What the primary root's tick zero is, the Kernel's EpochRef (TM-3, EA-10).
         self._epoch: Optional[dict] = connected.get("root_epoch")
         # The numbers the server gave the streams `connect` named, per radio (EA-10).
@@ -1775,7 +1886,7 @@ class Session(_Strict, _Readers):
         if isinstance(result.get("events"), int):
             self._seen = max(self._seen, result["events"])
         if "now" in result:
-            self._now = dict(result["now"])
+            self._now = result["now"]
         if "sample_clocks" in result:
             self._clocks = result["sample_clocks"]
         listed = result.get("events")  # `status` counts them (an int); `events` lists them
@@ -1941,6 +2052,17 @@ class Session(_Strict, _Readers):
         if listed() is None and all(c["root"] != domain for c in self._clocks):
             self._status()
         return listed()
+
+    def _instant(self, point: dict) -> Instant:
+        """``point`` of this Run as an ``Instant`` (EA-16j). The Run's end does not raise here: only what is known already is used then, and the next call tells the end."""
+        clock = None
+        if point["domain"] != self._root:
+            told = self._ended_raised
+            try:
+                clock = self._clock(point["domain"])
+            except RunEnded:
+                self._ended_raised = told
+        return _instant(point, self.run_id, {_key(self._root): self._rate}, clock)
 
     def _refuse_passed(self, at: Any, capture: bool = False) -> None:
         """``Error`` before anything is sent when ``at`` is before the instant of the last reply (EA-17j). An instant this client cannot place on the primary root goes to the server."""
@@ -2160,7 +2282,7 @@ class Session(_Strict, _Readers):
         _width(artifact)
         late = self._late_text(handle, artifact)
         self._tell(artifact=artifact, first=[] if late is None else [EzsdrWarning(f"{late}: ask further ahead, or after the earlier requests", artifact)])
-        return self._pieces(artifact, self._bare_output(handle.recorder))
+        return self._pieces(artifact, self._instant, self._bare_output(handle.recorder))
 
     def output(self, name: str) -> "Output":
         """The captures of the output ``name``, a recorder of the Session's profile with a ``feed`` (EA-17): a radio's receive stream, or a component's output port when
@@ -2189,7 +2311,7 @@ class Session(_Strict, _Readers):
         bare = self._artifacts.get(_identity(artifact))
         if bare is None:
             raise Error(f"EA-17: {artifact.get('id')}: no event and no child Run of this Session reported it, so it is not this Session's to read")
-        return self._pieces(artifact, bare)
+        return self._pieces(artifact, self._child_instants.get(_identity(artifact), self._instant), bare)
 
     def _fits_memory(self, n: int, channels: int, bps: int) -> None:
         """Raises ``Error`` when ``n`` samples of ``channels`` channels of ``bps`` bytes, charged in whole chunks, are more than
@@ -2213,9 +2335,9 @@ class Session(_Strict, _Readers):
     # -- time and state
 
     @property
-    def now(self) -> dict:
-        """The Run's current instant, as a ``TimePoint`` document. Given back as an ``at`` it may have passed (on a device-paced Session it has): name an instant ahead with ``after``."""
-        return self._status()["now"]
+    def now(self) -> Instant:
+        """The Run's current ``Instant``. Given back as an ``at`` it may have passed (on a device-paced Session it has): name an instant ahead with ``after``."""
+        return self._instant(self._status()["now"])
 
     @property
     def effective(self) -> Dict[str, Dict[str, Any]]:
@@ -2250,7 +2372,7 @@ class Session(_Strict, _Readers):
         if starts:
             self._wait_starts(starts)
 
-    def after(self, seconds: float) -> dict:
+    def after(self, seconds: float) -> Instant:
         """The instant ``seconds`` after the Run's current one: ``now`` plus
         ``ceil(s · root_rate)`` ticks, with ``s`` read as EA-16's *Seconds* says before
         ``status`` is asked (so ``0.001`` is exactly a thousandth); it may be negative
@@ -2258,9 +2380,9 @@ class Session(_Strict, _Readers):
         names one ahead, ``rx.capture(n, at=sdr.after(0.05))`` (EA-17)."""
         s = _seconds(seconds)
         now = self._status()["now"]
-        return {**now, "ticks": now["ticks"] + math.ceil(s * self._rate)}
+        return self._instant({**now, "ticks": now["ticks"] + math.ceil(s * self._rate)})
 
-    def next_pps(self, k: int = 1, ahead: Any = 0.05) -> dict:
+    def next_pps(self, k: int = 1, ahead: Any = 0.05) -> Instant:
         """The ``k``-th PPS edge at least ``ahead`` seconds after the Run's current instant, as
         a ``TimePoint`` on the primary root (EA-16): every whole second of the root is a PPS edge
         when its epoch is ``pps`` (the USRPs' time was set at one PPS edge and device 0's PPS comes
@@ -2275,9 +2397,9 @@ class Session(_Strict, _Readers):
             raise Error(f"EA-16: a second is not a whole number of root ticks at {self._rate} ticks/s")
         second = self._rate.numerator
         earliest = self._duration(ahead)["ticks"] + self._status()["now"]["ticks"]
-        return {"domain": dict(self._root), "ticks": (-(-earliest // second) + int(k) - 1) * second}
+        return self._instant({"domain": self._root, "ticks": (-(-earliest // second) + int(k) - 1) * second})
 
-    def sleep(self, seconds: float) -> dict:
+    def sleep(self, seconds: float) -> Instant:
         """``run.wait_until(now + seconds)`` in the Run's time (Vision §54); never
         ``time.sleep``. Returns the instant the Run stands at (EA-16, VE-6). An exception that
         ends the call while it waits (``KeyboardInterrupt`` included) ends the Session, as
@@ -2285,9 +2407,9 @@ class Session(_Strict, _Readers):
         self._refuse_waiting("sleep")
         now = self._call({"op": "advance", "by": self._duration(seconds)})[0]["now"]
         self._tell()
-        return now
+        return self._instant(now)
 
-    def wait_until(self, t: dict) -> dict:
+    def wait_until(self, t: dict) -> Instant:
         """Advances the Run to the ``TimePoint`` ``t`` (Vision §15) and returns the instant
         it stands at (EA-16, VE-6). An exception that ends the call while it waits
         (``KeyboardInterrupt`` included) ends the Session, as ``close`` says. Refused inside ``aligned``."""
@@ -2295,7 +2417,7 @@ class Session(_Strict, _Readers):
         _is_instant(t)
         now = self._call({"op": "advance", "to": t})[0]["now"]
         self._tell()
-        return now
+        return self._instant(now)
 
     def wait_for(self, kinds: Sequence[str], timeout: float) -> Optional[dict]:
         """Waits, in Run time, for the next event of one of ``kinds`` that this method has not
@@ -2499,6 +2621,7 @@ class Session(_Strict, _Readers):
         entry = _admitted(result["entry"])
         for listed in result["manifest"].get("artifacts", {}).values():
             self._artifacts.update({_identity(artifact): False for artifact in listed})
+            self._child_instants.update({_identity(artifact): _manifest_instant(result["manifest"]) for artifact in listed})
         child = RunResult(self, entry, result["manifest"], result.get("path"))
         # The child's Manifest is its own document (the Session's keeps only its hash), so only its result can say what it left out.
         _tell_run(child)
