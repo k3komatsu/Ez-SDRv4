@@ -82,7 +82,7 @@
 - **旧節番号の対応**（過去記録からの参照用）：旧 `handoff.md` §5（進め方・モデル・gate・道具）→ [plan/maintenance/workflow-ops.md](plan/maintenance/workflow-ops.md) ／ 旧 `handoff.md` §6（`usrp-lnx03`・NIC・Docker 実機環境）→ [plan/maintenance/bench-env.md](plan/maintenance/bench-env.md)．
 - **ローカル worktree（`usrp-lnx03`）**：
   - `~/local_work/Ez-SDRv4`（`main`），`v3/`（v3 detached `4a474e99`，移動・削除禁止．確認：`[ "$(git -C v3 rev-parse HEAD)" = 4a474e995e2fbbf13fbf5b7d57350b718f6770c0 ]` および `grep -rhoE 'v3/[A-Za-z0-9_./-]+' design plan Ez-SDR_v4_ARCHITECTURE_VISION.md | sort -u | while read p; do test -e "$p" || echo "MISSING $p"; done`）．
-  - その他：`Ez-SDRv4-8c`（`work/8c`，8c-3 用 `replay_probe`），`Ez-SDRv4-bench` / `-bench-t0`（bench build 用），`Ez-SDRv4-pages`（`gh-pages`）．片付けてよいもの：`work/call-model-3a`・`-4r`・`-5`・`work/envelope-closed` の 4 本（12-29 の `4de12074` へまとめて着地した途中の枝）と，その `/tmp` の worktree．ほかの枝（`work/8c`，`work/8c3`，`work/i146`，`bench/n74-t0`，`backup/*`，`*-presquash`）は残す．不要 worktree 削除時は対応 Docker volume（`ezsdr-v4-cargo-target-<hash>`）も削除．
+  - その他：`Ez-SDRv4-bench`（bench build 用），`Ez-SDRv4-pages`（`gh-pages`）．`Ez-SDRv4-8c` と `Ez-SDRv4-bench-t0` は 12-30 に消した：中身は local の枝 `work/8c`（`replay_probe`）と `bench/n74-t0`（12-07 の T0 の試験）にあり，要れば `git worktree add` で戻す．片付けてよいもの：`work/call-model-3a`・`-4r`・`-5`・`work/envelope-closed` の 4 本（12-29 の `4de12074` へまとめて着地した途中の枝）と，その `/tmp` の worktree．ほかの枝（`work/8c`，`work/8c3`，`work/i146`，`bench/n74-t0`，`backup/*`，`*-presquash`）は残す．不要 worktree 削除時は対応 Docker volume（`ezsdr-v4-cargo-target-<hash>`）も削除．
 - **記録の置き場**：
   - Phase 記録：`plan/phase1/`〜`plan/phase10/` の `00-overview.md`．
   - 失敗機構台帳：[plan/maintenance/failure-mechanisms.md](plan/maintenance/failure-mechanisms.md)．
