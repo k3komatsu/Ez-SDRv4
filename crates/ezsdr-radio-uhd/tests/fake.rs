@@ -17594,3 +17594,49 @@ fn ur_41_every_transmit_stream_and_a_section_that_does_not_parse_are_refused() {
     assert!(refusal(&[("radio.tx.c0.stream", 9)], &none).starts_with("UR-41"), "a stripped membership");
     assert_eq!(refusal(&[("radio.tx.c0.stream", -1), ("radio.rx.c0.stream", 9)], &none), "");
 }
+
+// ---------------------------------------------------------------- the rehearsals of the bench before v4.0 (`common::v40`)
+
+#[test]
+fn rehearsal_hw_lo_lock_time() {
+    use common::v40::lo_lock_times;
+    let late = FakeFault::LoUnlocked { dir: Dir::Rx, chan: 0, hz: 2e9, reads: 3 };
+    let never = FakeFault::LoUnlocked { dir: Dir::Tx, chan: 0, hz: 1e9, reads: usize::MAX };
+    let device = FakeDevice::new(FakeConfig { faults: vec![late, never], ..FakeConfig::default() });
+    let times = lo_lock_times(&device, Dir::Rx, 0, &[1e9, 2e9], 5).unwrap().unwrap();
+    // Three unlocked reads after each of the five tunes to 2 GHz, then the locked one; one read after the others.
+    assert_eq!((times.lock.len(), times.at_once, times.read.len()), (10, 5, 25));
+    assert!(lo_lock_times(&device, Dir::Tx, 0, &[1e9], 1).unwrap_err().contains("not locked"));
+    let basic = FakeDevice::new(FakeConfig { front_ends: vec!["Basic"], ..FakeConfig::default() });
+    assert!(lo_lock_times(&basic, Dir::Rx, 0, &[1e8], 1).unwrap().is_none(), "no sensor");
+}
+
+#[test]
+fn rehearsal_hw_8c_replay_lost_reply() {
+    let fakes = std::cell::RefCell::new(Vec::new());
+    let open = || {
+        let device = Arc::new(FakeDevice::new(FakeConfig { clock: ClockMode::Manual, replay: Some(ezsdr_radio_uhd::FakeReplayConfig::default()), ..FakeConfig::default() }));
+        fakes.borrow_mut().push(device.clone());
+        device as Arc<dyn Device>
+    };
+    common::v40::lost_reply(&open, false).unwrap();
+    assert_eq!(fakes.borrow()[0].take_replay_unconfirmed(), None, "the port was stopped");
+    common::v40::lost_reply(&open, true).unwrap();
+    assert_eq!(fakes.borrow()[1].take_replay_unconfirmed(), Some(0), "no STOP reached the port");
+}
+
+#[test]
+fn rehearsal_hw_two_device_throughput() {
+    use common::v40::{Flow, throughput, verdict_throughput};
+    let bundle = ezsdr_radio_uhd::Bundle::new(vec![Arc::new(FakeDevice::new(FakeConfig::default())), Arc::new(FakeDevice::new(FakeConfig::default()))]).unwrap();
+    for dir in [Dir::Rx, Dir::Tx] {
+        let flows = throughput(&bundle, dir, 1e6, 1.25e9, 0.3).unwrap();
+        verdict_throughput(&flows, dir, 300_000).unwrap();
+        assert_eq!(flows.len(), 2);
+    }
+    let whole = || Flow { samples: 10, acked: true, ..Flow::default() };
+    verdict_throughput(&[whole(), whole()], Dir::Tx, 10).unwrap();
+    for bad in [Flow { samples: 9, ..whole() }, Flow { starved: 1, ..whole() }, Flow { other: vec!["SeqError".to_owned()], ..whole() }, Flow { acked: false, ..whole() }] {
+        assert!(verdict_throughput(&[whole(), bad], Dir::Tx, 10).unwrap_err().starts_with("device 1"));
+    }
+}

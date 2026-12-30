@@ -25,7 +25,7 @@
 
 ## 2. 次にすること
 
-1. **bench の手順と script を用意する**（実機なしでできる．期限は 2027-01-06 ごろ．急がない）．測るものは下の表．既にある道具：`plan/phase8/tools/`，`plan/phase8c/tools/bench_8c3.py`，`crates/ezsdr-radio-uhd/tests/hardware.rs`．手順書は code の前に Astra（medium）に UHD の source と照らさせる．
+1. bench の手順と script は用意した：[45-bench-2027-01](plan/maintenance/45-bench-2027-01.md)（配線，項目ごとの道具と合否，順番）．新しい道具は模擬の radio と FakeDevice でだけ流した．
 2. **実機で測る**．送信の前に，owner に 30 dB 以上の減衰器を確認してもらう（配線ごと，日ごと．[bench-env](plan/maintenance/bench-env.md)）．
 3. **公開の作業**（§4）．始める前に owner に聞く．
 

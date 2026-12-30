@@ -72,6 +72,7 @@ pub mod set_time;
 pub mod tone;
 pub mod two;
 pub mod txp_b3;
+pub mod v40;
 pub use run::{Declared, Expect, Run, capture_markers};
 
 // ---------------------------------------------------------------- fixtures

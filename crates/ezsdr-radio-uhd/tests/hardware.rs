@@ -4674,7 +4674,11 @@ fn hw_8c_rx_replay_module() {
 fn hw_8c_rx_replay_marker() {
     on_replay_layout(|| {
         let mut failed = Vec::new();
-        for decimation in common::rx_replay::MARKER_DECIMATIONS {
+        // `EZSDR_MARKER_MIN_DECIMATION=10` on 1 GbE: the host reference at D = 1 needs 800 MB/s (RM-32).
+        let least: i64 = std::env::var("EZSDR_MARKER_MIN_DECIMATION").map_or(1, |text| text.parse().expect("a decimation"));
+        let decimations: Vec<i64> = common::rx_replay::MARKER_DECIMATIONS.into_iter().filter(|d| *d >= least).collect();
+        assert!(!decimations.is_empty(), "no decimation is {least} or more");
+        for decimation in decimations {
             match common::rx_replay::marker(&usrp, decimation) {
                 Ok(onsets) => println!("RXREPLAY marker D={decimation}: aligned, onset (Replay, host) at sample {onsets:?}"),
                 Err(why) => failed.push(format!("D = {decimation}: {why}")),
@@ -4682,4 +4686,99 @@ fn hw_8c_rx_replay_marker() {
         }
         assert!(failed.is_empty(), "{failed:?}");
     });
+}
+
+// ---------------------------------------------------------------- the bench before v4.0 (plan/maintenance/45-bench-2027-01.md)
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_lo_lock_time() {
+    // UR-42: how long each LO takes to lock after a tune, against the Module's 100 ms wait. Nothing is streamed; the transmit LOs move by 1-2 MHz at 1 GHz (a CBX, which tunes from 1.2 GHz: at 1.25 GHz). One `LOLOCK` line a channel; a record, not a verdict on the wait.
+    let device = usrp();
+    for dir in [Dir::Rx, Dir::Tx] {
+        for chan in 0..device.channels(dir).unwrap() {
+            let board = device.front_end(dir, chan).unwrap();
+            let freqs: &[f64] = match dir {
+                Dir::Rx => &[1.0e9, 5.8e9, 1.25e9, 5.0e9, 2.0e9, 3.5e9, 2.45e9],
+                Dir::Tx if board.starts_with("CBX") => &[1249e6, 1251e6, 1250e6],
+                Dir::Tx => &[999e6, 1001e6, 1000e6],
+            };
+            match common::v40::lo_lock_times(&*device, dir, chan, freqs, 20).unwrap_or_else(|why| panic!("{dir:?} {chan} {board}: {why}")) {
+                None => println!("LOLOCK {dir:?} {chan} {board}: no lo_locked sensor"),
+                Some(t) => {
+                    let ((lock, lock_max), (read, read_max), (apply, apply_max)) = (common::v40::median_max_us(&t.lock), common::v40::median_max_us(&t.read), common::v40::median_max_us(&t.apply));
+                    println!(
+                        "LOLOCK {dir:?} {chan} {board}: tunes={} at_once={} relost={} lock_us={lock}/{lock_max} read_us={read}/{read_max} apply_us={apply}/{apply_max} (median/max)",
+                        t.lock.len(),
+                        t.at_once,
+                        t.relost
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_8c_replay_lost_reply() {
+    // RM-44, UR-28b, UR-39. TRANSMITS at 1 GHz, 0 dB: after the owner's attenuator confirmation. Second part: no STOP reaches the port, so the Module keeps the handle; the next
+    // open takes it back (`uhd_kept_count`), the ports report nothing for 100 ms, and RX2 hears no more than before the first repeat (a port that goes on for good; one lease has run out by then). That it can hear a repeat at all is `bench_v40.py stop`'s to show.
+    on_replay_layout(|| {
+        let before = common::v40::receive_power_db(&*usrp());
+        common::v40::lost_reply(&usrp, false).expect("the port stops and the next repeat starts");
+        common::v40::lost_reply(&usrp, true).expect("the radio is unusable");
+        assert_eq!(ezsdr_radio_uhd::uhd_kept_count(), 1, "the handle with the unconfirmed port is kept");
+        let device = usrp();
+        assert_eq!(ezsdr_radio_uhd::uhd_kept_count(), 0, "the open took it back");
+        let after = common::v40::receive_power_db(&*device);
+        common::replay_smoke::smoke_open_stop(&*device, 100, &|| std::thread::sleep(Wall::from_millis(1))).expect("a reopened device's ports are silent");
+        println!("LOSTREPLY receive power before {before:.1} dBFS, after the reopen {after:.1} dBFS");
+        assert!(after < before + 3.0, "RX2 still hears something");
+    });
+    println!("VERDICT hw_8c_replay_lost_reply PASS");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_two_device_throughput() {
+    // #130, RM-32: what one host moves with two devices at once (`EZSDR_UHD_ARGS`, `EZSDR_UHD_ARGS1`), a stream each. `EZSDR_THROUGHPUT_SECS` a cell (default 15). The receive cells transmit nothing. The transmit cell runs only with
+    // `EZSDR_TX2_ATTENUATOR_CONFIRMED=1`: TRANSMITS at 1.25 GHz (a CBX tunes from 1.2 GHz), 0 dB, into the cabled combiner. Every cell runs and is printed; the test fails unless all pass.
+    let secs: f64 = std::env::var("EZSDR_THROUGHPUT_SECS").map_or(15.0, |text| text.parse().expect("seconds"));
+    let bundle = ezsdr_radio_uhd::Bundle::new(vec![usrp(), usrp_at(&args1())]).expect("the two devices form one Bundle");
+    let mut cells = vec![(Dir::Rx, 100e6), (Dir::Rx, 200e6)];
+    if std::env::var("EZSDR_TX2_ATTENUATOR_CONFIRMED").as_deref() == Ok("1") {
+        cells.push((Dir::Tx, 100e6));
+    } else {
+        println!("THROUGHPUT Tx: skipped, no EZSDR_TX2_ATTENUATOR_CONFIRMED=1");
+    }
+    let mut failed = Vec::new();
+    for (dir, rate) in cells {
+        let verdict = common::v40::throughput(&bundle, dir, rate, 1.25e9, secs).and_then(|flows| {
+            println!("{}", common::v40::throughput_line(dir, rate, secs, &flows));
+            common::v40::verdict_throughput(&flows, dir, (rate * secs) as u64)
+        });
+        println!("VERDICT throughput {dir:?} {rate} {}", verdict.as_ref().map_or_else(|why| format!("FAIL {why}"), |()| "PASS".to_owned()));
+        failed.extend(verdict.err());
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_two_device_own_errors() {
+    // UR-3: a failed call's text is its own handle's while another handle fails at the same time. An antenna no board has is refused by UHD and changes nothing. Nothing transmits.
+    let devices = [usrp(), usrp_at(&args1())];
+    std::thread::scope(|scope| {
+        for (i, device) in devices.iter().enumerate() {
+            scope.spawn(move || {
+                let own = format!("NO_SUCH_{i}");
+                for _ in 0..200 {
+                    let error = device.apply(Dir::Rx, 0, &Settings { antenna: Some(own.clone()), ..Settings::default() }).unwrap_err();
+                    assert!(!error.lost && error.message.contains(&own), "device {i}: {error:?}");
+                }
+            });
+        }
+    });
+    println!("VERDICT own_errors PASS");
 }
