@@ -117,6 +117,8 @@ A radio connected with receive Replay (it records into its own memory and reads 
 
 ### Instants, streams and errors
 
+Streams and channels can have names: `tx={"TX_A": 0}` gives `sdr.tx_streams["TX_A"]`. Captures of a repeated waveform all begin at the same place in it (its first sample, plus the delay of the path) with `sdr.rx.capture(n, at=sdr.rx.next_at(t0, len(x)))`, where `t0` is the instant given to `repeat` and both streams have one rate.
+
 An instant (`sdr.now`, `sdr.after(s)`, the `start` of a piece) compares, and counts in seconds. `t1 - t0` is a `float`; adding seconds rounds up to a tick of the clock. Instants of two Sessions do not go together (`ezsdr.Error`).
 
 ```python
@@ -165,7 +167,7 @@ Python's `-W error::ezsdr.EzsdrWarning` does not work: `-W` is read before the p
 ## Running on a USRP X300/X310
 
 - Build `ezsdr-server` with `--features uhd` inside the UHD 4.10 image ([docker/uhd4.10/Dockerfile](docker/uhd4.10/Dockerfile)) and point `EZSDR_SERVER` at it.
-- Point `EZSDR_PROFILE` at a hardware `BindingProfile` (see `plan/phase8/bench.md` for bench profiles) and apply the host NIC/sysctl settings (`sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply`).
+- Give `connect` a hardware profile: [MIGRATING_FROM_V3.md](MIGRATING_FROM_V3.md#from-configjson-to-a-profile) shows one and its keys, also for several USRPs. The examples read it from the file `EZSDR_PROFILE` names. Apply the host NIC/sysctl settings (`sudo plan/phase8/tools/bench-host.sh --nic <nic> --apply`).
 - **RF safety:** always transmit through >= 30 dB of attenuation in loopback.
 - A profile with a transmit channel needs `radio.rf_envelope` in its `environment`, or `connect` and `run` are refused: `"radio.rf_envelope": {"allowed_bands": [{"lo_hz": 2.40e9, "hi_hz": 2.48e9}], "max_gain_db": 0.0}`. Each band holds for what a channel radiates, its centre plus and minus half its sample rate. Receive only needs none.
 - Note the wiring in the profile's `environment`, in a section of your own such as `"lab.setup": {"wiring": "cable", "attenuator_db": 30, "external_pa": null, "antennas": null, "distance_m": null}`. The Manifest keeps it and nothing checks it: it is a note, never an authorisation. `radio.rf_envelope`'s `max_gain_db` is the radio's own gain setting and does not count the gain of an external PA.
@@ -173,6 +175,7 @@ Python's `-W error::ezsdr.EzsdrWarning` does not work: `-W` is read before the p
 
 ## Documentation
 
+- [MIGRATING_FROM_V3.md](MIGRATING_FROM_V3.md) — v3's calls and `config.json`, and what takes their place.
 - Project site: <https://k3komatsu.github.io/Ez-SDRv4/>
 - [python/examples/README.md](python/examples/README.md) — Easy API examples (Mock and USRP).
 - [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — active limits on MockRadio, simulator, and USRP X300/X310, with workarounds.

@@ -1284,8 +1284,8 @@ class Rx(_Stream):
         per root tick a sample no tick selects raises ``Error``. At a rate whose samples miss the
         root ticks, a drop that ends just before the sample can make ``capture`` raise ``CaptureGap``
         with every sample there: read ``pieces``, or ask again. It counts on the receive SampleClock
-        in force, so it is exact at any rate, and raises ``Error`` when that clock is not the
-        one ``start`` fell on (a rate change or a ``stop()`` since) or the stream is stopped."""
+        in force, so it is exact at any rate; ``start`` may lie before that clock began (a ``stop()`` and
+        ``start()`` of the receive stream since). A stopped stream raises ``Error``."""
         period = _samples(period, "next_at's period")
         if start.get("domain") != self._session._root:
             raise Error("EA-16: next_at needs a start on the primary root, as after() names")
@@ -1297,8 +1297,8 @@ class Rx(_Stream):
             raise Error(f"EA-16: {path} has no SampleClock yet")
         clock = clocks[-1]
         origin = clock["origin"]["ticks"]
-        if clock["ended_at"] is not None or origin > start["ticks"]:
-            raise Error(f"EA-16: {path} is not on the SampleClock it ran at start (stopped, or its rate changed since)")
+        if clock["ended_at"] is not None:
+            raise Error(f"EA-16: {path} is stopped, so it has no sample ahead: start() makes it receive again")
         per = Fraction(clock["root_ticks_per_tick"]["num"], clock["root_ticks_per_tick"]["den"])
         first = math.ceil((start["ticks"] - origin) / per)
         earliest = math.ceil((status["now"]["ticks"] + ahead - origin) / per)
@@ -1332,9 +1332,9 @@ class Rx(_Stream):
 
     def result(self, handle: CaptureRequest, timeout: Optional[float] = None) -> np.ndarray:
         """Waits, in Run time, for ``handle``'s capture and returns its samples (EA-17);
-        ``timeout`` defaults to ``n / rate + 1`` seconds on a host radio, and on a receive Replay radio to
+        ``timeout`` defaults to ``n / rate + 1`` seconds, counted from the request's ``at`` when that is still ahead, on a host radio, and on a receive Replay radio to
         one second past the end of the readout of what ``start(samples=...)`` has booked on this stream, and at
-        least ``n / rate`` plus the readout of ``n`` samples plus 1 (EA-17h). It does not know a start this client did not
+        least ``n / rate`` plus the readout of ``n`` samples plus 1, counted alike (EA-17h). It does not know a start this client did not
         book, nor an ``at`` on another clock than ``sdr.now``'s: give ``timeout`` then. A request not answered within it is cancelled and
         ``CaptureTimeout`` raised: its ``artifact`` is ``None`` when the request had not started and what it had recorded (``partial``) when it had, and ``handle`` is no longer
         usable (``Error``); to wait on, ``wait_for`` the capture's event instead. A capture that filled while it was being cancelled is returned.
@@ -1362,20 +1362,24 @@ class Output(_Strict):
         self._rx = rx
         self._built = True
 
-    def _timeout(self, n: int, timeout: Optional[float]) -> float:
+    def _timeout(self, n: int, timeout: Optional[float], at: Optional[dict] = None) -> float:
+        """``timeout``, or the default: what the capture takes from the later of now and ``at``, and a second (EA-17, EA-17h)."""
         if timeout is not None:
             return timeout
         if self._rx is None:
             raise Error(f"EA-17: output {self.name} is not a radio's receive stream, which has no rate to give a default timeout: pass timeout")
         replay = self._session._receive_replay(self._rx)
+        owed = None if replay is None else self._session._owed.get((self._rx._radio, self._rx._number))
+        on_root = at is not None and at["domain"] == self._session._root
+        # Asked anew: an old instant would misjudge what is left of the wait.
+        now = Fraction(int(self._session.now["ticks"])) if on_root or owed is not None else Fraction(0)
+        ahead = max(Fraction(0), (at["ticks"] - now) / self._session._rate) if at is not None and on_root else Fraction(0)
         if replay is None:
-            return n / float(self._rx.sample_rate) + 1.0
+            return n / float(self._rx.sample_rate) + 1.0 + float(ahead)
         terms, channels, rate = replay
-        first = Fraction(int(n)) / rate + _readout_seconds(terms, int(n), channels) + 1
-        owed = self._session._owed.get((self._rx._radio, self._rx._number))
+        first = Fraction(int(n)) / rate + _readout_seconds(terms, int(n), channels) + 1 + ahead
         if owed is None:
             return float(first)
-        now = Fraction(int(self._session.now["ticks"]))  # asked anew: an old instant would misjudge what is left of the booking
         return float(max(first, (owed - now) / self._session._rate + 1))
 
     def request(self, n: int, at: Optional[dict] = None, *, keep: bool = False) -> CaptureRequest:
@@ -1399,7 +1403,7 @@ class Output(_Strict):
         """Waits for ``handle``'s capture and returns its samples, as ``Rx.result``."""
         self._session._refuse_inside_aligned("result")
         self._session._owns(handle, self.name)
-        return self._session._result(handle, self._timeout(handle.n, timeout))
+        return self._session._result(handle, self._timeout(handle.n, timeout, handle._at))
 
     def pieces(self, handle: CaptureRequest, timeout: Optional[float] = None) -> List[Piece]:
         """Waits like ``result`` (``timeout``, the cancel, a dead handle) and returns what the capture holds as ``Piece`` s with their times (EA-17): one piece when it is whole, split
@@ -1407,7 +1411,7 @@ class Output(_Strict):
         A request the recorder refused is ``Rejected``. Where ``result`` would raise ``CaptureGap`` for a late start, this returns the pieces and warns."""
         self._session._refuse_inside_aligned("pieces")
         self._session._owns(handle, self.name)
-        return self._session._pieces_of(handle, self._timeout(handle.n, timeout))
+        return self._session._pieces_of(handle, self._timeout(handle.n, timeout, handle._at))
 
 
 class Tx(_Stream):
@@ -1696,6 +1700,40 @@ def _close_quietly(connection: Connection) -> None:
         pass
 
 
+# The Sessions not yet closed or collected.
+_OPEN: "weakref.WeakSet[Session]" = weakref.WeakSet()
+
+
+def _device_args(bindings: Any) -> set:
+    """The device strings the bindings' selectors name (``args``); what is malformed is the server's to refuse."""
+    found: set = set()
+    for binding in bindings.values() if isinstance(bindings, Mapping) else ():
+        selector = binding.get("selector") if isinstance(binding, Mapping) else None
+        args = selector.get("args") if isinstance(selector, Mapping) else None
+        if isinstance(args, (list, tuple)):
+            found.update(a for a in args if isinstance(a, str))
+    return found
+
+
+def _refuse_held(profile: Any) -> None:
+    """Refuses a profile that names a device an open Session of this process holds: a second server's open would take it from the first (KL-56). A Session that
+    is ending (an interrupted call or ``close``) is waited for instead, since its server may still be letting the device go."""
+    if profile is None and os.environ.get("EZSDR_PROFILE"):  # the server's default; what cannot be read here is the server's to refuse
+        try:
+            with open(os.environ["EZSDR_PROFILE"], encoding="utf-8") as file:
+                profile = json.load(file)
+        except (OSError, ValueError):
+            return
+    wanted = _device_args(profile.get("bindings")) if isinstance(profile, Mapping) else set()
+    holding = [session for session in list(_OPEN) if wanted & _device_args(session._bindings)]
+    for session in holding:
+        if not (session._closed or session._connection.abandoned):
+            held = ", ".join(sorted(wanted & _device_args(session._bindings)))
+            raise Error(f"EA-16: an open Session of this Python holds {held} (its Run is {session.run_id}); close it first: sdr.close()")
+    for session in holding:
+        _close_quietly(session._connection)
+
+
 class RunResult(_Strict):
     """What ``Session.run`` and ``ezsdr.run`` return: the Run's Manifest (and, for a child, the Session's log entry).
     The result of ``ezsdr.run`` has no entry and owns its server until ``close()``, the end of its ``with`` block or its
@@ -1809,7 +1847,8 @@ class Session(_Strict, _Readers):
     (Vision §3). Leaving the ``with`` block ends it and keeps its Manifest: ``manifest`` is ``None`` until then. A call that ends
     while its reply is awaited (an exception such as ``KeyboardInterrupt``) closes the server's
     input and output, which ends the Session: later calls raise ``ProtocolError`` and ``close``
-    sends no ``finish`` (EA-16). It is used by one thread. A call that waits warns of what has not gone as asked since the last one (``EzsdrWarning``, EA-16d)."""
+    sends no ``finish`` (EA-16). A Session dropped without ``close``, or still open when Python exits, ends as
+    a disconnect: its server writes the Manifest and is waited for (``kill`` after 30 s), and no warning is given. It is used by one thread. A call that waits warns of what has not gone as asked since the last one (``EzsdrWarning``, EA-16d)."""
 
     def __init__(self, connection: Connection, connected: dict, session_spec: Optional[dict] = None, bare: Iterable[Tuple[str, str, int]] = ()):
         self._connection = connection
@@ -1871,6 +1910,9 @@ class Session(_Strict, _Readers):
         # The artifacts the server has told this Session of, by (id, uri, hash, continuity): another Session's can have the same uri, whose bytes here are others (EA-17).
         # The value says whether its recorder's stream was asked for with a bare channel.
         self._artifacts: Dict[Tuple[Any, Any, Any, str], bool] = {}
+        # `Popen` keeps itself and its pipes when it is collected with the server running: without this a dropped Session's server lived on, transmitting.
+        self._finalizer = weakref.finalize(self, _close_quietly, connection)
+        _OPEN.add(self)
         self._built = True
 
     # -- the protocol
@@ -2128,7 +2170,7 @@ class Session(_Strict, _Readers):
 
     def _request(self, recorder: str, channels: Optional[int], n: int, at: Optional[dict], keep: bool) -> CaptureRequest:
         """Sends the capture request of ``n`` samples to ``recorder`` (EA-17); ``channels`` is its stream's, when known, for the memory check."""
-        at = at if at is not None else self._aligned
+        at = copy.deepcopy(at if at is not None else self._aligned)  # the handle keeps it: the caller's dict may change
         _is_instant(at)
         # Only samples straight from a host radio are gone once their instant has passed: a receive Replay radio's recording and a component's output can still come (EA-17j).
         source = (((self._bindings.get(recorder) or {}).get("feed") or {}).get("port") or {}).get("component")
@@ -2617,6 +2659,8 @@ class Session(_Strict, _Readers):
         this Session's own pending events are not told here. Refused inside ``aligned``."""
         self._refuse_waiting("run")
         request, body = _run_request("run_child", spec, profile, inputs, duration)
+        if profile is not None:
+            _refuse_held(profile)  # a simulated Session's child opens its own profile's devices
         result, _ = self._call(request, body)
         entry = _admitted(result["entry"])
         for listed in result["manifest"].get("artifacts", {}).values():
@@ -2659,7 +2703,8 @@ class Session(_Strict, _Readers):
                 failed = error
             finally:
                 self._closed = True
-                self._connection.close()
+                _close_quietly(self._connection)
+                self._finalizer.detach()
             if self.manifest is None:
                 # The server has gone; every exit of it writes the Manifest (EA-15), after its exit.
                 written = os.path.join(self.dir, "manifest.json")
@@ -2671,6 +2716,10 @@ class Session(_Strict, _Readers):
                         raise failed from None
             if self.manifest is not None:
                 self._queue.extend(self._closing_warnings(self.manifest))
+        elif self._finalizer.alive:  # an interrupt ended the wait of an earlier close
+            _close_quietly(self._connection)
+            self._finalizer.detach()
+            self._queue.extend(self._closing_warnings(self.manifest))
         if tell:
             self._flush()
         return self.manifest
@@ -2827,7 +2876,8 @@ def run(
     refused scheduled work; ``e.result`` is the ``RunResult``, to be closed when it holds artifacts. What was done otherwise is warned (``EzsdrWarning``)."""
     request, body = _run_request("run", spec, profile, inputs, duration)
     encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned
-    # shortcut: an interrupt between the constructor returning and the assignment below leaves `connection` unset and the server unwaited (a window of bytecode, not closable without masking signals); it ends when the lost `Connection` is collected.
+    _refuse_held(profile)
+    # shortcut: an interrupt between the constructor returning and the assignment below leaves `connection` unset and the server unwaited (a window of bytecode, not closable without masking signals); `Popen` keeps the lost one, so it ends with this process.
     connection = None
     try:
         connection = Connection(server, runs_dir)
@@ -2866,7 +2916,8 @@ def connect(
     session of its own, so a signal to this process's group (a terminal's Ctrl-C) does not reach
     it; a wrapper that starts it (``ssh``) must not prompt. The server ends its Session when its
     input ends (EA-15). An exception during ``connect`` ends the
-    server, which finishes the Session it had begun and waits (up to 30 s) for it.
+    server, which finishes the Session it had begun and waits (up to 30 s) for it. A profile that names a device (a selector's ``args``) an
+    open Session of this Python holds raises ``Error`` before anything is opened: ``close()`` that Session first.
 
     ``rx`` and ``tx`` set the radio ``radio`` (default ``"radio"``) up: each maps a stream,
     by number or by name, to a ``Stream``, a list of channels or one bare channel, and a direction's map
@@ -2919,6 +2970,7 @@ def connect(
         request["inputs"] = [len(data) for _, data in pairs]
     body = b"".join(data for _, data in pairs)
     encode_header(request, body)  # an argument that cannot be sent raises before a server is spawned (EA-10)
+    _refuse_held(profile)
     connection = Connection(server, runs_dir)
     try:
         result, _ = connection.call(request, body)
@@ -2946,7 +2998,9 @@ def connect(
         for warning in _initial_coercions(request.get("initial") or {}, result, session._policies):
             _warn(warning)
     except BaseException:
-        connection.close()
+        session._closed = True
+        _close_quietly(connection)
+        session._finalizer.detach()
         raise
     return session
 

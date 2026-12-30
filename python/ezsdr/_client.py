@@ -90,7 +90,7 @@ class Connection:
             args += ["--runs-dir", os.fspath(runs_dir)]
         self.abandoned = False
         self._interrupted = False
-        # shortcut: an interrupt between `Popen` returning and the `try` below leaves the server unwaited; it ends when the lost `Popen` is collected and its input pipe closes.
+        # shortcut: an interrupt between `Popen` returning and the `try` below leaves the server unwaited; `Popen` keeps the lost one, so it ends with this process.
         self._process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         try:
             self.call({"op": "hello", "protocol": PROTOCOL})

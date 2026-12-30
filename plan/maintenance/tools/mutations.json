@@ -3017,6 +3017,142 @@
   "python": "test_easy_api.EasyApi.test_ea_16j_instants_order_and_count_in_seconds"
  },
  {
+  "id": "PRT-1",
+  "name": "EA-16: next_at refuses a start before the clock's origin",
+  "file": "python/ezsdr/session.py",
+  "old": "if clock[\"ended_at\"] is not None:\n            raise Error(f\"EA-16: {path} is stopped",
+  "new": "if clock[\"ended_at\"] is not None or origin > start[\"ticks\"]:\n            raise Error(f\"EA-16: {path} is stopped",
+  "python": "test_easy_api.DurationRequests.test_ea_16_next_at_counts_samples_at_a_fractional_rate"
+ },
+ {
+  "id": "PRT-2",
+  "name": "EA-17: result's default timeout counts from the call",
+  "file": "python/ezsdr/session.py",
+  "old": "self._session._result(handle, self._timeout(handle.n, timeout, handle._at))",
+  "new": "self._session._result(handle, self._timeout(handle.n, timeout))",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_the_default_timeout_counts_from_an_at_still_ahead"
+ },
+ {
+  "id": "PRT-3",
+  "name": "EA-17: pieces' default timeout counts from the call",
+  "file": "python/ezsdr/session.py",
+  "old": "self._session._pieces_of(handle, self._timeout(handle.n, timeout, handle._at))",
+  "new": "self._session._pieces_of(handle, self._timeout(handle.n, timeout))",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_the_default_timeout_counts_from_an_at_still_ahead"
+ },
+ {
+  "id": "PRT-4",
+  "name": "EA-17: an at that has passed shortens the default timeout",
+  "file": "python/ezsdr/session.py",
+  "old": "max(Fraction(0), (at[\"ticks\"] - now) / self._session._rate) if at",
+  "new": "(at[\"ticks\"] - now) / self._session._rate if at",
+  "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+ {
+  "id": "PRT-5",
+  "name": "EA-17: an at on another domain is read as root ticks",
+  "file": "python/ezsdr/session.py",
+  "old": "on_root = at is not None and at[\"domain\"] == self._session._root",
+  "new": "on_root = at is not None",
+  "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+ {
+  "id": "PRT-6",
+  "name": "EA-17h: a receive Replay's default timeout ignores the at",
+  "file": "python/ezsdr/session.py",
+  "old": "_readout_seconds(terms, int(n), channels) + 1 + ahead",
+  "new": "_readout_seconds(terms, int(n), channels) + 1",
+  "python": "test_easy_api.ReceiveReplayTimeouts.test_ea_17h_the_default_timeout_counts_what_is_booked"
+ },
+ {
+  "id": "PRT-7",
+  "name": "EA-16: a dropped Session leaves its server running",
+  "file": "python/ezsdr/session.py",
+  "old": "self._finalizer = weakref.finalize(self, _close_quietly, connection)\n        _OPEN.add(self)",
+  "new": "self._finalizer = weakref.finalize(self, int)\n        _OPEN.add(self)",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_dropped_session_ends_with_its_manifest"
+ },
+ {
+  "id": "PRT-8",
+  "name": "EA-16: a closed Session keeps its finalizer",
+  "file": "python/ezsdr/session.py",
+  "old": "                _close_quietly(self._connection)\n                self._finalizer.detach()\n            if self.manifest is None:",
+  "new": "                _close_quietly(self._connection)\n            if self.manifest is None:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_dropped_session_ends_with_its_manifest"
+ },
+ {
+  "id": "PRT-9",
+  "name": "EA-16: connect opens a device an open Session holds",
+  "file": "python/ezsdr/session.py",
+  "old": "    _refuse_held(profile)\n    connection = Connection(server, runs_dir)",
+  "new": "    connection = Connection(server, runs_dir)",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_device_an_open_session_holds_is_refused"
+ },
+ {
+  "id": "PRT-10",
+  "name": "EA-16: run opens a device an open Session holds",
+  "file": "python/ezsdr/session.py",
+  "old": "    _refuse_held(profile)\n    # shortcut",
+  "new": "    # shortcut",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_device_an_open_session_holds_is_refused"
+ },
+ {
+  "id": "PRT-12",
+  "name": "EA-16: the server of an interrupted Session is not waited for",
+  "file": "python/ezsdr/session.py",
+  "old": "    for session in holding:\n        _close_quietly(session._connection)\n",
+  "new": "",
+  "python": "test_easy_api.EasyApi.test_ea_16_the_server_of_an_interrupted_session_is_waited_for_before_its_device_is_opened"
+ },
+ {
+  "id": "PRT-13",
+  "name": "EA-16: a close after an interrupted one does not wait",
+  "file": "python/ezsdr/session.py",
+  "old": "        elif self._finalizer.alive:",
+  "new": "        elif False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_close_whose_wait_was_interrupted_is_finished_by_the_next"
+ },
+ {
+  "id": "PRT-14",
+  "name": "EA-17: a handle keeps the caller's own at",
+  "file": "python/ezsdr/session.py",
+  "old": "at = copy.deepcopy(at if at is not None else self._aligned)",
+  "new": "at = (at if at is not None else self._aligned)",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_the_default_timeout_counts_from_an_at_still_ahead"
+ },
+ {
+  "id": "PRT-15",
+  "name": "EA-16: an OSError of the pipe leaves close",
+  "file": "python/ezsdr/session.py",
+  "old": "                _close_quietly(self._connection)\n                self._finalizer.detach()",
+  "new": "                self._connection.close()\n                self._finalizer.detach()",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_close_whose_wait_was_interrupted_is_finished_by_the_next"
+ },
+ {
+  "id": "PRT-16",
+  "name": "EA-16: the default profile's device is not looked for",
+  "file": "python/ezsdr/session.py",
+  "old": "if profile is None and os.environ.get(\"EZSDR_PROFILE\"):",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_device_an_open_session_holds_is_refused"
+ },
+ {
+  "id": "PRT-17",
+  "name": "EA-16: a Session's child Run opens a device another holds",
+  "file": "python/ezsdr/session.py",
+  "old": "            _refuse_held(profile)  #",
+  "new": "            pass  #",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_device_an_open_session_holds_is_refused"
+ },
+ {
+  "id": "PRT-18",
+  "name": "EA-16: an ending Session is told to be closed",
+  "file": "python/ezsdr/session.py",
+  "old": "        if not (session._closed or session._connection.abandoned):",
+  "new": "        if True:",
+  "python": "test_easy_api.EasyApi.test_ea_16_the_server_of_an_interrupted_session_is_waited_for_before_its_device_is_opened"
+ },
+ {
   "id": "SPR-1",
   "name": "RunResult.capture ignores its index",
   "file": "python/ezsdr/session.py",
@@ -17767,36 +17903,36 @@
   "id": "C89-3-08",
   "name": "#89 (EA-16): after an abandon close() reads manifest.json before it waits for the server's exit",
   "file": "python/ezsdr/session.py",
-  "old": "            finally:\n                self._closed = True\n                self._connection.close()\n",
-  "new": "            finally:\n                self._closed = True\n                if not self._connection.abandoned:\n                    self._connection.close()\n",
+  "old": "            finally:\n                self._closed = True\n                _close_quietly(self._connection)\n",
+  "new": "            finally:\n                self._closed = True\n                if not self._connection.abandoned:\n                    _close_quietly(self._connection)\n",
   "old2": "                        raise failed from None\n",
-  "new2": "                        raise failed from None\n            if self._connection.abandoned:\n                self._connection.close()\n",
+  "new2": "                        raise failed from None\n            if self._connection.abandoned:\n                _close_quietly(self._connection)\n",
   "python": "test_easy_api.DepartureClose.test_ea_16_close_after_an_abandon_sends_no_finish_and_reads_after_the_exit"
  },
  {
   "id": "C89-3-09",
   "name": "#89 (EA-16): after close()'s own finish failed it reads manifest.json before it waits for the server's exit (the old order)",
   "file": "python/ezsdr/session.py",
-  "old": "            finally:\n                self._closed = True\n                self._connection.close()\n",
-  "new": "            finally:\n                self._closed = True\n                if self._connection.abandoned:\n                    self._connection.close()\n",
+  "old": "            finally:\n                self._closed = True\n                _close_quietly(self._connection)\n",
+  "new": "            finally:\n                self._closed = True\n                if self._connection.abandoned:\n                    _close_quietly(self._connection)\n",
   "old2": "                        raise failed from None\n",
-  "new2": "                        raise failed from None\n            if not self._connection.abandoned:\n                self._connection.close()\n",
+  "new2": "                        raise failed from None\n            if not self._connection.abandoned:\n                _close_quietly(self._connection)\n",
   "python": "test_easy_api.DepartureClose.test_ea_16_close_reads_the_manifest_after_the_server_exited"
  },
  {
   "id": "C89-3-10",
   "name": "#89 (EA-16): a partial manifest.json is not tolerated after an abandon",
   "file": "python/ezsdr/session.py",
-  "old": "except (OSError, ValueError):",
-  "new": "except OSError:",
+  "old": "except (OSError, ValueError):\n                    if failed",
+  "new": "except OSError:\n                    if failed",
   "python": "test_easy_api.DepartureClose.test_ea_16_close_after_an_abandon_leaves_no_manifest_when_none_is_readable"
  },
  {
   "id": "C89-3-11",
   "name": "#89 (EA-16): a missing manifest.json raises after an abandon",
   "file": "python/ezsdr/session.py",
-  "old": "except (OSError, ValueError):",
-  "new": "except ValueError:",
+  "old": "except (OSError, ValueError):\n                    if failed",
+  "new": "except ValueError:\n                    if failed",
   "python": "test_easy_api.DepartureClose.test_ea_16_close_after_an_abandon_leaves_no_manifest_when_none_is_readable"
  },
  {
@@ -39812,8 +39948,8 @@
    "id": "N122-P2",
    "name": "#122: a dropped RunResult does not close its server",
    "file": "python/ezsdr/session.py",
-   "old": "weakref.finalize(self, _close_quietly, connection)",
-   "new": "weakref.finalize(self, lambda: None)",
+   "old": "None if connection is None else weakref.finalize(self, _close_quietly, connection)",
+   "new": "None if connection is None else weakref.finalize(self, lambda: None)",
    "python": "test_run.RunOwnership.test_close_with_and_the_finalizer"
  },
  {
@@ -39958,8 +40094,8 @@
    "id": "N122-P8",
    "name": "#122 review: close() consumes the finalizer before it has waited",
    "file": "python/ezsdr/session.py",
-   "old": "_close_quietly(self._connection)\n            self._finalizer.detach()",
-   "new": "self._finalizer.detach()\n            _close_quietly(self._connection)",
+   "old": "if self._finalizer is not None and self._finalizer.alive:\n            _close_quietly(self._connection)\n            self._finalizer.detach()",
+   "new": "if self._finalizer is not None and self._finalizer.alive:\n            self._finalizer.detach()\n            _close_quietly(self._connection)",
    "python": "test_run.RunOwnership.test_an_interrupted_close_leaves_the_next_one_able_to_wait"
  },
  {
@@ -53600,8 +53736,8 @@
   "id": "N55A-46",
   "name": "a second close warns again (RM-42)",
   "file": "python/ezsdr/session.py",
-  "old": "            if self.manifest is not None:\n                self._queue.extend(self._closing_warnings(self.manifest))\n        if tell:",
-  "new": "        if self.manifest is not None:\n            self._queue.extend(self._closing_warnings(self.manifest))\n        if tell:",
+  "old": "            if self.manifest is not None:\n                self._queue.extend(self._closing_warnings(self.manifest))\n        elif self._finalizer.alive:",
+  "new": "            pass\n        if self.manifest is not None:\n            self._queue.extend(self._closing_warnings(self.manifest))\n        if self._finalizer.alive:",
   "python": "test_record_bound.RecordBoundWarning.test_a_session_past_n_warns_once_naming_the_radio_the_kinds_and_the_key"
  },
  {
@@ -67956,8 +68092,8 @@
   "id": "TL28",
   "name": "EA-16: a promoted connect leaves its server",
   "file": "python/ezsdr/session.py",
-  "old": "    except BaseException:\n        connection.close()\n        raise\n    return session",
-  "new": "    except BaseException:\n        raise\n    return session",
+  "old": "        session._closed = True\n        _close_quietly(connection)\n        session._finalizer.detach()\n        raise\n    return session",
+  "new": "        raise\n    return session",
   "python": "test_telling.Mock.test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect"
  },
  {
@@ -71306,8 +71442,8 @@
    "id": "N44-4b-20",
    "name": "EA-16i/17j: the block's instant is not judged for a capture",
    "file": "python/ezsdr/session.py",
-   "old": "at = at if at is not None else self._aligned\n        _is_instant(at)\n        # Only",
-   "new": "at = at\n        _is_instant(at)\n        # Only",
+   "old": "at = copy.deepcopy(at if at is not None else self._aligned)  # the handle keeps it: the caller's dict may change\n        _is_instant(at)\n        # Only",
+   "new": "at = copy.deepcopy(at)  # the handle keeps it: the caller's dict may change\n        _is_instant(at)\n        # Only",
    "python": "test_easy_api.EasyApi.test_ea_17j_a_passed_instant"
  },
  {

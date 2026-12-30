@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import faulthandler
+import gc
 import hashlib
 import json
 import math
@@ -1351,6 +1352,87 @@ class EasyApi(unittest.TestCase):
         self.assertIn("overlaps an accepted booking", str(raised.exception))
         self.assertEqual([e for e in sdr.manifest["events"]["delivered"] if e["kind"] == "radio.TIME_ERROR"], [])
 
+    def test_ea_16_a_dropped_session_ends_with_its_manifest(self) -> None:
+        # A notebook cell run twice drops the first Session without a close: `Popen` alone would keep its server running, and transmitting.
+        sdr = self.connect(tx={0: 0})
+        sdr.tx.repeat(ramp())
+        process, written = sdr._connection._process, Path(sdr.dir) / "manifest.json"
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            del sdr
+            gc.collect()
+        self.assertEqual(caught, [])
+        self.assertEqual(process.returncode, 0)
+        self.assertTrue(written.is_file())
+        sdr = self.connect()
+        sdr.close()
+        self.assertFalse(sdr._finalizer.alive, "nothing left to end")
+
+    def test_ea_16_a_close_whose_wait_was_interrupted_is_finished_by_the_next(self) -> None:
+        sdr = self.connect()
+        process = sdr._connection._process
+        with unittest.mock.patch.object(sdr._connection, "_wait", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                sdr.close()
+        self.assertTrue(sdr._finalizer.alive)
+        self.assertIsNotNone(sdr.close())
+        self.assertEqual((process.returncode, sdr._finalizer.alive), (0, False))
+        # An `OSError` that closing the pipe raises comes after the wait, and is not the caller's.
+        sdr = self.connect()
+        close = sdr._connection.close
+        with unittest.mock.patch.object(sdr._connection, "close", side_effect=lambda: close() and None or self.eio()):
+            self.assertIsNotNone(sdr.close())
+        self.assertFalse(sdr._finalizer.alive)
+
+    @staticmethod
+    def eio() -> None:
+        raise OSError(5, "EIO")
+
+    def test_ea_16_a_device_an_open_session_holds_is_refused(self) -> None:
+        # The simulated radio takes no `args`, so the open Session's are written after it is up; the refusal comes before any server starts.
+        def naming(*args: str) -> dict:
+            return {"bindings": {"rec": {}, "radio": {"selector": {"args": list(args)}}}}
+
+        opened = unittest.mock.patch("ezsdr.session.Connection", side_effect=InterruptedError("opened"))
+        spec = {"version": 1}
+        with self.connect() as sdr:
+            sdr._bindings["radio"]["selector"]["args"] = ["addr=192.0.2.1", "addr=192.0.2.2"]
+            with opened:
+                for call in (lambda: ezsdr.connect(naming("addr=192.0.2.3", "addr=192.0.2.2"), rx={0: 0}), lambda: ezsdr.run(spec, naming("addr=192.0.2.2"))):
+                    with self.assertRaisesRegex(ezsdr.Error, r"holds addr=192\.0\.2\.2 .*sdr\.close\(\)"):
+                        call()
+                with self.assertRaisesRegex(ezsdr.Error, r"holds addr=192\.0\.2\.1"):  # a child Run of a simulated Session opens its own profile's device
+                    sdr.run(spec, naming("addr=192.0.2.1"), duration=0.01)
+                path = Path(self.runs) / "default.json"
+                path.write_text(json.dumps(naming("addr=192.0.2.1")))
+                with unittest.mock.patch.dict(os.environ, EZSDR_PROFILE=str(path)):  # the profile that no `profile` means
+                    with self.assertRaisesRegex(ezsdr.Error, r"holds addr=192\.0\.2\.1"):
+                        ezsdr.connect(rx={0: 0})
+                    path.write_text("not JSON")  # the server's to refuse
+                    with self.assertRaises(InterruptedError):
+                        ezsdr.connect(rx={0: 0})
+                for profile in (naming("addr=192.0.2.3"), None, {"bindings": {"radio": {"selector": {"args": 3}}}}):
+                    with self.assertRaises(InterruptedError):
+                        ezsdr.connect(profile, rx={0: 0})
+        with opened, self.assertRaises(InterruptedError):  # closed: the device is free
+            ezsdr.connect(naming("addr=192.0.2.2"), rx={0: 0})
+
+    def test_ea_16_the_server_of_an_interrupted_session_is_waited_for_before_its_device_is_opened(self) -> None:
+        sdr = self.connect()
+        sdr._bindings["radio"]["selector"]["args"] = ["addr=192.0.2.1"]
+        process, seen = sdr._connection._process, []
+        sdr._connection._abandon()  # what an interrupted call does
+        with self.connect() as other:  # one still open is told of before anything is waited for
+            other._bindings["radio"]["selector"]["args"] = ["addr=192.0.2.1"]
+            with self.assertRaisesRegex(ezsdr.Error, f"its Run is {other.run_id}"):
+                ezsdr.connect({"bindings": {"radio": {"selector": {"args": ["addr=192.0.2.1"]}}}}, rx={0: 0})
+            self.assertIsNone(process.returncode)
+        with unittest.mock.patch("ezsdr.session.Connection", side_effect=lambda *_: seen.append(process.returncode) or self.fail("stop here")):
+            with self.assertRaisesRegex(AssertionError, "stop here"):
+                ezsdr.connect({"bindings": {"radio": {"selector": {"args": ["addr=192.0.2.1"]}}}}, rx={0: 0})
+        self.assertEqual(seen, [0], "the old server has exited before the new one starts")
+        self.assertIsNotNone(sdr.close(), "its Manifest is still read")
+
     def test_ea_16_next_at_finds_the_waveform_s_start_again(self) -> None:
         x = ramp()
         with self.connect(tx={0: [0]}) as sdr:
@@ -1361,8 +1443,13 @@ class EasyApi(unittest.TestCase):
             at = sdr.rx.next_at(at0, len(x))
             y = sdr.rx.capture(len(x), at=at)
             sdr.rx.stop()
-            with self.assertRaises(ezsdr.Error):
+            with self.assertRaisesRegex(ezsdr.Error, "is stopped"):
                 sdr.rx.next_at(at0, len(x))
+            # A receive restart begins a new SampleClock; the transmitter has gone on.
+            sdr.sleep(0.0001234567)
+            sdr.rx.start()
+            again = sdr.rx.capture(len(x), at=sdr.rx.next_at(at0, len(x)))
+        self.assertEqual(rotation(again, x)[0], len(x) - 45)
         self.assertEqual((at["ticks"] - at0["ticks"]) % (len(x) * 1000), 0, "whole periods of 1 000 samples, 1 000 ticks each")
         self.assertGreaterEqual(at["ticks"], before["ticks"] + 50_000_000, "at least 50 ms ahead")
         # The waveform's start, 45 samples later after the path delay.
@@ -2876,8 +2963,14 @@ class DurationRequests(unittest.TestCase):
         rx = ezsdr.session.Rx(sdr, "radio", 1)
         at = rx.next_at({"domain": self.ROOT, "ticks": 100}, 10)
         self.assertEqual(at, {"domain": self.ROOT, "ticks": 50_010_340})
+        # A clock that began after the start (a receive restart): its grid is counted back. The start is sample 0, and
+        # now + 50 ms is first reached by sample 150 030, at tick 200 + 150 030 · 1 000/3.
         clock["origin"]["ticks"] = 200
-        with self.assertRaises(ezsdr.Error):
+        self.assertEqual(rx.next_at({"domain": self.ROOT, "ticks": 100}, 10), {"domain": self.ROOT, "ticks": 50_010_200})
+        clock["origin"]["ticks"] = 2_000  # the start is sample -5, and now + 50 ms sample 150 024: sample 150 025
+        self.assertEqual(rx.next_at({"domain": self.ROOT, "ticks": 100}, 10), {"domain": self.ROOT, "ticks": 50_010_333})
+        clock["ended_at"] = {"domain": self.ROOT, "ticks": 9_000}
+        with self.assertRaisesRegex(ezsdr.Error, "is stopped"):
             rx.next_at({"domain": self.ROOT, "ticks": 100}, 10)
 
     def test_ea_16_next_at_names_the_sample_the_recorder_starts_at(self) -> None:
@@ -3344,6 +3437,12 @@ class ReceiveReplayTimeouts(unittest.TestCase):
 
         # `timeout=` wins over the default.
         self.assertEqual(out._timeout(20_000, 0.25), 0.25)
+
+        # A capture's own `at` still ahead is waited for: 40 ms on. One that has passed, or is on another domain, adds nothing.
+        sdr, _ = self.session()
+        out = ezsdr.session.Rx(sdr, "radio", 0)._output()
+        for ticks, domain, seconds in [(50_000_000, self.ROOT, 1.17), (5_000_000, self.ROOT, 1.13), (50_000_000, {"node": 0, "local": 7}, 1.13)]:
+            self.assertEqual(out._timeout(5_000_000, None, {"domain": domain, "ticks": ticks}), seconds)
 
         # A host radio's default is unchanged: 500 000 samples at 1 MS/s plus 1 s.
         sdr, _ = self.session(replay=False, effective={"radio.rx.c0.stream": 0, "radio.rx.s0.sample_rate_hz": 1_000_000})

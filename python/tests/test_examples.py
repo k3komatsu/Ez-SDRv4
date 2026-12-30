@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import json
 import os
 import re
 import sys
@@ -77,6 +78,26 @@ class Examples(unittest.TestCase):
         np.testing.assert_allclose(peaks, [0.25, 0.5, 1.0], rtol=0.01)
         # Two captures asked for by instant: each begins where it was asked to.
         self.assertEqual([line for line in out.getvalue().splitlines() if line.endswith(" s")], ["0.01 s: 0.01 s", "0.02 s: 0.02 s"])
+
+    def test_the_v3_guide_s_program_runs_and_its_profile_connects(self) -> None:
+        text = (PYTHON_DIR.parent / "MIGRATING_FROM_V3.md").read_text()
+        program, streams = re.findall(r"```python\n(.*?)```", text, re.S)
+        connect = ezsdr.connect
+        with tempfile.TemporaryDirectory(prefix="ezsdr-guide-") as runs, contextlib.redirect_stdout(io.StringIO()) as out:
+            with unittest.mock.patch.object(ezsdr, "connect", lambda *a, **k: connect(*a, runs_dir=runs, **k)):
+                exec(program, {})
+                # The hardware profile, with the simulated radio in the USRP's place.
+                (profile,) = map(json.loads, re.findall(r"```json\n(.*?)```", text, re.S))
+                radio = profile["bindings"]["radio"]
+                radio["module"] = {"id": "ezsdr.radio.mock"}
+                for key in ("args", "clock_source", "time_source"):
+                    self.assertEqual(len(radio["selector"].pop(key)), 1)
+                profile["bindings"]["sim"] = {"module": {"id": "ezsdr.sim-engine"}, "selector": {}}
+                profile["bindings"]["rec"]["selector"]["dir"] = runs
+                profile["authority"], profile["environment"]["ezsdr.time"]["class"] = "sim", "simulation"
+                with eval(streams, {"ezsdr": ezsdr, "profile": profile}) as sdr:
+                    self.assertEqual([sdr.effective["radio"][f"radio.tx.c{c}.frequency_hz"] for c in (0, 1)], [0.0, 2.4e9])
+        self.assertEqual(out.getvalue().split(), ["45"] * 3)
 
     def test_timed_loopback_finds_the_chirp_at_the_same_sample_every_time(self) -> None:
         r = example("timed_loopback")

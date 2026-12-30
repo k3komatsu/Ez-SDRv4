@@ -57,6 +57,7 @@
 | 後の phase へ | artifact store（frontend）；Phase 2 test ceilings（[implementation-notes.md](plan/phase2/implementation-notes.md)）；#130 装置ごとの RM-32 | Phase 11+ |
 | GitHub Pages | https://k3komatsu.github.io/Ez-SDRv4/ の更新は owner 依頼時のみ（[AGENTS.md](AGENTS.md) §1） | owner |
 | v3 → v4 の残り | v3 の README に `Ez-SDRv4` への案内を 1 行足す（v3 は `k3komatsu/Ez-SDR` で v3.1 を開発中なので，そちらの作業で）．`ghcr.io/k3komatsu/ezsdr` は v3 の image のまま使い，v4 で image を配るときは別の名にする（2026-12-29） | v4 リリース前（owner） |
+| 使い方の点検（v3 の実験の移植） | v3 の測定の script を v4 で書き直して見つけた不具合を直した（[port-dispositions.md](plan/maintenance/reviews/port-dispositions.md)）．v3 から移る人の説明は [MIGRATING_FROM_V3.md](MIGRATING_FROM_V3.md)．次の実機は 2027-01-06 ごろ | 公開まで |
 
 ## 4. v4.0 凍結のチェックリスト（残り）
 

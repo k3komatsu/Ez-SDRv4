@@ -831,10 +831,13 @@ class Mock(unittest.TestCase):
     def test_ea_16c_a_coercion_is_warned_by_set_start_repeat_and_connect(self) -> None:
         closed = unittest.mock.patch.object(ezsdr._client.Connection, "close", autospec=True, side_effect=ezsdr._client.Connection.close)
         with promoted(), closed as close:
-            with self.assertRaises(ezsdr.CoercionWarning) as at_connect:
+            try:
                 self.connect(rx={0: ezsdr.Stream(0, gain={0: 7.77})})
-            self.assertEqual(close.call_count, 1, "its server has ended")
-        self.assertEqual(str(at_connect.exception), "gain of rx channel 0: asked 7.77, got 8.0")
+                self.fail("no warning")
+            except ezsdr.CoercionWarning as warning:  # held with its traceback, as a notebook holds it: the frame keeps the Session, so no finalizer has ended the server
+                at_connect = str(warning)
+                self.assertEqual(close.call_count, 1, "its server has ended")
+        self.assertEqual(at_connect, "gain of rx channel 0: asked 7.77, got 8.0")
         with self.connect(tx={0: 0}) as sdr:
             with recorded() as caught:
                 sdr.tx_channels[0].gain = 7.77

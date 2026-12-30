@@ -218,6 +218,19 @@ class TimeoutCancels(unittest.TestCase):
         (wait,) = [r for r in sdr._connection.sent if r["op"] == "wait_for"]
         self.assertEqual(wait["within"], at(1_500_000_000))  # 500 000 samples at 1 MS/s and one second
 
+    def test_ea_17_the_default_timeout_counts_from_an_at_still_ahead(self) -> None:
+        for call in ("result", "pieces"):
+            with self.subTest(call=call):
+                sdr = session(Script([rejected(5, CANCELLED)]))
+                now = sdr.now["ticks"]
+                instant = at(now + 2_000_000_000)
+                handle = sdr.rx.request(500_000, at=instant)
+                instant["ticks"] = 0  # the caller's own dict
+                with self.assertRaises(ezsdr.CaptureTimeout):
+                    getattr(sdr.rx, call)(handle)
+                (wait,) = [r for r in sdr._connection.sent if r["op"] == "wait_for"]
+                self.assertEqual(wait["within"], at(3_500_000_000))
+
     def test_ea_17_after_a_cancel_python_does_not_wait_again(self) -> None:
         sdr = session(Script([rejected(5, CANCELLED)]))
         with self.assertRaises(ezsdr.CaptureTimeout):
