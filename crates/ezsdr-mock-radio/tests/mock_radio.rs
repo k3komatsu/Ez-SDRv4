@@ -429,7 +429,10 @@ fn mr_02_from_binding_refusals() {
     for key in ["master_clock_hz", "image", "links"] {
         b = binding("ideal");
         b.selector.insert(Ident::parse(key).unwrap(), Value::from(1));
-        assert_eq!(MockRadio::from_binding(&b).err().unwrap().message, format!("MR-2: unsupported selector key `{key}`"));
+        assert_eq!(
+            MockRadio::from_binding(&b).err().unwrap().message,
+            format!("MR-2: unsupported selector key `{key}`; the keys are block_len_jitter, id, record_rows_per_kind, rx, rx_test_pattern, tx, tx_booked_bytes")
+        );
     }
     // MR-2: the id is one resource path segment and nothing more; it names no section
     // (MR-27), so any legal segment is accepted, and an empty one is refused.
@@ -456,7 +459,7 @@ fn mr_02_from_binding_refusals() {
     // The Mock has one timekeeper by default (RM-28; `devices` raises it): timekeeper 1 is refused with the count the parser was given.
     b = binding("x3xx");
     b.selector.insert(Ident::parse("rx").unwrap(), Value::List(vec![Scalar::from("1:A:ubx:0")]));
-    assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("names timekeeper 1; this binding has 1 device(s), numbered 0 to 0"), "timekeeper 1 is refused");
+    assert!(MockRadio::from_binding(&b).err().unwrap().message.contains("names device 1; this binding has 1 device(s), numbered 0 to 0"), "timekeeper 1 is refused");
     // A name after `#` (RM-28): a bad one, an empty one and a repeated one are refused with the entry, and no Run is needed.
     for (rx, tx) in [(&["0:A:ubx:0#"][..], &[][..]), (&["0:A:ubx:0#7"], &[]), (&["0:A:ubx:0#a b"], &[]), (&["0:A:ubx:0#a", "0:B:ubx:0#a"], &[]), (&["0:A:ubx:0#a"], &["0:A:ubx:0#a"])] {
         b = binding("x3xx");
@@ -524,7 +527,10 @@ fn mr_02_from_binding_refusals() {
     assert!(MockRadio::from_binding(&b).err().unwrap().message.starts_with("MR-2: "));
     b = binding("ideal");
     b.selector.insert(Ident::parse("arm_after").unwrap(), Value::List(vec![Scalar::from("pps")]));
-    assert_eq!(MockRadio::from_binding(&b).err().unwrap().message, "MR-2: unsupported selector key `arm_after`");
+    assert_eq!(
+        MockRadio::from_binding(&b).err().unwrap().message,
+        "MR-2: unsupported selector key `arm_after`; the keys are block_len_jitter, id, record_rows_per_kind, rx, rx_test_pattern, tx, tx_booked_bytes"
+    );
     // `ideal` uses layout counts from the selector; absent counts default to one RX and no TX.
     b = binding("ideal");
     let defaults = MockRadio::from_binding(&b).unwrap();
@@ -575,7 +581,7 @@ fn mr_02_devices_2_admits_a_layout_over_two_devices() {
     assert!(!capabilities.contains_key(&key("radio.rx.c2.stream")) && !capabilities.contains_key(&key("radio.tx.c2.stream")));
     // An element naming device 2 is refused with the count (the boundary is `>=`).
     let message = refusal(&devices_binding(&["2:A:ubx:0"], &[], &[("devices", Value::from(2))]));
-    assert!(message.starts_with("MR-2: ") && message.contains("names timekeeper 2; this binding has 2 device(s), numbered 0 to 1"), "{message}");
+    assert!(message.starts_with("MR-2: ") && message.contains("names device 2; this binding has 2 device(s), numbered 0 to 1"), "{message}");
 }
 
 #[test]
@@ -598,12 +604,12 @@ fn mr_02_devices_2_shared_lists_have_one_entry_per_device() {
     let with = |extra: &[(&str, Value)]| devices_binding(&TWO, &TWO, extra);
     let devices = ("devices", Value::from(2));
     let message = refusal(&with(&[devices.clone(), ("link_gbps", ints(&[10]))]));
-    assert_eq!(message, "MR-2: the layout's `link_gbps` has 1 entries; this binding has 2 timekeepers, one entry each");
+    assert_eq!(message, "MR-2: the layout's `link_gbps` has 1 entries; this binding has 2 device(s), one entry each");
     let b = with(&[devices.clone(), ("link_gbps", ints(&[10, 10]))]);
     assert!(MockRadio::from_binding(&b).is_ok(), "{:?}", MockRadio::from_binding(&b).err());
     // Without `devices` the same two-entry list is refused: the count is one.
     let message = refusal(&with(&[("link_gbps", ints(&[10, 10]))]));
-    assert!(message.contains("`link_gbps` has 2 entries; this binding has 1 timekeepers"), "{message}");
+    assert!(message.contains("`link_gbps` has 2 entries; this binding has 1 device(s)"), "{message}");
 }
 
 #[test]
@@ -611,7 +617,12 @@ fn mr_02_devices_2_still_refuses_the_uhd_keys() {
     // MR-2, P4: the Mock models no source or `args`; `devices` does not admit them.
     for (name, value) in [("args", texts(&["a", "b"])), ("clock_source", texts(&["internal", "external"])), ("time_source", texts(&["internal", "external"]))] {
         let message = refusal(&devices_binding(&TWO, &TWO, &[("devices", Value::from(2)), (name, value)]));
-        assert_eq!(message, format!("MR-2: unsupported selector key `{name}`"));
+        assert_eq!(
+            message,
+            format!(
+                "MR-2: unsupported selector key `{name}`; the keys are block_len_jitter, devices, id, link_gbps, record_rows_per_kind, rx, rx_replay, rx_test_pattern, tx, tx_booked_bytes, tx_replay"
+            )
+        );
     }
 }
 
@@ -651,7 +662,7 @@ fn rm_39_a_mock_with_two_devices_refuses_a_stream_across_them() {
     let report = radio.coerce(&request(&[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(0)))])).unwrap();
     assert_eq!(report.rejected.len(), 1, "{:?}", report.rejected);
     assert_eq!(report.rejected[0].key, key("radio.rx.c1.stream"));
-    assert_eq!(report.rejected[0].reason, "RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device");
+    assert_eq!(report.rejected[0].reason, "RM-39: rx stream s0 holds channel c0 of device 0 and channel c1 of device 1; a stream lives on one device");
     assert!(report.applied.contains_key(&key("radio.rx.c0.stream")) && !report.applied.contains_key(&key("radio.rx.c1.stream")));
     // The same two channels in two streams are admitted.
     let report = radio.coerce(&request(&[("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.rx.c1.stream", eq(Scalar::from(1)))])).unwrap();
@@ -835,7 +846,7 @@ fn mr_06_coerce_cases() {
     assert!(out_of_range.rejected[0].reason.starts_with("RM-8: 7000000000"));
     let absent_channel = radio.coerce(&request(&[("radio.rx.c2.gain_db", eq(Scalar::from(0)))])).unwrap();
     assert_eq!(absent_channel.rejected.len(), 1);
-    assert_eq!(absent_channel.rejected[0].reason, "RM-4: no such channel c2");
+    assert_eq!(absent_channel.rejected[0].reason, "RM-4: no such channel c2; the radio's rx channels are c0 to c1");
 
     let tie = radio.coerce(&request(&[("radio.rx.c0.gain_db", eq(Scalar::try_from(20.25).unwrap()))])).unwrap();
     assert_eq!(tie.applied[&key("radio.rx.c0.gain_db")], Value::num(20.0).unwrap());

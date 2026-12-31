@@ -740,7 +740,7 @@ fn mr_46_rx_replay_is_accepted_on_x3xx_only() {
         assert!(!radio.instance().tree.capabilities.contains_key(&key("radio.rx.record_max_samples")));
     }
     let message = MockRadio::from_binding(&binding("ideal", Some(Value::Scalar(Scalar::Bool(true))))).err().expect("ideal refuses rx_replay").message;
-    assert_eq!(message, "MR-2: unsupported selector key `rx_replay`");
+    assert!(message.starts_with("MR-2: unsupported selector key `rx_replay`; the keys are ") && message.matches("rx_replay").count() == 1, "{message}");
 }
 
 /// MR-2: `tx_replay` is a Bool on `x3xx`; a string is refused naming the key, and `ideal` refuses the key as unsupported. A Replay radio with no transmit channel is

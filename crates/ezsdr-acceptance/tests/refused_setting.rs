@@ -350,8 +350,5 @@ fn rm_09_a_spec_that_requires_a_repeatable_phase_fails_validate() {
     let profile = rig::spec_profile("x3xx", json!({ "id": "mock" }), &temp.0, json!({}));
     let run = ezsdr_kernel::coordinator::start_spec_run(&spec, &profile, rig::assemble(&profile, BTreeMap::new())).expect("a Spec starts");
     let RunState::CleanedUp { termination: Termination::Failed { reason, .. }, .. } = run.state() else { panic!("{:?}", run.state()) };
-    assert_eq!(
-        reason,
-        "KC-7: not admitted: radio radio.rx.c0.phase_behavior_on_retune (\"random_unless_timed_tune\"): SB-7: the declared capability {\"kind\":\"one\",\"value\":\"random\"} does not satisfy it and the key is not coercible"
-    );
+    assert_eq!(reason, "KC-7: not admitted: radio radio.rx.c0.phase_behavior_on_retune (\"random_unless_timed_tune\"): SB-7: the one value there is, \"random\", does not satisfy it");
 }

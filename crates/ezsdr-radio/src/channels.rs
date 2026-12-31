@@ -142,7 +142,7 @@ fn per_timekeeper<'a>(selector: &'a BTreeMap<Ident, Value>, name: &str, of: &str
     match selector.get(&ident(name)) {
         None => Ok(None),
         Some(Value::List(values)) if values.len() == timekeepers => Ok(Some(values)),
-        Some(Value::List(values)) => Err(format!("the layout's `{name}` has {} entries; this binding has {timekeepers} timekeepers, one entry each", values.len())),
+        Some(Value::List(values)) => Err(format!("the layout's `{name}` has {} entries; this binding has {timekeepers} device(s), one entry each", values.len())),
         Some(_) => Err(format!("the layout's `{name}` must be a list of {of}")),
     }
 }
@@ -155,7 +155,7 @@ fn ints_per_timekeeper(selector: &BTreeMap<Ident, Value>, name: &str, allowed: &
         .enumerate()
         .map(|(k, value)| match value {
             Scalar::Int(value) if allowed.contains(value) => Ok(*value),
-            Scalar::Int(value) => Err(format!("the layout's `{name}` at timekeeper {k} must be one of {allowed:?}, not {value}")),
+            Scalar::Int(value) => Err(format!("the layout's `{name}` of device {k} must be one of {allowed:?}, not {value}")),
             _ => Err(format!("the layout's `{name}` must be a list of integers")),
         })
         .collect()
@@ -301,6 +301,17 @@ pub fn split_entry(raw: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Why number `number` names no `what` (a channel or a stream) of a direction that has `count` of them (RM-4).
+pub fn absent(what: &str, rx: bool, number: u32, count: usize) -> String {
+    let (letter, direction) = (&what[..1], if rx { "rx" } else { "tx" });
+    let there = match count {
+        0 => format!("the radio has no {direction} {what}"),
+        1 => format!("the radio's one {direction} {what} is {letter}0"),
+        _ => format!("the radio's {direction} {what}s are {letter}0 to {letter}{}", count - 1),
+    };
+    format!("RM-4: no such {what} {letter}{number}; {there}")
+}
+
 /// Reads the names of the selector's `rx` and `tx` lists (RM-28): each must follow
 /// [`name_error`], and no name is used twice in the radio, in either direction. A selector
 /// whose `rx` or `tx` is no list of strings (`ideal`'s counts) names nothing.
@@ -345,17 +356,18 @@ pub fn ideal_from_selector(selector: &BTreeMap<Ident, Value>) -> Result<Layout, 
 fn element(raw: &str, direction: &str, position: usize, timekeepers: usize) -> Result<Element, String> {
     let fields: Vec<&str> = split_entry(raw).0.split(':').collect();
     let Ok([timekeeper, slot, board, frontend]) = <[&str; 4]>::try_from(fields.as_slice()) else {
-        return Err(format!("the layout's `{direction}` element at position {position} `{raw}` is not `<timekeeper>:<slot>:<board>:<frontend>`"));
+        return Err(format!("the layout's `{direction}` element at position {position} `{raw}` is not `<device>:<slot>:<board>:<front end>`, such as `0:A:ubx:0`"));
     };
-    let timekeeper: u32 = timekeeper.parse().map_err(|_| format!("the layout's `{direction}` element at position {position} `{raw}` has no timekeeper number"))?;
+    let timekeeper: u32 = timekeeper.parse().map_err(|_| format!("the layout's `{direction}` element at position {position} `{raw}` has no device number"))?;
     if timekeeper as usize >= timekeepers {
         return Err(format!(
-            "the layout's `{direction}` element at position {position} `{raw}` names timekeeper {timekeeper}; this binding has {timekeepers} device(s), numbered 0 to {}",
+            "the layout's `{direction}` element at position {position} `{raw}` names device {timekeeper}; this binding has {timekeepers} device(s), numbered 0 to {}",
             timekeepers - 1
         ));
     }
     let slot = Slot::parse(slot).ok_or_else(|| format!("the layout's `{direction}` element at position {position} `{raw}` names slot `{slot}`, not A or B"))?;
-    let front_end = FrontEnd::parse(board).ok_or_else(|| format!("the layout's `{direction}` element at position {position} `{raw}` names the board `{board}`, which this stage does not describe"))?;
+    let front_end = FrontEnd::parse(board)
+        .ok_or_else(|| format!("the layout's `{direction}` element at position {position} `{raw}` names the board `{board}`; the boards are {}", FrontEnd::ALL.map(FrontEnd::name).join(", ")))?;
     let frontend: u32 = frontend.parse().map_err(|_| format!("the layout's `{direction}` element at position {position} `{raw}` has no front end number"))?;
     if !front_end.frontends().contains(&frontend) {
         return Err(format!("the layout's `{direction}` element at position {position} `{raw}` names front end {frontend}; `{}` has {:?}", front_end.name(), front_end.frontends()));
@@ -378,7 +390,7 @@ fn check_layout(layout: &Layout, timekeepers: usize) -> Result<(), String> {
     if rx.is_empty() && tx.is_empty() {
         return Err("the layout names no front end".to_owned());
     }
-    let of = |timekeeper: u32| if timekeepers > 1 { format!(" of timekeeper {timekeeper}") } else { String::new() };
+    let of = |timekeeper: u32| if timekeepers > 1 { format!(" of device {timekeeper}") } else { String::new() };
     for (direction, elements) in [("rx", rx), ("tx", tx)] {
         let mut kinds: BTreeMap<(u32, Slot), FrontEnd> = BTreeMap::new();
         let mut seen: Vec<(u32, Slot, u32)> = Vec::new();
@@ -409,7 +421,7 @@ fn check_layout(layout: &Layout, timekeepers: usize) -> Result<(), String> {
         }
         if rx_element.front_end != tx_element.front_end {
             return Err(format!(
-                "the layout's `rx` element at position {position} (timekeeper {}, slot {:?}, `{}` front end {}) sits in a slot that also carries `{}`; a duplex board carries both directions and admits no other board there",
+                "the layout's `rx` element at position {position} (device {}, slot {:?}, `{}` front end {}) sits in a slot that also carries `{}`; a duplex board carries both directions and admits no other board there",
                 rx_element.timekeeper,
                 rx_element.slot,
                 rx_element.front_end.name(),
@@ -691,7 +703,7 @@ impl Description {
     fn coerce_channel(&self, direction: Direction, number: u32, leaf: &str, key: &Key, constraint: &Constraint, report: &mut CoerceReport) {
         let channels = direction.channels(self);
         let Some(channel) = channels.get(number as usize) else {
-            report.rejected.push(rejected(key, constraint, format!("RM-4: no such channel c{number}")));
+            report.rejected.push(rejected(key, constraint, absent("channel", direction == Direction::Rx, number, channels.len())));
             return;
         };
         let result = match leaf {
@@ -755,7 +767,7 @@ impl Description {
 
     fn coerce_stream_rate(&self, direction: Direction, number: u32, key: &Key, constraint: &Constraint, report: &mut CoerceReport) {
         if number as usize >= direction.channels(self).len() {
-            report.rejected.push(rejected(key, constraint, format!("RM-4: no such stream s{number}")));
+            report.rejected.push(rejected(key, constraint, absent("stream", direction == Direction::Rx, number, direction.channels(self).len())));
             return;
         }
         match coerce_numeric(key, constraint, direction.grid(self), Some(&Value::from(num(DEFAULT_SAMPLE_RATE_HZ))), self.whole_hertz_rates) {
@@ -862,10 +874,8 @@ impl Description {
                     (0..channels.len()).filter(|number| stream_of(configuration, direction, *number as u32) == k as i64).filter_map(|number| Some((number, channels[number].element?.timekeeper)));
                 let Some((first, timekeeper)) = members.next() else { continue };
                 let Some((other, other_timekeeper)) = members.find(|(_, other)| *other != timekeeper) else { continue };
-                let reason = format!(
-                    "RM-39: {} stream s{k} holds channel c{first} of timekeeper {timekeeper} and channel c{other} of timekeeper {other_timekeeper}; a stream lives on one device",
-                    direction.name()
-                );
+                let reason =
+                    format!("RM-39: {} stream s{k} holds channel c{first} of device {timekeeper} and channel c{other} of device {other_timekeeper}; a stream lives on one device", direction.name());
                 violations.push((channel_setting(direction, other as u32, "stream"), reason));
             }
         }

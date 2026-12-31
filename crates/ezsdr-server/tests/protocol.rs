@@ -757,15 +757,19 @@ fn ea_10_a_request_the_layout_cannot_meet_is_refused_before_any_run() {
     let mut server = greeted(&temp.0);
     let (rx, tx) = (|streams: Vec<StreamInit>| radio_init(streams, Vec::new()), |streams: Vec<StreamInit>| radio_init(Vec::new(), streams));
     let cases: Vec<(&str, Initial, &str)> = vec![
-        ("a channel past the last", rx(vec![numbered(0, &[2])]), "RM-4: no such channel c2"),
-        ("the last channel is c1, not c0", tx(vec![numbered(0, &[0, 1, 2])]), "RM-4: no such channel c2"),
-        ("a stream past the last", rx(vec![numbered(2, &[0])]), "RM-4: no such stream s2"),
+        ("a channel past the last", rx(vec![numbered(0, &[2])]), "RM-4: no such channel c2; the radio's rx channels are c0 to c1"),
+        ("the last channel is c1, not c0", tx(vec![numbered(0, &[0, 1, 2])]), "RM-4: no such channel c2; the radio's tx channels are c0 to c1"),
+        ("a stream past the last", rx(vec![numbered(2, &[0])]), "RM-4: no such stream s2; the radio's rx streams are s0 to s1"),
         ("a name takes a number past the last", rx(vec![named("a", &[0]), named("b", &[1]), named("c", &[])]), "RM-4: no such stream s2"),
         ("a channel in two streams", rx(vec![numbered(0, &[0]), numbered(1, &[0])]), "channel c0 is given twice"),
         ("a channel twice in one stream", rx(vec![numbered(0, &[1, 1])]), "channel c1 is given twice"),
         ("a stream number twice", rx(vec![numbered(0, &[0]), numbered(0, &[1])]), "rx stream s0 is given twice"),
         ("a number and a name", rx(vec![StreamInit { name: Some("x".to_owned()), ..numbered(0, &[0]) }]), "exactly one of number and name"),
-        ("a channel name this profile does not give", rx(vec![StreamInit { channels: vec![ChannelRef::Name("loop-rx".to_owned())], ..numbered(0, &[]) }]), "no channel is named \"loop-rx\""),
+        (
+            "a channel name this profile does not give",
+            rx(vec![StreamInit { channels: vec![ChannelRef::Name("loop-rx".to_owned())], ..numbered(0, &[]) }]),
+            "no channel is named \"loop-rx\"; this profile names none, so give its number",
+        ),
         ("a value for a channel the stream lacks", rx(vec![StreamInit { gain: BTreeMap::from([("1".to_owned(), 5.0)]), ..numbered(0, &[0]) }]), "c1 has a value but is not a channel of its stream"),
         (
             "a value key written \"00\" beside \"0\" is no number and no legal name",
@@ -1007,7 +1011,7 @@ fn ea_10_a_name_that_cannot_be_resolved_is_refused() {
     let rx = |stream: StreamInit| init_of("radio", vec![stream], Vec::new());
     let tx = |stream: StreamInit| init_of("radio", Vec::new(), vec![stream]);
     let cases: Vec<(&str, Initial, &str)> = vec![
-        ("an unknown name", rx(stream_of(0, vec![name_ref("nowhere")])), "no channel is named \"nowhere\""),
+        ("an unknown name", rx(stream_of(0, vec![name_ref("nowhere")])), "no channel is named \"nowhere\"; the names are \"loop-rx\", \"side\", \"loop-tx\""),
         ("a transmit name in rx", rx(stream_of(0, vec![name_ref("loop-tx")])), "is a transmit channel, not a receive channel"),
         ("a receive name in tx", tx(stream_of(0, vec![name_ref("side")])), "is a receive channel, not a transmit channel"),
         ("a name twice", rx(stream_of(0, vec![name_ref("side"), name_ref("side")])), "channel c1 is given twice"),
@@ -1366,6 +1370,20 @@ fn ea_08_a_runs_directory_that_is_not_utf_8_is_refused_with_its_name() {
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(error.message.starts_with("EA-8: the runs directory ") && error.message.ends_with(" is not valid UTF-8") && error.message.contains("runs-"), "{}", error.message);
     assert!(!runs.exists(), "nothing was created");
+}
+
+#[test]
+fn ea_08_a_directory_that_cannot_be_made_is_named() {
+    // The runs directory is under a file, so it cannot be made: the error names it and stays an I/O error.
+    let temp = TempDir::new("runs-under-a-file");
+    let file = temp.0.join("file");
+    std::fs::write(&file, b"").unwrap();
+    let runs = file.join("runs");
+    let mut server = Server::new(Config::new(runs.clone()));
+    ok(handle(&mut server, Request::Hello { protocol: 2 }, Vec::new()));
+    let error = err(handle(&mut server, Request::Connect { profile: None, initial: rx0(), session_spec: None, inputs: Vec::new(), capture_memory_bytes: None }, Vec::new()));
+    assert_eq!(error.kind, ErrorKind::Io);
+    assert!(error.message.starts_with(&format!("EA-8: cannot create the directory {}: ", runs.display())), "{}", error.message);
 }
 
 #[test]
@@ -2993,7 +3011,7 @@ fn ea_07_rm_39_is_refused_at_connect_with_initial() {
     let error = connect_refused(&mut server, pair_profile(&temp.0), initial);
     assert_eq!(error.kind, ErrorKind::Ended);
     let Some(Termination::Failed { stage: Stage::Validate, reason }) = &error.termination else { panic!("{:?}", error.termination) };
-    assert!(reason.contains("radio.rx.c1.stream") && reason.contains("RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device"), "{reason}");
+    assert!(reason.contains("radio.rx.c1.stream") && reason.contains("RM-39: rx stream s0 holds channel c0 of device 0 and channel c1 of device 1; a stream lives on one device"), "{reason}");
     let kept = pair.kept.lock().unwrap();
     assert_eq!(kept.len(), 2);
     for fake in kept.iter() {
@@ -3031,7 +3049,7 @@ fn ea_07_rm_39_is_refused_at_connect_with_initial_on_the_mock() {
     let error = connect_refused(&mut server, two_device_mock_profile(&temp.0), init_of("radio", vec![numbered(0, &[0, 1])], Vec::new()));
     assert_eq!(error.kind, ErrorKind::Ended);
     let Some(Termination::Failed { stage: Stage::Validate, reason }) = &error.termination else { panic!("{:?}", error.termination) };
-    assert!(reason.contains("radio.rx.c1.stream") && reason.contains("RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device"), "{reason}");
+    assert!(reason.contains("radio.rx.c1.stream") && reason.contains("RM-39: rx stream s0 holds channel c0 of device 0 and channel c1 of device 1; a stream lives on one device"), "{reason}");
 }
 
 #[test]

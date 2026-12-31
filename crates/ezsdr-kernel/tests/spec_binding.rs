@@ -6006,7 +6006,7 @@ fn sb_7_a_one_ulp_eq_on_a_non_coercible_key_is_refused_at_validate() {
     let providers = one_provider("radio", &p);
     let spec = one_resource_spec(&[("test.gain", eq_num(next_up(1.0)))], None);
     let admission = validate(&spec, &profile, &fx.inputs(&providers)).expect("validates");
-    assert!(admission.rejected.iter().any(|r| r.key == key("test.gain") && r.reason.starts_with("SB-7: the declared capability {\"kind\":\"one\",\"value\":1.0} ")), "{admission:?}");
+    assert!(admission.rejected.iter().any(|r| r.key == key("test.gain") && r.reason.starts_with("SB-7: the one value there is, 1.0, ")), "{admission:?}");
     assert!(validate(&one_resource_spec(&[("test.gain", eq_num(1.0))], None), &profile, &fx.inputs(&providers)).unwrap().is_admitted());
 }
 

@@ -262,7 +262,7 @@ pub(crate) fn coerce_antenna(constraint: &Constraint, allowed: &[String], defaul
             .map(|value| (value, None))
             .ok_or_else(|| "RM-8: no requested antenna is available".to_owned()),
         Constraint::Present {} => Ok((default.cloned().ok_or("RM-5: no default")?, None)),
-        Constraint::Eq { value: Scalar::Str(value) } => Err(format!("RM-8: {value} is not an antenna of this device")),
+        Constraint::Eq { value: Scalar::Str(value) } => Err(format!("RM-8: {value} is not an antenna of this channel, whose antennas are {allowed:?}")),
         _ => Err("RM-4: antenna must be a supported string".to_owned()),
     }
 }

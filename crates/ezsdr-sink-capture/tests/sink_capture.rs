@@ -1184,7 +1184,10 @@ fn hd_14_a_parameter_the_capture_verb_does_not_have_is_refused() {
     assert!(rig.step().expect("a refusal is an event"));
     let reasons: Vec<_> =
         rig.env.events.drain(ezsdr_kernel::time::TimePoint::new(ezsdr_kernel::id::ClockDomainId::HOST_MONOTONIC, 0)).iter().map(|event| event.payload["reason"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(reasons, ["HD-14: sink.capture takes no parameter sink.nonsense", "HD-14: sink.in_memory must be a Bool", "HD-14: sink.capture needs sink.capture_samples, a positive Int"]);
+    assert_eq!(
+        reasons,
+        ["HD-14: sink.capture takes no parameter sink.nonsense", "HD-14: sink.in_memory must be a Bool", "HD-14: a capture takes 1 sample or more (sink.capture_samples, a positive Int)"]
+    );
     rig.feed(0, 4, 4);
     let outcome = rig.sink.stop(StopMode::Orderly);
     assert_eq!(outcome.artifacts.len(), 1, "the flag that is false asks for a file: {:?}", outcome.artifacts);
@@ -2427,7 +2430,7 @@ fn hd_14_a_bad_in_memory_value_is_an_event_not_a_failure() {
     let (written, rejected) = rig.announced();
     assert!(written.is_empty());
     assert_eq!(rejected.len(), 5);
-    assert!(rejected.iter().all(|payload| payload["reason"] == "HD-14: sink.capture needs sink.capture_samples, a positive Int"));
+    assert!(rejected.iter().all(|payload| payload["reason"] == "HD-14: a capture takes 1 sample or more (sink.capture_samples, a positive Int)"));
     assert_eq!(rig.env.routes.lock().unwrap().iter().map(|route| route.1).collect::<Vec<_>>(), (1..=5).map(|n| Some(ActionId(n))).collect::<Vec<_>>(), "each refusal is answered under its own id");
     store.quiesce();
     assert_eq!(store.stats().refill_allocs, 0, "a refused request does not arm the store");

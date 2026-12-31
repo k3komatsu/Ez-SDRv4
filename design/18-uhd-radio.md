@@ -1428,3 +1428,4 @@ Devices that do not share a reference and a PPS in one Run (UR-5c; separate Sess
 | 2026-12-29 | UR-26 | what `Provider::stop` cancels is refused by name (RM-16), decided against a loss in one section of the `streams` lock; before, a note | [queue](../plan/maintenance/reviews/prefreeze-queue.md) |
 | 2026-12-30 | UR-15, UR-17, UR-21, UR-22, UR-28, UR-28d | `applied` only when the Provider gave the start another instant, `late_by_ns` only when measured, `starts_at`, and an underflow's `outcome` (RM-11) | Vocabulary review |
 | 2026-12-30 | UR-17, UR-28d | no `LATE_COMMAND` for a missed start after a loss; a `TIME_ERROR` before a Replay repeat's start does not end it (before: `late_radiated`), and a late repeat is told once, also when its report has no tick and is read after a Stop (before: not told) | Vocabulary review |
+| 2026-12-31 | UR-5 | wording: an unknown selector key is answered with the keys there are | owner 2026-12-31 |

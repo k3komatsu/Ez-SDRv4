@@ -32,6 +32,14 @@ pub fn removed_key(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The keys a Provider takes, as the end of its text for a key that is none of them and has no [`removed_key`] text.
+pub fn known_keys(allowed: &[&str]) -> String {
+    let mut keys = allowed.to_vec();
+    keys.sort_unstable();
+    keys.dedup();
+    format!("; the keys are {}", keys.join(", "))
+}
+
 /// The profile this Module's binding must name (design 33 D5).
 pub fn profile_ref() -> ProfileRef {
     ProfileRef { name: PROFILE.to_owned(), version: PROFILE_VERSION }
@@ -238,9 +246,12 @@ impl FrontEnd {
         }
     }
 
+    /// Every front end a selector may name.
+    pub(crate) const ALL: [FrontEnd; 7] = [FrontEnd::Ubx, FrontEnd::Obx, FrontEnd::Cbx, FrontEnd::BasicRx, FrontEnd::LfRx, FrontEnd::BasicTx, FrontEnd::LfTx];
+
     /// The front end the selector name `name` names (RM-28).
     pub fn parse(name: &str) -> Option<FrontEnd> {
-        [FrontEnd::Ubx, FrontEnd::Obx, FrontEnd::Cbx, FrontEnd::BasicRx, FrontEnd::LfRx, FrontEnd::BasicTx, FrontEnd::LfTx].into_iter().find(|front_end| front_end.name() == name)
+        Self::ALL.into_iter().find(|front_end| front_end.name() == name)
     }
 
     /// The duplex board of the three, when this is one (RM-28).

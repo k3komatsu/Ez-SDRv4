@@ -96,7 +96,7 @@ The values of MR-3 come from these sources, each marked in the table:
   3. For each constraint on a **configuration** key: RM-8's rule over MR-3's grid, where an `Int` is read as the number it is. For `ideal`, an `Eq` sample-rate constraint's `Num` within SB-6a's tolerance of a whole hertz is that hertz, and any other non-integer `Num` on an `Eq` sample-rate constraint is `rejected` ("RM-8: this device represents a rate as whole hertz", TM-20); `Nearest`, `Range` and `Set` follow RM-8's grid rule over the whole-hertz grid. An `Eq` value off the grid, by RM-8's tolerance, gives a `Coercion` with reason `"RM-8: nearest grid value"`.
   4. RM-30's whole-configuration judgement (RM-31, RM-32 and RM-39) over the resulting configuration, MR-5's defaults included; each violation is charged to a key of the request as RM-30, RM-31, RM-32 and RM-39 say, that key is removed from `applied`, and a `rejected` entry carries the reason of the rule.
   5. `applied` holds exactly the requested keys that were not rejected; `warnings` is empty.
-  A channel or stream number absent from the layout is refused as `RM-4: no such channel c<n>` or `RM-4: no such stream s<k>`.
+  A channel or stream number absent from the layout is refused as `RM-4: no such channel c<n>` or `RM-4: no such stream s<k>`, followed by the ones the direction has.
   *Test:* `mr_06_a_value_within_a_relative_1e_12_of_a_grid_value_is_that_value` (RM-8's tolerance), `mr_06_coerce_cases` (20.25 → 20.0, 7 GHz rejected, nearest 1.1e6 from 1.1e6 up → 200e6/181, two channels at 200 Msps rejected, `ideal` at 19.5e6 accepted and at 1e6/3 rejected, `antenna: J1` rejected, and absent `c2` refused), `mr_06_coerce_is_pure` and `mr_07_prepare_reports_the_coercions_coerce_reported`; item 4's RM-39 by `rm_39_a_mock_with_two_devices_refuses_a_stream_across_them`; none named for a `Requested` whose `resource` is not the device node.
 ### `prepare`, `arm`, `start`
 
@@ -594,3 +594,4 @@ A transmit port and `TX_UNDERFLOW` (after the v4.0 release); `ALIGNMENT` injecti
 | 2026-12-28 | MR-16, MR-17, MR-20, MR-25, MR-28, MR-29, MR-44 | the Mock answers a start that asked, and refuses by name a start that reaches a lost radio or a failed stage, and a burst whose clock ended | [note 44](../plan/maintenance/44-when-a-call-returns.md) section 4 |
 | 2026-12-28 | MR-16 | a marked finite burst that is late is refused by name (RM-14) | [note 44](../plan/maintenance/44-when-a-call-returns.md) section 6 |
 | 2026-12-30 | MR-11, MR-24 | a refused early start tells no `applied`, an unclosed burst no `late_by_ns` (RM-11) | Vocabulary review |
+| 2026-12-31 | MR-2, MR-6 | wording: an unknown selector key or channel number is answered with the ones there are | owner 2026-12-31 |

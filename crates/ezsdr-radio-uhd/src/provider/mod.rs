@@ -272,7 +272,7 @@ pub fn layout(binding: &Binding, devices: usize) -> Result<channels::Layout, Mod
 pub fn check_selector(binding: &Binding) -> Result<(), ModuleError> {
     let allowed: Vec<&str> = x3xx::SELECTOR_KEYS.into_iter().chain(["args", "id", "clock_source", "time_source", "block_len", "reopen_on_unlock", "record_rows_per_kind", "tx_booked_bytes"]).collect();
     match binding.selector.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(name) => Err(rejected(format!("UR-5: unsupported selector key `{name}`{}", x3xx::removed_key(name.as_str()).unwrap_or_default()))),
+        Some(name) => Err(rejected(format!("UR-5: unsupported selector key `{name}`{}", x3xx::removed_key(name.as_str()).map_or_else(|| x3xx::known_keys(&allowed), str::to_owned)))),
         None => Ok(()),
     }
 }

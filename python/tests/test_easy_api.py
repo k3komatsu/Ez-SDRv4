@@ -1014,7 +1014,7 @@ class EasyApi(unittest.TestCase):
             self.assertEqual(sdr.rx.capture(100).shape, (100,), "not the radio's")
             rejected = sdr.submit({"kind": "vocabulary", "ns": "sink", "verb": "capture", "target": {"kind": "output", "output": "rec"}, "at": None, "params": {}})
             (refused,) = [e["payload"] for e in sdr.events() if e["kind"] == ezsdr.session.REQUEST_REJECTED and e["payload"]["action"] in rejected["outcome"]["dispatched"]]
-            self.assertEqual((refused["action"], refused["reason"]), (rejected["outcome"]["dispatched"][0], "HD-14: sink.capture needs sink.capture_samples, a positive Int"))
+            self.assertEqual((refused["action"], refused["reason"]), (rejected["outcome"]["dispatched"][0], "HD-14: a capture takes 1 sample or more (sink.capture_samples, a positive Int)"))
             self.assertEqual(sdr.rx.capture(100).shape, (100,), "after a rejected capture")
 
     def test_ea_17_a_capture_keeps_its_first_deadline(self) -> None:
@@ -2210,6 +2210,23 @@ class EasyApi(unittest.TestCase):
         self.assertEqual(y.shape, (2, 2000))
         for row in range(2):
             rotation(y[row], x[row])
+
+    def test_ea_16_a_refusal_says_what_there_is(self) -> None:
+        # A wrong name or value is answered with the ones there are; a profile that is no document is refused before a server starts.
+        spec = {"spec": "not sent"}
+        for call in (lambda: ezsdr.connect("bench.json", rx={0: 0}, server="/nowhere"), lambda: ezsdr.run(spec, "bench.json", server="/nowhere")):
+            with self.assertRaisesRegex(ezsdr.Error, r"EA-16: profile is a dict, not str; .*json\.load"):
+                call()
+        with self.connect(rx={0: 0}) as sdr:
+            with self.assertRaisesRegex(ezsdr.Error, "profile is a dict, not str"):
+                sdr.run(spec, "bench.json")
+            with self.assertRaisesRegex(KeyError, r"no radio is named 'x310'; the Session has \['radio'\]"):
+                sdr.radio("x310")
+            self.assertEqual(sdr.radio("radio").name, "radio")
+            with self.assertRaisesRegex(ezsdr.Rejected, r'RX9 is not an antenna of this channel, whose antennas are \["RX2", "TX/RX"\]'):
+                sdr.rx_channels[0].antenna = "RX9"
+        with self.assertRaisesRegex(ezsdr.Error, r'SB-7: the values there are, "RX2", "TX/RX", do not satisfy it'):
+            self.connect(rx={0: ezsdr.Stream(0, antenna={0: "RX9"})})
 
     def named_profile(self, rx: list, tx: list, couplings: list) -> dict:
         """The default profile with the radio's layout lists and the simulated channel replaced (RM-28)."""

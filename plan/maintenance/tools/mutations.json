@@ -11893,8 +11893,8 @@
       "id": "P1329",
       "name": "EA-10: a stream number equal to the layout's stream count is accepted",
       "file": "crates/ezsdr-server/src/initial.rs",
-      "old": "if number >= count { return Err(format!(\"RM-4: no such stream s{number}\")); }",
-      "new": "if number > count { return Err(format!(\"RM-4: no such stream s{number}\")); }",
+      "old": "if number >= count { return Err(absent(\"stream\",",
+      "new": "if number > count { return Err(absent(\"stream\",",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_a_request_the_layout_cannot_meet_is_refused_before_any_run"
@@ -11903,8 +11903,8 @@
       "id": "P1330",
       "name": "EA-10: a channel number equal to the layout's channel count is accepted",
       "file": "crates/ezsdr-server/src/initial.rs",
-      "old": "if number >= count { return Err(format!(\"RM-4: no such channel c{number}\")); }",
-      "new": "if number > count { return Err(format!(\"RM-4: no such channel c{number}\")); }",
+      "old": "if number >= count { return Err(absent(\"channel\",",
+      "new": "if number > count { return Err(absent(\"channel\",",
       "crate": "ezsdr-server",
       "test_bin": "protocol",
       "filter": "ea_10_a_request_the_layout_cannot_meet_is_refused_before_any_run"
@@ -66746,7 +66746,7 @@
   "id": "DS08",
   "name": "UR-5: a withdrawn key is refused without its reason",
   "file": "crates/ezsdr-radio-uhd/src/provider/mod.rs",
-  "old": "x3xx::removed_key(name.as_str()).unwrap_or_default()",
+  "old": "x3xx::removed_key(name.as_str()).map_or_else(|| x3xx::known_keys(&allowed), str::to_owned)",
   "new": "\"\"",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "fake",
@@ -71862,5 +71862,61 @@
   "crate": "ezsdr-radio",
   "test_bin": "radio_model",
   "filter": "rm_44_every_state_by_every_word"
+ },
+ {
+  "id": "RT-1",
+  "name": "EA-16: a profile that is no document is sent",
+  "file": "python/ezsdr/session.py",
+  "old": "    if not isinstance(profile, dict):\n        raise Error(",
+  "new": "    if False:\n        raise Error(",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_refusal_says_what_there_is"
+ },
+ {
+  "id": "RT-2",
+  "name": "EA-16: an unknown radio name is answered with the bare key",
+  "file": "python/ezsdr/session.py",
+  "old": "        if name not in fragments:",
+  "new": "        if False:",
+  "python": "test_easy_api.EasyApi.test_ea_16_a_refusal_says_what_there_is"
+ },
+ {
+  "id": "RT-3",
+  "name": "EA-8: the runs directory's error does not name it",
+  "file": "crates/ezsdr-server/src/lib.rs",
+  "old": "std::fs::create_dir_all(&self.config.runs_dir).map_err(|error| named(&self.config.runs_dir, error))?;",
+  "new": "std::fs::create_dir_all(&self.config.runs_dir)?;",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_08_a_directory_that_cannot_be_made_is_named"
+ },
+ {
+  "id": "RT-4",
+  "name": "RM-4: the last channel named is one past the last",
+  "file": "crates/ezsdr-radio/src/channels.rs",
+  "old": "_ => format!(\"the radio's {direction} {what}s are {letter}0 to {letter}{}\", count - 1),",
+  "new": "_ => format!(\"the radio's {direction} {what}s are {letter}0 to {letter}{}\", count),",
+  "crate": "ezsdr-radio",
+  "test_bin": "channels",
+  "filter": "rm_30_coerce_cases"
+ },
+ {
+  "id": "RT-5",
+  "name": "MR-2: the keys of an x3xx binding are listed twice",
+  "file": "crates/ezsdr-radio/src/x3xx.rs",
+  "old": "    keys.dedup();\n",
+  "new": "",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_radio",
+  "filter": "mr_02"
+ },
+ {
+  "id": "RT-6",
+  "name": "EA-10: the transmit names are left out of the names there are",
+  "file": "crates/ezsdr-server/src/initial.rs",
+  "old": "table.rx.keys().chain(table.tx.keys())",
+  "new": "table.rx.keys()",
+  "crate": "ezsdr-server",
+  "test_bin": "protocol",
+  "filter": "ea_10_a_name_that_cannot_be_resolved_is_refused"
  }
 ]

@@ -302,7 +302,7 @@ impl CaptureSink {
         let get = |key: &str| params.get(&Key::parse(key).expect("a valid Sink key"));
         let n = match get(CAPTURE_SAMPLES) {
             Some(Value::Scalar(Scalar::Int(n))) if *n >= 1 => *n as u64,
-            _ => return Err(format!("sink.capture needs {CAPTURE_SAMPLES}, a positive Int")),
+            _ => return Err(format!("a capture takes 1 sample or more ({CAPTURE_SAMPLES}, a positive Int)")),
         };
         let memory = match get(CAPTURE_IN_MEMORY) {
             None => false,

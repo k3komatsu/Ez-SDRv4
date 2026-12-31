@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ezsdr_kernel::session::InitialRequests;
 use ezsdr_kernel::spec::{Finite, Ident, Key, Scalar};
-use ezsdr_radio::channels::{canonical_number, name_error};
+use ezsdr_radio::channels::{absent, canonical_number, name_error};
 use ezsdr_radio::keys;
 
 use crate::protocol::{ChannelRef, DirectionNames, ResourceInit, StreamInit};
@@ -37,7 +37,7 @@ pub(crate) fn expand(
             let mut in_stream = BTreeSet::new();
             let by_name = if direction == "rx" { &table.rx } else { &table.tx };
             for (stream, number) in streams.iter().zip(&numbers) {
-                let channels = channels_of(stream, count, &mut in_stream, by_name)?;
+                let channels = channels_of(direction, stream, count, &mut in_stream, by_name)?;
                 ascending(direction, stream, *number, &channels)?;
                 if let Some(name) = &stream.name {
                     (if direction == "rx" { &mut given.rx } else { &mut given.tx }).insert(name.clone(), *number);
@@ -110,7 +110,7 @@ fn number_streams(direction: &str, streams: &[StreamInit], count: u32, taken_nam
             }
         };
         if number >= count {
-            return Err(format!("RM-4: no such stream s{number}"));
+            return Err(absent("stream", direction == "rx", number, count as usize));
         }
         numbers.push(number);
     }
@@ -119,7 +119,7 @@ fn number_streams(direction: &str, streams: &[StreamInit], count: u32, taken_nam
 
 /// A stream's channels, each a number the layout has and in no other stream of the
 /// direction (`seen`); a name is its number in `by_name`, where `route` has already found it (EA-10a).
-fn channels_of(stream: &StreamInit, count: u32, seen: &mut BTreeSet<u32>, by_name: &BTreeMap<String, u32>) -> Result<Vec<u32>, String> {
+fn channels_of(direction: &str, stream: &StreamInit, count: u32, seen: &mut BTreeSet<u32>, by_name: &BTreeMap<String, u32>) -> Result<Vec<u32>, String> {
     let mut channels = Vec::new();
     for channel in &stream.channels {
         let number = match channel {
@@ -127,7 +127,7 @@ fn channels_of(stream: &StreamInit, count: u32, seen: &mut BTreeSet<u32>, by_nam
             ChannelRef::Name(name) => by_name[name],
         };
         if number >= count {
-            return Err(format!("RM-4: no such channel c{number}"));
+            return Err(absent("channel", direction == "rx", number, count as usize));
         }
         if !seen.insert(number) {
             return Err(format!("EA-10: channel c{number} is given twice"));
@@ -194,7 +194,9 @@ fn owner_of<'a>(name: &str, tables: &'a BTreeMap<String, DirectionNames>) -> Res
             return Ok((radio, "tx"));
         }
     }
-    Err(format!("EA-10: no channel is named {name:?}"))
+    let names: Vec<String> = tables.values().flat_map(|table| table.rx.keys().chain(table.tx.keys())).map(|name| format!("{name:?}")).collect();
+    let there = if names.is_empty() { "this profile names none, so give its number".to_owned() } else { format!("the names are {}", names.join(", ")) };
+    Err(format!("EA-10: no channel is named {name:?}; {there}"))
 }
 
 /// Puts each stream under the radio it belongs to (EA-10a): the owner of the channel names it

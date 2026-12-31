@@ -888,7 +888,7 @@ class Mock(unittest.TestCase):
             with promoted():
                 with self.assertRaises(ezsdr.EzsdrWarning) as raised:
                     sdr.rx.capture(1000)
-            self.assertIn("HD-14: sink.capture needs sink.capture_samples", str(raised.exception))
+            self.assertIn("HD-14: a capture takes 1 sample or more", str(raised.exception))
             self.assertIn("; this capture is 0.0", str(raised.exception))
             (piece,) = sdr.pieces(raised.exception.artifact)
             self.assertEqual(piece.samples.shape, (1000,))

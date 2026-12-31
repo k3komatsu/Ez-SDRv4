@@ -1580,12 +1580,19 @@ class _Channels(_Strict, list):
         return super().__getitem__(key)
 
 
+def _radio_names(effective: Mapping[str, Mapping[str, Any]]) -> List[str]:
+    return sorted(name for name, config in effective.items() if any(k.startswith("radio.") for k in config))
+
+
 class Radio(_Strict):
     """A radio binding of the Session's profile."""
 
     def __init__(self, session: "Session", name: str):
         self.name = name
-        effective = session.effective[name]
+        fragments = session.effective
+        if name not in fragments:
+            raise KeyError(f"no radio is named {name!r}; the Session has {_radio_names(fragments)}")
+        effective = fragments[name]
         names = session._stream_names.get(name, {})
         channel_names = session._channel_names.get(name, {})
         self.rx_channels = _Channels([_Channel(session, name, "rx", n) for n in _indices(effective, "rx", "c", "stream")], channel_names.get("rx", {}))
@@ -2593,7 +2600,7 @@ class Session(_Strict, _Readers):
 
     def radios(self) -> List[str]:
         """The fragments whose effective configuration holds Radio Model keys."""
-        return sorted(name for name, config in self.effective.items() if any(k.startswith("radio.") for k in config))
+        return _radio_names(self.effective)
 
     def radio(self, name: Optional[str] = None) -> Radio:
         """The named radio, or the Session's only one."""
@@ -2841,6 +2848,12 @@ def _stream_inits(direction: str, streams: Optional[Mapping[Union[int, str], Any
     return inits
 
 
+def _document(profile: Any) -> Any:
+    if not isinstance(profile, dict):
+        raise Error(f"EA-16: profile is a dict, not {type(profile).__name__}; to read it from a file: json.load(open(path))")
+    return profile
+
+
 def _text(value: Any, what: str) -> str:
     if not isinstance(value, str):
         raise Error(f"EA-16: {what} must be a string, not {value!r}")
@@ -2852,7 +2865,7 @@ def _run_request(op: str, spec: dict, profile: Optional[dict], inputs: Iterable[
     pairs = list(inputs)
     request: Dict[str, Any] = {"op": op, "spec": spec, "inputs": [len(data) for _, data in pairs]}
     if profile is not None:
-        request["profile"] = profile
+        request["profile"] = _document(profile)
     if duration is not None:
         request["duration_ns"] = _count(duration, 10**9, 2**64 - 1)
     return request, b"".join(data for _, data in pairs)
@@ -2962,7 +2975,7 @@ def connect(
         names: set = set()
         request["initial"] = {target: {"rx": _stream_inits("rx", rx, names, bare), "tx": _stream_inits("tx", tx, names, bare)}}
     if profile is not None:
-        request["profile"] = profile
+        request["profile"] = _document(profile)
     if session_spec is not None:
         request["session_spec"] = session_spec
     pairs = list(inputs)

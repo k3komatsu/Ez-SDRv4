@@ -507,7 +507,7 @@ fn ur_05_the_profile_must_be_the_device_s_front_ends() {
     let mixed = json!({ "args": [ARGS], "rx": ["0:A:ubx:0"], "tx": ["0:A:obx:0"] });
     assert_eq!(
         refuse(mixed, FakeConfig::default()),
-        "UR-5: the layout's `rx` element at position 0 (timekeeper 0, slot A, `ubx` front end 0) sits in a slot that also carries `obx`; a duplex board carries both directions and admits no other board there"
+        "UR-5: the layout's `rx` element at position 0 (device 0, slot A, `ubx` front end 0) sits in a slot that also carries `obx`; a duplex board carries both directions and admits no other board there"
     );
 }
 
@@ -4564,7 +4564,7 @@ fn c7_the_resume_points_read_a_cut_list_without_a_panic() {
 fn ur_05_a_resume_margin_is_no_selector_key_and_no_margin_is_negative() {
     // UR-5, UR-22 (bt2 S1c): the margin is reachable from Rust code only (GZ-9): a Binding selecting it is refused like any unknown key.
     let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "resume_margin_ns": 1_000_000 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().unwrap();
-    assert_eq!(error.message, "UR-5: unsupported selector key `resume_margin_ns`");
+    assert!(error.message.starts_with("UR-5: unsupported selector key `resume_margin_ns`; the keys are ") && error.message.matches("resume_margin_ns").count() == 1, "{}", error.message);
     let negative = std::panic::catch_unwind(|| {
         UhdRadio::from_binding(&binding(json!({ "args": [ARGS] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).unwrap().with_measurement_resume_margin(-1)
     });
@@ -6724,7 +6724,10 @@ fn ur_25_an_enable_from_no_stream_configures_once() {
 fn ur_05_keys_is_an_unknown_selector_key() {
     let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "keys": "channel" }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().unwrap();
     assert_eq!(error.kind, ModuleErrorKind::Rejected);
-    assert_eq!(error.message, "UR-5: unsupported selector key `keys`");
+    assert_eq!(
+        error.message,
+        "UR-5: unsupported selector key `keys`; the keys are args, block_len, clock_source, id, link_gbps, record_rows_per_kind, reopen_on_unlock, rx, rx_replay, time_source, tx, tx_booked_bytes, tx_replay"
+    );
 }
 
 /// The two directions' `set_subdev_spec` calls of a binding, in order (UR-5, H2).
@@ -7309,9 +7312,9 @@ fn ur_05_a_layout_timekeeper_past_the_args_is_refused() {
     // UR-5, RM-28: the parser is given the binding's device count, so a layout element on a timekeeper past the list is refused at the position (at two devices as at one).
     let (_fakes, bundle) = bundle_of(vec![FakeConfig::default(), FakeConfig::default()]);
     let error = UhdRadio::from_binding(&chain(json!(["0:A:ubx:0", "2:A:ubx:0"]), json!([])), bundle).err().unwrap();
-    assert_eq!(error.message, "UR-5: the layout's `rx` element at position 1 `2:A:ubx:0` names timekeeper 2; this binding has 2 device(s), numbered 0 to 1");
+    assert_eq!(error.message, "UR-5: the layout's `rx` element at position 1 `2:A:ubx:0` names device 2; this binding has 2 device(s), numbered 0 to 1");
     let error = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "rx": ["1:A:ubx:0"], "tx": [] }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(FakeConfig::default()))).err().unwrap();
-    assert!(error.message.contains("names timekeeper 1; this binding has 1 device(s), numbered 0 to 0"), "{}", error.message);
+    assert!(error.message.contains("names device 1; this binding has 1 device(s), numbered 0 to 0"), "{}", error.message);
 }
 
 #[test]
@@ -7470,7 +7473,7 @@ fn two_devices_a_stream_across_devices_is_refused_at_validate() {
     assert!(matches!(run.state(), RunState::CleanedUp { .. }), "{:?}", run.state());
     let manifest = run.finish();
     assert!(matches!(manifest.termination.reason, Termination::Failed { stage: Stage::Validate, .. }), "{:?}", manifest.termination.reason);
-    assert!(failure(&manifest).contains("RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1; a stream lives on one device"), "{}", failure(&manifest));
+    assert!(failure(&manifest).contains("RM-39: rx stream s0 holds channel c0 of device 0 and channel c1 of device 1; a stream lives on one device"), "{}", failure(&manifest));
     let after: Vec<Vec<String>> = rig.fakes.iter().map(|fake| fake.calls()).collect();
     assert_eq!(after, before, "no logged device call (no configuration, open or stream call) between the assembly and the refusal");
     let rig = two::two_fakes(vec![FakeConfig::default(), FakeConfig::default()]);
@@ -16230,12 +16233,12 @@ mod replay_entry {
         }
         // The text of a key that is not this Module's names that key, not `tx_replay`.
         let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replays": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
-        assert_eq!(refused, "UR-5: unsupported selector key `replays`");
+        assert!(refused.starts_with("UR-5: unsupported selector key `replays`; the keys are "), "{refused}");
         let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "tx_replay": 1 }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
         assert!(refused.starts_with("UR-5:") && refused.contains("tx_replay"), "{refused}");
         // The old key `replay` is no longer a key: it is refused as any unknown key.
         let refused = UhdRadio::from_binding(&binding(json!({ "args": [ARGS], "replay": true }), Some(x3xx())), ezsdr_radio_uhd::Bundle::one(fake(config()))).err().unwrap().message;
-        assert_eq!(refused, "UR-5: unsupported selector key `replay`");
+        assert!(refused.starts_with("UR-5: unsupported selector key `replay`; the keys are "), "{refused}");
     }
 
     #[test]

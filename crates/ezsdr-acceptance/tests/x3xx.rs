@@ -469,7 +469,7 @@ fn d3_two_devices_the_two_providers_refuse_and_admit_alike() {
     let links = |gbps: &[i64]| selector_of(&rx, &tx, &[("link_gbps", ints(gbps))]);
     let both = |selector: BTreeMap<Ident, Value>| (MockRadio::from_binding(&mock_two(selector.clone())).unwrap(), uhd_radio(&uhd_two(selector), ["UBX", "UBX"]).unwrap());
     let (mock, uhd) = both(selector_of(&rx, &tx, &[]));
-    let rm39 = "RM-39: rx stream s0 holds channel c0 of timekeeper 1 and channel c1 of timekeeper 0; a stream lives on one device";
+    let rm39 = "RM-39: rx stream s0 holds channel c0 of device 1 and channel c1 of device 0; a stream lives on one device";
     let rm31 = "RM-31: receive channel c0 of `ubx` cannot use antenna TX/RX while transmit channel c1 is in a stream";
     type Case = (&'static str, Vec<(&'static str, Constraint)>, Vec<(&'static str, &'static str)>, Vec<(&'static str, Value)>);
     let cases: Vec<Case> = vec![
@@ -534,14 +534,14 @@ fn d3_two_devices_the_two_providers_refuse_a_layout_alike() {
     // An element that names device 2, and a shared list of one entry: one text, the count named.
     let (mock, uhd) = refusals(selector_of(&["2:A:ubx:0"], &[], &[]));
     assert_eq!(mock, uhd);
-    assert!(mock.contains("names timekeeper 2; this binding has 2 device(s), numbered 0 to 1"), "{mock}");
+    assert!(mock.contains("names device 2; this binding has 2 device(s), numbered 0 to 1"), "{mock}");
     let (mock, uhd) = refusals(selector_of(&layout, &layout, &[("link_gbps", ints(&[10]))]));
     assert_eq!(mock, uhd);
-    assert_eq!(mock, "the layout's `link_gbps` has 1 entries; this binding has 2 timekeepers, one entry each");
+    assert_eq!(mock, "the layout's `link_gbps` has 1 entries; this binding has 2 device(s), one entry each");
     // The UHD Module has no `devices`: the device count is `args`.
     let with_devices = selector_of(&layout, &layout, &[("devices", Value::from(2))]);
     let message = uhd_radio(&uhd_two(with_devices), ["UBX", "UBX"]).err().expect("the UHD Module refuses `devices`").message;
-    assert_eq!(message, "UR-5: unsupported selector key `devices`");
+    assert!(message.starts_with("UR-5: unsupported selector key `devices`; the keys are args, "), "{message}");
 }
 
 #[test]

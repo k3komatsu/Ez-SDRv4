@@ -461,7 +461,7 @@ fn mr_38_keys_is_an_unknown_selector_key() {
         };
         binding.selector.insert(Ident::parse(name).unwrap(), value);
         let why = MockRadio::from_binding(&binding).err().unwrap_or_else(|| panic!("the `{name}` selector is refused")).message;
-        assert_eq!(why, format!("MR-2: unsupported selector key `{name}`"));
+        assert!(why.starts_with(&format!("MR-2: unsupported selector key `{name}`; the keys are ")), "{why}");
     }
 }
 

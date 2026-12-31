@@ -671,7 +671,8 @@ impl Server {
         if self.config.runs_dir.to_str().is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the runs directory {} is not valid UTF-8", self.config.runs_dir.display())));
         }
-        std::fs::create_dir_all(&self.config.runs_dir)?;
+        let named = |path: &Path, error: io::Error| io::Error::new(error.kind(), format!("cannot create the directory {}: {error}", path.display()));
+        std::fs::create_dir_all(&self.config.runs_dir).map_err(|error| named(&self.config.runs_dir, error))?;
         let pid = std::process::id();
         for n in 0u32.. {
             let candidate = self.config.runs_dir.join(format!("session-{pid}-{n}"));
@@ -686,7 +687,7 @@ impl Server {
                     return Ok(dir);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
+                Err(error) => return Err(named(&candidate, error)),
             }
         }
         unreachable!("the directory numbers are unbounded")

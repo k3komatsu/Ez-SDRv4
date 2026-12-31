@@ -256,14 +256,14 @@ fn rm_28_the_layout_analysis_cases() {
     assert!(channels::from_selector(&layout_selector(&["0:B:basic_rx:1", "0:B:basic_rx:0"], &[])).is_ok());
 
     for (rx, tx, needle) in [
-        (&["0:B:sbx:0"][..], &[][..], "does not describe"),
+        (&["0:B:sbx:0"][..], &[][..], "names the board `sbx`; the boards are ubx, obx, cbx, basic_rx, lf_rx, basic_tx, lf_tx"),
         (&[][..], &["0:B:basic_rx:0"][..], "does not transmit"),
         (&[][..], &["0:B:basic_tx:1"][..], "front end 1"),
         (&["0:B:ubx:1"][..], &[][..], "front end 1"),
         (&["0:B:basic_rx:0", "0:B:lf_rx:0"][..], &[][..], "already carries"),
         (&["0:B:ubx:0"][..], &["0:B:lf_tx:0"][..], "duplex board"),
         (&["0:B:basic_rx:0", "0:B:basic_rx:0"][..], &[][..], "repeats"),
-        (&["1:B:basic_rx:0"][..], &[][..], "timekeeper"),
+        (&["1:B:basic_rx:0"][..], &[][..], "names device 1"),
         (&["0:C:basic_rx:0"][..], &[][..], "slot"),
         (&[][..], &[][..], "names no front end"),
     ] {
@@ -308,7 +308,7 @@ fn rm_28_the_layout_analysis_cases() {
     // The shared list has one entry per timekeeper.
     let mut shared = layout_selector(&["0:B:basic_rx:0"], &[]);
     shared.insert(ident("link_gbps"), ints(&[10, 10]));
-    assert_eq!(channels::from_selector(&shared).unwrap_err(), "the layout's `link_gbps` has 2 entries; this binding has 1 timekeepers, one entry each");
+    assert_eq!(channels::from_selector(&shared).unwrap_err(), "the layout's `link_gbps` has 2 entries; this binding has 1 device(s), one entry each");
 
     // An absent `link_gbps` is 1.
     let minimal = selector(&[("rx", strings(&["0:B:basic_rx:0"])), ("tx", strings(&[]))]);
@@ -335,12 +335,12 @@ fn rm_28_the_parser_takes_the_timekeeper_count() {
     let two = many(&["0:A:ubx:0", "1:A:ubx:0"], &[], &[]);
     assert!(channels::from_selector_with(&two, 2).is_ok());
     // One timekeeper, MockRadio's count, still refuses timekeeper 1: `from_selector` is `from_selector_with(.., 1)`.
-    let refusal = "the layout's `rx` element at position 1 `1:A:ubx:0` names timekeeper 1; this binding has 1 device(s), numbered 0 to 0";
+    let refusal = "the layout's `rx` element at position 1 `1:A:ubx:0` names device 1; this binding has 1 device(s), numbered 0 to 0";
     assert_eq!(channels::from_selector(&two).unwrap_err(), refusal);
     assert_eq!(channels::from_selector_with(&two, 1).unwrap_err(), refusal);
     // The count is exclusive: timekeeper 2 needs three.
     let three = many(&["0:A:ubx:0", "2:A:ubx:0"], &[], &[]);
-    assert_eq!(channels::from_selector_with(&three, 2).unwrap_err(), "the layout's `rx` element at position 1 `2:A:ubx:0` names timekeeper 2; this binding has 2 device(s), numbered 0 to 1");
+    assert_eq!(channels::from_selector_with(&three, 2).unwrap_err(), "the layout's `rx` element at position 1 `2:A:ubx:0` names device 2; this binding has 2 device(s), numbered 0 to 1");
     assert!(channels::from_selector_with(&three, 3).is_ok());
 }
 
@@ -352,11 +352,11 @@ fn rm_28_shared_lists_have_one_entry_per_timekeeper() {
     assert!(with(&[("link_gbps", ints(&[10, 1]))]).is_ok());
     // One entry, or three, is no entry per timekeeper.
     for (entries, list) in [(1, ints(&[10])), (3, ints(&[10, 10, 10]))] {
-        assert_eq!(with(&[("link_gbps", list)]).unwrap_err(), format!("the layout's `link_gbps` has {entries} entries; this binding has 2 timekeepers, one entry each"));
+        assert_eq!(with(&[("link_gbps", list)]).unwrap_err(), format!("the layout's `link_gbps` has {entries} entries; this binding has 2 device(s), one entry each"));
     }
     // A bad entry is refused naming its timekeeper, the first as well as a later one: the list is read whole.
-    assert_eq!(with(&[("link_gbps", ints(&[10, 7]))]).unwrap_err(), "the layout's `link_gbps` at timekeeper 1 must be one of [1, 10], not 7");
-    assert_eq!(with(&[("link_gbps", ints(&[7, 10]))]).unwrap_err(), "the layout's `link_gbps` at timekeeper 0 must be one of [1, 10], not 7");
+    assert_eq!(with(&[("link_gbps", ints(&[10, 7]))]).unwrap_err(), "the layout's `link_gbps` of device 1 must be one of [1, 10], not 7");
+    assert_eq!(with(&[("link_gbps", ints(&[7, 10]))]).unwrap_err(), "the layout's `link_gbps` of device 0 must be one of [1, 10], not 7");
 }
 
 #[test]
@@ -367,16 +367,16 @@ fn rm_28_slot_and_front_end_rules_are_per_timekeeper() {
     assert!(at(&["0:A:ubx:0", "1:A:obx:0"], &[], 2).is_ok());
     assert!(at(&["0:B:basic_rx:0", "1:B:lf_rx:0"], &[], 2).is_ok());
     // A repeat on one timekeeper is refused, and the refusal names the timekeeper when there are several.
-    assert_eq!(at(&["0:A:ubx:0", "0:A:ubx:0"], &[], 2).unwrap_err(), "the layout's `rx` element at position 1 repeats `ubx` front end 0 in slot A of timekeeper 0");
+    assert_eq!(at(&["0:A:ubx:0", "0:A:ubx:0"], &[], 2).unwrap_err(), "the layout's `rx` element at position 1 repeats `ubx` front end 0 in slot A of device 0");
     assert_eq!(at(&["0:A:ubx:0", "0:A:ubx:0"], &[], 1).unwrap_err(), "the layout's `rx` element at position 1 repeats `ubx` front end 0 in slot A");
     // A slot's board kind conflict inside one timekeeper.
-    assert!(at(&["1:B:basic_rx:0", "1:B:lf_rx:0"], &[], 2).unwrap_err().contains("sits in slot B of timekeeper 1, which already carries `basic_rx`"));
+    assert!(at(&["1:B:basic_rx:0", "1:B:lf_rx:0"], &[], 2).unwrap_err().contains("sits in slot B of device 1, which already carries `basic_rx`"));
     // The same-device duplex conflict stays refused, at every count; on two devices the slots are two.
     for count in [1, 2] {
         assert!(at(&["0:A:ubx:0"], &["0:A:obx:0"], count).unwrap_err().contains("duplex board"), "{count}");
     }
     assert!(at(&["0:A:ubx:0"], &["1:A:obx:0"], 2).is_ok());
-    assert!(at(&["1:A:ubx:0"], &["1:A:obx:0"], 2).unwrap_err().contains("timekeeper 1, slot A"));
+    assert!(at(&["1:A:ubx:0"], &["1:A:obx:0"], 2).unwrap_err().contains("device 1, slot A"));
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn rm_39_violations_name_the_mixed_stream() {
     let description = description_over_two(&["0:A:ubx:0", "0:B:ubx:0", "1:A:ubx:0"], &[], &[]);
     let streams = |members: &[(&str, i64)]| description.violations(&configuration(&description, &members.iter().map(|(name, stream)| (*name, Value::from(*stream))).collect::<Vec<_>>()));
     let mixed = streams(&[("radio.rx.c0.stream", 0), ("radio.rx.c2.stream", 0)]);
-    assert_eq!(mixed, [(key("radio.rx.c2.stream"), "RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c2 of timekeeper 1; a stream lives on one device".to_owned())]);
+    assert_eq!(mixed, [(key("radio.rx.c2.stream"), "RM-39: rx stream s0 holds channel c0 of device 0 and channel c2 of device 1; a stream lives on one device".to_owned())]);
     // Two channels of one device, and a channel of the other device alone in its stream, are valid.
     assert!(streams(&[("radio.rx.c0.stream", 0), ("radio.rx.c1.stream", 0)]).is_empty());
     assert!(streams(&[("radio.rx.c0.stream", 0), ("radio.rx.c1.stream", 0), ("radio.rx.c2.stream", 1)]).is_empty());
@@ -444,12 +444,12 @@ fn rm_39_violations_name_the_mixed_stream() {
         leading.violations(&configuration(&leading, &[("radio.rx.c0.stream", Value::from(0_i64)), ("radio.rx.c1.stream", Value::from(0_i64)), ("radio.rx.c2.stream", Value::from(0_i64))]));
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert_eq!(violations[0].0, key("radio.rx.c1.stream"));
-    assert!(violations[0].1.starts_with("RM-39: rx stream s0 holds channel c0 of timekeeper 1 and channel c1 of timekeeper 0;"), "{}", violations[0].1);
+    assert!(violations[0].1.starts_with("RM-39: rx stream s0 holds channel c0 of device 1 and channel c1 of device 0;"), "{}", violations[0].1);
     // The transmit direction is judged the same way.
     let transmitting = description_over_two(&[], &["0:A:ubx:0", "1:A:ubx:0"], &[]);
     let violations = transmitting.violations(&configuration(&transmitting, &[("radio.tx.c0.stream", Value::from(1_i64)), ("radio.tx.c1.stream", Value::from(1_i64))]));
     assert_eq!(violations.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), [key("radio.tx.c1.stream")]);
-    assert!(violations[0].1.starts_with("RM-39: tx stream s1 holds channel c0 of timekeeper 0 and channel c1 of timekeeper 1;"), "{}", violations[0].1);
+    assert!(violations[0].1.starts_with("RM-39: tx stream s1 holds channel c0 of device 0 and channel c1 of device 1;"), "{}", violations[0].1);
     // At one timekeeper it never fires.
     let one = description_of(&["0:A:ubx:0", "0:B:ubx:0"], &[]);
     assert!(one.violations(&configuration(&one, &[("radio.rx.c0.stream", Value::from(0_i64)), ("radio.rx.c1.stream", Value::from(0_i64))])).is_empty());
@@ -461,7 +461,7 @@ fn rm_39_coerce_charges_the_named_key() {
     let id = ResourceId::parse("dev").unwrap();
     // A request that names both members is refused on the key of the member on the other timekeeper; the other member's key is applied.
     let report = description.coerce(&id, &request(&[("radio.rx.c0.stream", eq_int(0)), ("radio.rx.c2.stream", eq_int(0))])).unwrap();
-    assert!(rejection(&report, "radio.rx.c2.stream").reason.starts_with("RM-39: rx stream s0 holds channel c0 of timekeeper 0 and channel c2 of timekeeper 1"), "{:?}", report.rejected);
+    assert!(rejection(&report, "radio.rx.c2.stream").reason.starts_with("RM-39: rx stream s0 holds channel c0 of device 0 and channel c2 of device 1"), "{:?}", report.rejected);
     assert_eq!(report.rejected.len(), 1, "{:?}", report.rejected);
     assert_eq!(value_of(&report, "radio.rx.c0.stream"), Value::from(0_i64));
     assert!(!report.applied.contains_key(&key("radio.rx.c2.stream")));
@@ -702,11 +702,14 @@ fn rm_30_coerce_cases() {
 
     // A number the layout has no channel or stream for is refused by name.
     let report = coerce(&[("radio.rx.c3.frequency_hz", eq_num(10_000_000.0))]);
-    assert_eq!(rejection(&report, "radio.rx.c3.frequency_hz").reason, "RM-4: no such channel c3");
+    assert_eq!(rejection(&report, "radio.rx.c3.frequency_hz").reason, "RM-4: no such channel c3; the radio's rx channels are c0 to c2");
     let report = coerce(&[("radio.tx.c2.frequency_hz", eq_num(2_400_000_000.0))]);
-    assert_eq!(rejection(&report, "radio.tx.c2.frequency_hz").reason, "RM-4: no such channel c2");
+    assert_eq!(rejection(&report, "radio.tx.c2.frequency_hz").reason, "RM-4: no such channel c2; the radio's tx channels are c0 to c1");
     let report = coerce(&[("radio.tx.s3.sample_rate_hz", eq_num(1_000_000.0))]);
-    assert_eq!(rejection(&report, "radio.tx.s3.sample_rate_hz").reason, "RM-4: no such stream s3");
+    assert_eq!(rejection(&report, "radio.tx.s3.sample_rate_hz").reason, "RM-4: no such stream s3; the radio's tx streams are s0 to s1");
+
+    assert_eq!(channels::absent("stream", true, 0, 0), "RM-4: no such stream s0; the radio has no rx stream");
+    assert_eq!(channels::absent("channel", false, 1, 1), "RM-4: no such channel c1; the radio's one tx channel is c0");
 
     // The BasicRX's own range: 10 MHz is inside 0…100 MHz, 200 MHz is outside it.
     let report = coerce(&[("radio.rx.c1.frequency_hz", eq_num(10_000_000.0))]);

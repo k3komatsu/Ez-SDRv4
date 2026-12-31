@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::binding::{AdmissionResult, PreviewedCoercion, Violation, satisfies, satisfies_applied};
 use crate::id::ResourceId;
 use crate::module_api::{Provider, Requested, Resource};
-use crate::spec::{Constraint, Ident, Key, Namespace, RejectedConstraint, ResourceReq, SpecError, Value};
+use crate::spec::{CapabilityValue, Constraint, Ident, Key, Namespace, RejectedConstraint, ResourceReq, Scalar, SpecError, Value};
 
 use super::CompileInputs;
 
@@ -61,6 +61,16 @@ fn refuse_wrong_kind(name: &Ident, req: &ResourceReq, key: &Key, value: &Value, 
     false
 }
 
+/// Why a constraint on a key that is not coercible fails: what the bound node declares for the key (SB-7).
+fn unsatisfied(cap: &CapabilityValue) -> String {
+    let json = |value: &Scalar| serde_json::json!(value).to_string();
+    match cap {
+        CapabilityValue::One { value } => format!("SB-7: the one value there is, {}, does not satisfy it", json(value)),
+        CapabilityValue::AnyOf { values } => format!("SB-7: the values there are, {}, do not satisfy it", values.iter().map(json).collect::<Vec<_>>().join(", ")),
+        CapabilityValue::Range { min, max } => format!("SB-7: the values there are, {}..{}, do not satisfy it", json(min), json(max)),
+    }
+}
+
 /// Matches a resource's constraints against the bound node's capabilities, offering
 /// a coercible key to the Provider's `coerce` when the declared capability does not
 /// satisfy it directly (SB-6, SB-7).
@@ -94,7 +104,7 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
                 key: key.clone(),
                 constraint: constraint.clone(),
                 reason: match cap {
-                    Some(cap) => format!("SB-7: the declared capability {} does not satisfy it and the key is not coercible", serde_json::json!(cap)),
+                    Some(cap) => unsatisfied(cap),
                     None => "SB-7: no capability of this key is declared and the key is not coercible".to_owned(),
                 },
             });
@@ -219,4 +229,17 @@ pub(super) fn match_constraints(name: &Ident, req: &ResourceReq, node: &Resource
     );
     out.warnings.extend(report.warnings);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sb_07_a_refused_constraint_names_what_is_declared() {
+        let (one, two) = (Scalar::from("a"), Scalar::from("b"));
+        assert_eq!(unsatisfied(&CapabilityValue::One { value: one.clone() }), "SB-7: the one value there is, \"a\", does not satisfy it");
+        assert_eq!(unsatisfied(&CapabilityValue::AnyOf { values: vec![one, two] }), "SB-7: the values there are, \"a\", \"b\", do not satisfy it");
+        assert_eq!(unsatisfied(&CapabilityValue::Range { min: Scalar::from(1i64), max: Scalar::from(4i64) }), "SB-7: the values there are, 1..4, do not satisfy it");
+    }
 }
