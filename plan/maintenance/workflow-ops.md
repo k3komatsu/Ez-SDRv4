@@ -91,6 +91,7 @@ Required for any step changing a Kernel/Vocabulary contract or schema, user-faci
   ```
   Pass `--parallel-local` when no RF hardware bench test is running on `usrp-lnx03` to run the local build/test lane (`fmt`..`py39`) concurrently with remote `e2e` + `mutation` on `sim02`/`sim03`.
   Verdict counts only with its `gate.json` manifest (checked against `plan/maintenance/tools/known-survivors.txt`). Every step in `gate.py` (including `e2e`) is mandatory for a full `PASS`.
+- **GitHub CI** ([ci.yml](../../.github/workflows/ci.yml), about 15 minutes) runs format, clippy, `rules.py`, the Rust and Python suites and the wheel on every push to `main` and pull request. A timing-marked test is re-run alone by the gate's rule (`ci_test.py`). It has no UHD build, mutation rows or bench, so it replaces no gate. Try a change to it on a `ci/**` branch, and one to [release.yml](../../.github/workflows/release.yml) on `trial/**`, which publishes nothing. A red `main` is looked at before the next landing.
 - **Python:** always `PYTHONDONTWRITEBYTECODE=1` (and tools set `sys.dont_write_bytecode = True`), venv outside tree (`~/.cache/ezsdr-venv`), `EZSDR_SERVER` pointing at the same tree's `ezsdr-server`.
 - **Parallel lanes:**
   - At most two active lanes: lane 1 in main tree, lane 2 in a worktree (`~/local_work/Ez-SDRv4-<topic>` with its own ignored `.cargo/config.toml` and work branch). Never edit the same files concurrently. A third worktree is allowed only while one lane is stopped waiting on the owner.

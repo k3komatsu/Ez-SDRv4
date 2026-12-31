@@ -3965,10 +3965,10 @@ fn c7_rehearsal_the_bench_stall_of_a_starvation_follows_the_rule_at_10_msps() {
 
 #[test]
 fn c7_rehearsal_a_short_first_send_is_lead_bound_and_a_full_one_is_m_bound() {
-    // UR-22 (bt2 B3, S2''): a start lead past the 10 ms window (11 ms) holds the first send back until the window opens, so it is the window's first few samples (a lead of
-    // 9.9 ms is not short: the Module hands the send about 1 ms after the booking and the window then has 1.1 ms of room); its busy is too small for a small margin to bind,
+    // UR-22 (bt2 B3, S2''): a start lead past the 10 ms window (25 ms) holds the first send back until the window opens, so it is the window's first few samples (the
+    // Module takes a booking some 1 ms after it, more on a slow host: a lead of 9.9 ms is not short, and one of 11 ms was not always); its busy is too small for a small margin to bind,
     // while the default lead sends a full chunk and the margin does; only a full first send makes the trial informative about m.
-    let cases = [(Some(11_000), 10_000_000, true, true, false), (Some(11_000), 1_000_000, true, false, false), (None, 1_000_000, false, true, true), (None, 200_000, false, true, true)];
+    let cases = [(Some(25_000), 10_000_000, true, true, false), (Some(25_000), 1_000_000, true, false, false), (None, 1_000_000, false, true, true), (None, 200_000, false, true, true)];
     for (lead_us, margin, short, m_bound, informative) in cases {
         let what = format!("lead {lead_us:?}, m {margin}");
         let (trial, _dir) = c7_trial_with(common::c7::Mode::LateStart, 1e6, Some(margin), common::c7::Stall::For(Wall::from_millis(40)), lead_us);

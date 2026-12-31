@@ -83,9 +83,16 @@ fn own_md(configs: Vec<FakeConfig>, device_of: &[usize], streams: &[usize], lens
     let config = configs[0].clone();
     let tx_total: usize = streams.iter().sum();
     let host = crate::host::HostClock::manual();
-    let fakes: Vec<Arc<FakeDevice>> = configs.iter().map(|config| Arc::new(FakeDevice::on_clock(config.clone(), host.clone()))).collect();
+    // Held before the devices are made: until then the clock runs with the host's, and a slow host would set the devices' times apart by its own delay. A few ticks apart they are.
+    let clock = clock_guard(&host);
+    let fakes: Vec<Arc<FakeDevice>> = configs
+        .iter()
+        .map(|config| {
+            host.advance_for_test(Wall::from_nanos(50));
+            Arc::new(FakeDevice::on_clock(config.clone(), host.clone()))
+        })
+        .collect();
     let fake = fakes[0].clone();
-    let clock = clock_guard(&fake.host());
     let spies: Vec<Arc<ReplaySpy>> = fakes.iter().map(|fake| Arc::new(ReplaySpy::new(fake.clone()))).collect();
     let spy = spies[0].clone();
     let bundle = Arc::new(Bundle::new(spies.iter().map(|spy| spy.clone() as Arc<dyn Device>).collect()).expect("fakes on one clock form a Bundle"));

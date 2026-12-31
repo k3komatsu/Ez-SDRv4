@@ -118,8 +118,9 @@ fn build(setup: Setup) -> Own {
     let configs: Vec<FakeConfig> =
         (0..setup.devices).map(|d| FakeConfig { drift_ppm: setup.drift_ppm, ..fake_config(Some(setup.replay.clone()), if d == 0 { setup.faults.clone() } else { vec![] }) }).collect();
     let host = crate::host::HostClock::manual();
+    // Held before the devices are made, so that the host's delay between them does not set their times apart.
+    let clock = clock_guard(&host);
     let fakes: Vec<Arc<FakeDevice>> = configs.iter().map(|config| Arc::new(FakeDevice::on_clock(config.clone(), host.clone()))).collect();
-    let clock = clock_guard(&fakes[0].host());
     let waveform = waveform_bytes(TX_LEN, 1);
     let inputs = BTreeMap::from([(ContentHash::of_bytes(&waveform), Arc::<[u8]>::from(waveform))]);
     let mut rig =

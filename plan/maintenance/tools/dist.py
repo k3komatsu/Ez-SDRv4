@@ -82,7 +82,7 @@ def wheel(out: pathlib.Path) -> None:
         shutil.copy(tree / "LICENSE", package / "LICENSE")
         shutil.copy(tree / "README.md", package / "README.md")
         # In a container, so that the maintainer's Python needs no build tools.
-        build = f"pip install -q --root-user-action=ignore build wheel && python -m build -q --wheel -o /tmp/w /p && python -m wheel tags --remove --platform-tag {PLATFORM} /tmp/w/*.whl && cp /tmp/w/*.whl /o/"
+        build = f"pip install -q --root-user-action=ignore build wheel twine && python -m build -q --wheel -o /tmp/w /p && python -m wheel tags --remove --platform-tag {PLATFORM} /tmp/w/*.whl && python -m twine check /tmp/w/*.whl && cp /tmp/w/*.whl /o/"
         run("docker", "run", "--rm", "-v", f"{package}:/p0:ro", "-v", f"{out.resolve()}:/o", "python:3.13-slim", "sh", "-c", f"cp -r /p0 /p && {build} && chown {out.stat().st_uid}:{out.stat().st_gid} /o/*.whl")
 
 

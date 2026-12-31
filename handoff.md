@@ -72,7 +72,9 @@
 - [ ] 実機の確認（§2 の表）．
 - [x] 配る道具（12-30）：[dist.py](plan/maintenance/tools/dist.py)（`wheel`，`image --uhd`，`check`．公開はしない），[docker/server/Dockerfile](docker/server/Dockerfile)，起動用の command `ezsdr-server-usrp`（[_usrp.py](python/ezsdr/_usrp.py)）．image は模擬の radio と，装置が無いときの UHD の返事までしか試していない．
 - [ ] bench で `ezsdr-server-usrp` から実機の送受信を 1 回通す．
-- [ ] 公開の日にすること：README に `pip install ezsdr` と image の入れ方（FPGA を 4.10 に合わせること，共有の USRP を書き換えると他の人が困ること，WSL2 の案内）を書く．PyPI の project の説明文も．ghcr の package を公開に切り替える．
+- [ ] 公開の日にすること：README に `pip install ezsdr` と image の入れ方（FPGA を 4.10 に合わせると，ほかの版の UHD からは戻すまで使えないこと，WSL2 の案内）を書く．下書き：`~/.cache/ezsdr-fixes/2026-12-30-distribution/readme-draft.md`．PyPI の project の説明文も．
+- [ ] 公開の前に一度だけ：PyPI の account と，この repository の `release.yml`・environment `pypi` の登録（trusted publisher）．GitHub の environment `pypi` に承認する人（owner）を登録する：**無いと PyPI の前で止まらない**．
+- [ ] 公開：版を上げて gate を通し，GitHub で release `v<版>` を作る．[release.yml](.github/workflows/release.yml) が wheel と image を作って試し，image を ghcr に，wheel を release と（承認の後）PyPI に出す．初回は，ghcr の package を公開に切り替えてから PyPI を承認する（先に承認すると，USRP の人が image を引けない）．先に `v4.0.0rc1` で公開の段を予行できる．公開の段だけはまだ一度も動いていない（ほかは 12-30 に `trial/release` で通った）
 - [ ] owner に公開の日を聞く．
 - [ ] **書式の番号を守り始める**：公開した書式の形はもう書き換えない（暫定の `sim.radios` を除く 70 個．OV-12）．`schema::FROZEN`（`crates/ezsdr-kernel/src/schema/freeze.rs`）を `true` に，`schemas/SCHEMA_CHANGELOG.md` を公開後の形式に，crate と Python package の版を上げる（Kernel は今 `4.0.0-alpha.1`．それまで版は上げない）．
 - [ ] v3 の README に v4 への案内を 1 行足す（v3 は `k3komatsu/Ez-SDR` で v3.1 を開発中なので，そちらの作業で）．

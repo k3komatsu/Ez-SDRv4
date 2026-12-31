@@ -1,0 +1,96 @@
+# The light part of the gate, for pull requests and as a second look at main. It does not replace gate.py (plan/maintenance/workflow-ops.md):
+# the UHD build, the mutation rows and the bench stay outside.
+name: CI
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST: 1.100.1 # the gate's (docker/uhd4.10)
+  RUST_MSRV: 1.85.0 # Cargo.toml's rust-version
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: 1
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
+          rustup toolchain install "$RUST_MSRV" --profile minimal
+          rustup default "$RUST"
+      - run: cargo fmt --all --check
+      - run: python3 plan/maintenance/tools/rules.py --self-test && python3 plan/maintenance/tools/rules.py
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --lib --bins -- -D warnings
+      - run: cargo test --locked --workspace --doc
+      - run: cargo +"$RUST_MSRV" check --locked --workspace --lib --bins
+
+  # 30 minutes on one runner (4 CPUs), so three share the tests.
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      NEXTEST_VERSION: 0.9.152 # and its hash: docker/uhd4.10/Dockerfile's
+      NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+          curl -sSfL -o /tmp/nextest.tar.gz "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${NEXTEST_SHA256}  /tmp/nextest.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/nextest.tar.gz -C ~/.cargo/bin cargo-nextest
+      - run: python3 plan/maintenance/tools/ci_test.py --locked --workspace --partition hash:${{ matrix.part }}/3
+
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - run: cargo build --locked -p ezsdr-server -p ezsdr-acceptance --bin ezsdr-server --bin ezsdr-example-server
+      - run: pip install -q numpy && python -m unittest discover -s python/tests
+        env:
+          PYTHONPATH: python
+          EZSDR_SERVER: ${{ github.workspace }}/target/debug/ezsdr-server
+          EZSDR_EXAMPLE_SERVER: ${{ github.workspace }}/target/debug/ezsdr-example-server
+
+  # What `pip install ezsdr` gives, in clean containers. Nothing is published.
+  wheel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+      - run: python3 plan/maintenance/tools/dist.py wheel "$RUNNER_TEMP/dist"
+      - run: python3 plan/maintenance/tools/dist.py check "$RUNNER_TEMP"/dist/*.whl

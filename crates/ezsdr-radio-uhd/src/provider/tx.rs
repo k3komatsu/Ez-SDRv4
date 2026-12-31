@@ -2370,9 +2370,9 @@ mod tests {
         let (core, time, mut tx, clock, events) = recovery_rig(device.clone());
         tx.chain().advance_front(clock.domain, 123);
         tx.remember_burst(TimePoint::new(clock.domain, 10));
-        if past_front {
-            device_at(&core, &time, &device, clock.instant(123) + 1);
-        }
+        // Both ways the device's time is set: until the guard held it, it ran with the host's, past a front of 120 us on a slow host.
+        let start = if past_front { clock.instant(123) + 1 } else { core.now() };
+        device_at(&core, &time, &device, start);
         (core, device, time, tx, clock, events, guard)
     }
 
