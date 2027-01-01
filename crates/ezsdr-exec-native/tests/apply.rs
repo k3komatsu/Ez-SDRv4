@@ -206,6 +206,31 @@ fn nx_11_a_cold_or_hardware_timed_parameter_is_refused_at_prepare() {
 // ------------------------------------------------------------ C7: Stop
 
 #[test]
+fn nx_11_a_value_the_component_does_not_accept_is_refused_and_the_one_before_stays() {
+    for class in CLASSES {
+        let h = Harness::with_rows(&[(0, "a")]);
+        let mut executor = prepared(&h, class, &["a"], &[("even", BB), ("k", BB)]);
+        h.actions.push(update("a", "even", 4, UpdateClass::BlockBoundary, None));
+        h.actions.push(update("a", "even", 5, UpdateClass::BlockBoundary, Some(at(10))));
+        h.actions.push(update("a", "k", 5, UpdateClass::BlockBoundary, None));
+        reads("a", &[("even", at(10)), ("k", at(10))]);
+        executor.step(at(10)).unwrap();
+        assert_eq!(take_values(), [4, 5], "{class:?}: the refused value is never read, and a key the component does not judge takes any");
+        let refusals = h.refusals();
+        let bodies: Vec<_> = refusals.iter().map(|e| ComponentActionRefusedPayload::from_payload(&e.payload).unwrap()).map(|p| (p.action, p.violations, p.check)).collect();
+        assert_eq!(bodies, [(2, 1, "ezsdr.parameter_value".to_owned())], "{class:?}");
+        assert!(refusals.iter().all(|e| e.severity == Severity::Warning && e.time == at(10)), "{refusals:?}");
+        assert_eq!(h.refused_count(0, "a"), Some(1), "{class:?}");
+        // A key the component does not declare fails the step, whatever it would say of the value.
+        let h = Harness::with_rows(&[(0, "a")]);
+        let mut executor = prepared(&h, class, &["a"], &[("k", BB)]);
+        h.actions.push(update("a", "even", 5, UpdateClass::BlockBoundary, None));
+        assert!(executor.step(at(10)).unwrap_err().message.starts_with("NX-11: component a declares no parameter"), "{class:?}");
+        assert!(h.refusals().is_empty(), "{class:?}");
+    }
+}
+
+#[test]
 fn nx_08_a_stop_action_stops_the_component_once_and_it_is_never_stepped_again() {
     let h = Harness::new();
     let mut executor = prepared(&h, ExecutionClass::Simulation, &["a", "b"], &[("k", BB)]);

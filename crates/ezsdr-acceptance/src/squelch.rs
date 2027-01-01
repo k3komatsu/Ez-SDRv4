@@ -94,6 +94,10 @@ impl Component for Squelch {
         Ok(StepOutcome { progressed })
     }
 
+    fn accepts(&self, key: &str, value: &Value) -> bool {
+        key != THRESHOLD || power_threshold(value).is_ok()
+    }
+
     fn stop(&mut self, _mode: StopMode) -> Result<(), ModuleError> {
         self.producer.as_mut().map_or(Ok(()), Producer::stop)
     }

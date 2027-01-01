@@ -2938,6 +2938,37 @@ fn s2_n1_a_kernel_sum_that_overflows_fails_the_evaluation() {
 }
 
 #[test]
+fn ch_15_a_window_of_too_many_points_is_refused_before_a_point_is_read() {
+    /// Panics when a point is read: a window that is refused reads none.
+    struct Unread(TxGrid);
+    impl Transmitter for Unread {
+        fn radiated(&self, _channel: u16, _at: RootInstant, _back: u32) -> Option<Radiated> {
+            panic!("a point was read")
+        }
+        fn grid(&self, _channel: u16) -> Option<TxGrid> {
+            Some(self.0)
+        }
+    }
+    // A transmit sample each 2 ticks and a receive sample each 2^21: W is the delay, and it holds `delay + 1` points at most.
+    let (tc, tr) = ((2u64, 1u64), (1u64 << 21, 1u64));
+    let grid = s2_grid(0, tc, 0);
+    let receive = || Receive::Grids(vec![Some(s2_rx(tr, 0))]);
+    let text = |tx: &str, rx: &str, points: u64| {
+        Err(format!(
+            "sim.channel.couplings[0] ({tx} -> {rx}) needs {points} transmit samples for each receive sample, above 1048576; lower the transmit rate, raise the receive rate or shorten the path's delay (CH-15)"
+        ))
+    };
+    let ask = |delay: u64| s2_medium(Arc::new(Unread(grid)), delay, receive()).field(&id("rx"), 0, 1.0e9, s2_rx(tr, 0), s2_at(tr, 0));
+    assert_eq!(ask(1 << 20), text("tx", "rx", 1_048_577));
+    let widest = s2_medium(Lattice::new(vec![(Some(grid), 1.0e9)]), (1 << 20) - 1, receive());
+    assert!(widest.field(&id("rx"), 0, 1.0e9, s2_rx(tr, 0), s2_at(tr, 0)).is_ok(), "1048576 points");
+    // the same with a front end, which is not called
+    let fe = Cfe::new(0, |_, _, _| panic!("the front end was called"));
+    let medium = s2_fe_medium(fe, &[grid], 1 << 20, receive());
+    assert_eq!(medium.field(&id("y"), 0, 1.0e9, s2_rx(tr, 0), s2_at(tr, 0)), text("x", "y", 1_048_577));
+}
+
+#[test]
 fn s2_p1_pass_through_is_bit_for_bit() {
     let f = F_R;
     let run_with = |lattice: Arc<Lattice>, tr: (u64, u64), delay_ns: u64, receive: Receive, k: i64| medium_value(s2_medium(lattice, delay_ns, receive), tr, k);

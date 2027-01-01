@@ -327,11 +327,16 @@ pub struct PathWindow {
 /// The half-width of the full kernel, in periods of the slower of the two grids (CH-15).
 const KERNEL_H: i128 = 16;
 
+/// The most points a path's window may hold (CH-15): 16 times what an x3xx can reach; a point costs about 56 B and 0.15 us for each receive sample.
+const MAX_WINDOW_POINTS: i128 = 1 << 20;
+
 /// A path's window: its half-width and how it takes the samples (CH-15).
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Window {
     ticks: RootInstant,
     kernel: Interpolation,
+    /// The most grid points it holds at any instant, `⌊2·W/T_c⌋ + 1`; 1 for a hold.
+    points: i128,
 }
 
 struct Path {
@@ -632,7 +637,7 @@ impl Medium {
             (state.transmitters.get(&path.tx)?.clone(), state.front_ends.get(&path.tx).cloned(), path.delay_ticks, path.tx_channel, declared)
         };
         let window = match declared {
-            None => Ok(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh }),
+            None => Ok(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh, points: 1 }),
             Some(rx_grid) => {
                 // Neither `grid` is called under the lock (CH-8).
                 let port_grid = tx.grid(port)?;
@@ -757,8 +762,8 @@ impl Evaluation<'_> {
         }
     }
 
-    /// Records the first mistake of the evaluation when it is a band-limited sum of a path without a front end that is not finite, naming the coupling (CH-15, MR-45).
-    fn fail_path(&self, index: usize, at: RootInstant) {
+    /// Records the first mistake of the evaluation when it is a path's own, naming the coupling (CH-15, MR-45).
+    fn fail_path(&self, index: usize, what: &str) {
         if self.latch.borrow().is_some() {
             return;
         }
@@ -766,8 +771,7 @@ impl Evaluation<'_> {
             let state = lock(&self.medium.state);
             (state.paths[index].tx.clone(), state.paths[index].rx.clone())
         };
-        let at = reduced(at);
-        *self.latch.borrow_mut() = Some(format!("sim.channel.couplings[{index}] ({tx} -> {rx}) gave a band-limited sum that is not finite at {}/{} (CH-15)", at.num, at.den));
+        *self.latch.borrow_mut() = Some(format!("sim.channel.couplings[{index}] ({tx} -> {rx}) {what} (CH-15)"));
     }
 
     /// `Air::hear`: the same sum as `field` at `k` receive periods before the antenna instant, checked in the order window, frequency, instant, floor (CH-12, CH-14).
@@ -810,6 +814,16 @@ impl Evaluation<'_> {
             let Some(Ok(window)) = cached.or_else(|| self.medium.window_of(index)) else {
                 continue;
             };
+            if window.points > MAX_WINDOW_POINTS {
+                self.fail_path(
+                    index,
+                    &format!(
+                        "needs {} transmit samples for each receive sample, above {MAX_WINDOW_POINTS}; lower the transmit rate, raise the receive rate or shorten the path's delay",
+                        window.points
+                    ),
+                );
+                continue;
+            }
             let band = if window.kernel == Interpolation::Zoh {
                 None
             } else {
@@ -891,7 +905,10 @@ impl Evaluation<'_> {
                     if was_finite && !finite(&total) {
                         match (&front_end, &band) {
                             (Some(entry), _) => self.fail(entry, &format!("gave a tone at port {tx_channel} that makes the received sum not finite")),
-                            (None, Some(_)) => self.fail_path(index, at),
+                            (None, Some(_)) => {
+                                let at = reduced(at);
+                                self.fail_path(index, &format!("gave a band-limited sum that is not finite at {}/{}", at.num, at.den));
+                            }
                             (None, None) => {}
                         }
                     }
@@ -1008,9 +1025,13 @@ fn window(ports: &[TxGrid], port: &TxGrid, delay_ticks: i64, rx: &RxGrid) -> Opt
     let longer = t_c.max(t_r);
     let half = reduced(RootInstant { num: longer.num.checked_mul(KERNEL_H)?, den: longer.den });
     if budget < t_c {
-        return Some(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh });
+        return Some(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh, points: 1 });
     }
-    Some(if half <= budget { Window { ticks: half, kernel: Interpolation::Full } } else { Window { ticks: budget, kernel: Interpolation::Shrunk } })
+    let (ticks, kernel) = if half <= budget { (half, Interpolation::Full) } else { (budget, Interpolation::Shrunk) };
+    let exact = || Some(ticks.num.checked_mul(2)?.checked_mul(t_c.den)?.div_euclid(ticks.den.checked_mul(t_c.num)?));
+    // A ratio whose cross products do not fit i128 is counted in `f64` (saturating), so that the path is refused or heard, never dropped.
+    let points = exact().unwrap_or_else(|| (2.0 * (ticks.num as f64 / ticks.den as f64) / (t_c.num as f64 / t_c.den as f64)) as i128).saturating_add(1);
+    Some(Window { ticks, kernel, points })
 }
 
 /// The points of a window around `x` (CH-15): `q = ⌊(x − origin)/T_c⌋`, `d = x − s_q`, and the first and last grid points `n` (negative ones too) with `|x − s_n| ≤ W`.
@@ -1491,6 +1512,13 @@ mod tests {
         let got = window(&[port], &port, 1 << 62, &rxg).expect("the obligation's ends fit");
         let h = at(16 * ((1i128 << 31) - 3), (1i128 << 30) - 3);
         assert_eq!((got.ticks, got.kernel), (reduced(h), Interpolation::Full));
+        // (the last) the points: exact, and counted even where the cross products do not fit i128
+        let points = |g: TxGrid, r: RxGrid| window(&[g], &g, 0, &r).map(|w| w.points);
+        assert_eq!(points(grid(0, 1000, 3, 16), rx(1000, 3, 0)), Some(33));
+        let m = i64::MAX as u64;
+        assert_eq!(points(grid(0, m, m - 2, 20), rx(m - 4, m - 6, 0)), Some(33), "an ordinary window of a ratio of large numbers is heard");
+        let e19 = 10_000_000_000_000_000_000;
+        assert!(points(grid(0, 1, e19, 0), rx(e19, 1, 16)).is_some_and(|n| n > MAX_WINDOW_POINTS), "a huge one is refused, not dropped");
     }
 
     /// The edges by exact cross-multiplication of small numbers: every `n` in a range wider than the window with `|x - s_n| <= w`.

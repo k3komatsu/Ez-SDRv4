@@ -177,6 +177,9 @@ impl Component for Traced {
         self.log("on_timer", Some(until), Some((token, at)));
         self.inner.on_timer(token, at, until, params, out)
     }
+    fn accepts(&self, key: &str, value: &ezsdr_kernel::spec::Value) -> bool {
+        self.inner.accepts(key, value)
+    }
     fn stop(&mut self, mode: StopMode) -> Result<(), ModuleError> {
         self.log("stop", None, None);
         self.inner.stop(mode)

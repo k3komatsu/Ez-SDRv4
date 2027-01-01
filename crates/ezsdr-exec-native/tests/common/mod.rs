@@ -204,6 +204,10 @@ impl Component for Reader {
         Ok(())
     }
 
+    fn accepts(&self, key: &str, value: &Value) -> bool {
+        key != full("even").as_str() || int(value) % 2 == 0
+    }
+
     fn cleanup(&mut self) {
         record(format!("cleanup:{}", self.id));
     }

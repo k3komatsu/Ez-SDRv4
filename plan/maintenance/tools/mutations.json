@@ -60509,8 +60509,8 @@
   "id": "S2-21",
   "name": "CH-15 full and shrunk are swapped",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "Some(if half <= budget { Window { ticks: half, kernel: Interpolation::Full } } else { Window { ticks: budget, kernel: Interpolation::Shrunk } })",
-  "new": "Some(if half <= budget { Window { ticks: half, kernel: Interpolation::Shrunk } } else { Window { ticks: budget, kernel: Interpolation::Full } })",
+  "old": "if half <= budget { (half, Interpolation::Full) } else { (budget, Interpolation::Shrunk) };",
+  "new": "if half <= budget { (half, Interpolation::Shrunk) } else { (budget, Interpolation::Full) };",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "s2_w1"
@@ -60649,8 +60649,8 @@
   "id": "S2-28",
   "name": "CH-15 a holding path's row carries the budget",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "return Some(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh });",
-  "new": "return Some(Window { ticks: budget, kernel: Interpolation::Zoh });",
+  "old": "return Some(Window { ticks: RootInstant::tick(0), kernel: Interpolation::Zoh, points: 1 });",
+  "new": "return Some(Window { ticks: budget, kernel: Interpolation::Zoh, points: 1 });",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "s2_w1"
@@ -60659,8 +60659,8 @@
   "id": "S2-29",
   "name": "CH-15 a band-limited sum that overflows is not latched on a plain path",
   "file": "crates/ezsdr-sim/src/channel.rs",
-  "old": "(None, Some(_)) => self.fail_path(index, at),",
-  "new": "(None, Some(_)) => {}",
+  "old": "self.fail_path(index, &format!(\"gave a band-limited sum that is not finite at {}/{}\", at.num, at.den));",
+  "new": "let _ = at;",
   "crate": "ezsdr-sim",
   "test_bin": "sim_channel",
   "filter": "s2_n1"
@@ -67366,7 +67366,7 @@
   "id": "NL01",
   "name": "NX-8: an update or a timer for a stopped component is dropped, not refused",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
-  "old": "Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => refuse_stopped(slot, &target, id, &action, until),",
+  "old": "Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => refuse(slot, &target, id, &action, until, STOPPED_CHECK),",
   "new": "Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => Ok(()),",
   "crate": "ezsdr-exec-native",
   "test_bin": "apply",
@@ -67377,7 +67377,7 @@
   "name": "NX-8: a second Stop is refused",
   "file": "crates/ezsdr-exec-native/src/lib.rs",
   "old": "Action::Stop { .. } if slot.stopped => Ok(()),",
-  "new": "Action::Stop { .. } if slot.stopped => refuse_stopped(slot, &target, id, &action, until),",
+  "new": "Action::Stop { .. } if slot.stopped => refuse(slot, &target, id, &action, until, STOPPED_CHECK),",
   "crate": "ezsdr-exec-native",
   "test_bin": "apply",
   "filter": "nx_08_an_update_or_a_timer_for_a_stopped"
@@ -72368,5 +72368,45 @@
   "crate": "ezsdr-sim",
   "test_bin": "sim_radios",
   "filter": "ch_13_s3_4_"
+ },
+ {
+  "id": "WP-1",
+  "name": "CH-15: a window one point above the limit is read",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if window.points > MAX_WINDOW_POINTS {",
+  "new": "if window.points > MAX_WINDOW_POINTS + 1 {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_15_a_window_of_too_many"
+ },
+ {
+  "id": "WP-2",
+  "name": "CH-15: a window at the limit is refused",
+  "file": "crates/ezsdr-sim/src/channel.rs",
+  "old": "if window.points > MAX_WINDOW_POINTS {",
+  "new": "if window.points >= MAX_WINDOW_POINTS {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_channel",
+  "filter": "ch_15_a_window_of_too_many"
+ },
+ {
+  "id": "PV-1",
+  "name": "NX-11: a value the component does not accept is applied",
+  "file": "crates/ezsdr-exec-native/src/lib.rs",
+  "old": "if !slot.component.accepts(key.as_str(), value) {",
+  "new": "if false && !slot.component.accepts(key.as_str(), value) {",
+  "crate": "ezsdr-exec-native",
+  "test_bin": "apply",
+  "filter": "nx_11_a_value_the_component"
+ },
+ {
+  "id": "PV-2",
+  "name": "NX-11: a value the component accepts is refused",
+  "file": "crates/ezsdr-exec-native/src/lib.rs",
+  "old": "if !slot.component.accepts(key.as_str(), value) {",
+  "new": "if slot.component.accepts(key.as_str(), value) {",
+  "crate": "ezsdr-exec-native",
+  "test_bin": "apply",
+  "filter": "nx_11_a_value_the_component"
  }
 ]

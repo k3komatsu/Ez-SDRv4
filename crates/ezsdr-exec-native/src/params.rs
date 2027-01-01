@@ -11,7 +11,7 @@ use crate::instant::{Ordered, not_after};
 
 /// One declared key: its class (`None` is fixed for the Run), its default and its updates. Updates are
 /// never pruned (a Ceiling, KL-24).
-struct Param {
+pub(crate) struct Param {
     class: Option<UpdateClass>,
     default: Value,
     timeline: Ordered<Value>,
@@ -39,10 +39,14 @@ impl ParamTable {
         Ok(ParamTable(table))
     }
 
+    /// The parameter `key`; an undeclared key fails the step (NX-11).
+    pub(crate) fn declared(&mut self, component: &Ident, key: &str) -> Result<&mut Param, ModuleError> {
+        self.0.get_mut(key).ok_or_else(|| ModuleError::rejected(format!("NX-11: component {component} declares no parameter {key}")))
+    }
+
     /// Records an update taking effect at `at`; an undeclared key fails the step (NX-11).
     pub(crate) fn update(&mut self, registry: &ClockRegistry, component: &Ident, key: &str, at: TimePoint, value: Value) -> Result<(), ModuleError> {
-        let param = self.0.get_mut(key).ok_or_else(|| ModuleError::rejected(format!("NX-11: component {component} declares no parameter {key}")))?;
-        param.timeline.insert(registry, at, value)
+        self.declared(component, key)?.timeline.insert(registry, at, value)
     }
 }
 

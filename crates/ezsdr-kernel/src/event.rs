@@ -295,8 +295,8 @@ const REFUSED_CHECK_BYTES: usize = HOT_PAYLOAD_BYTES - 2;
 
 /// `ezsdr.COMPONENT_ACTION_REFUSED`'s payload: which kind of Action the Run refused, how many
 /// violations refused it, and the first violation's `check`. The component is the event's source, so
-/// it is not repeated here: the one that submitted the Action, or for `ezsdr.component_stopped` the
-/// stopped one it was addressed to (RS-27, RS-32c, NX-6, NX-8).
+/// it is not repeated here: the one that submitted the Action, or for `ezsdr.component_stopped` and
+/// `ezsdr.parameter_value` the one it was addressed to (RS-27, RS-32c, NX-6, NX-8, NX-11).
 ///
 /// Rule: RS-27, RS-32c.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]

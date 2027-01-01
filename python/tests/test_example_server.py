@@ -76,6 +76,16 @@ class ExampleServer(unittest.TestCase):
         self.assertEqual(verbs.count("cancel"), 1, "the one request that timed out was cancelled")
         self.assertEqual(len(sdr.manifest["artifacts"]["rec"]), 2, "and wrote nothing")
 
+    def test_nx_11_a_value_of_the_wrong_kind_is_refused_and_the_run_goes_on(self) -> None:
+        with self.assertWarns(ezsdr.EzsdrWarning) as told:
+            with self.listening() as sdr:
+                out = sdr.output("rec")
+                before = sdr.effective
+                sdr.set(ezsdr.Target.component("sq"), THRESHOLD, "loud")
+                self.assertEqual(out.capture(1000, timeout=1.0).shape, (1, 1000), "the threshold before it stays")
+                self.assertEqual(sdr.effective, before)
+        self.assertIn("ezsdr.parameter_value", str(told.warning))
+
     def test_ea_17_queued_captures_record_the_gap_between_them_and_pieces_skips_it(self) -> None:
         # Q2 (S1): R3 is queued behind R1 and R2 when the squelch closes, and takes R2's end as its start: the blocks the squelch left out are the gap at its head, cause Omitted.
         with self.listening() as sdr:

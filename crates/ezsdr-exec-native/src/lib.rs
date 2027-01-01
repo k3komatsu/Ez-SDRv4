@@ -23,7 +23,7 @@ use ezsdr_kernel::module_api::{
     ModuleErrorKind, ModuleRef, PrepareContext, Role, StepOutcome, StopMode, Version,
 };
 use ezsdr_kernel::plan::PrepareReport;
-use ezsdr_kernel::spec::{Ident, Namespace};
+use ezsdr_kernel::spec::{Ident, Namespace, Value};
 use ezsdr_kernel::time::{ClockRegistry, Converted, ScheduleHandle, TimeAuthority, TimePoint};
 
 use instant::{Ordered, not_after};
@@ -38,6 +38,9 @@ pub const EXECUTOR_KIND: &str = "ezsdr.exec.native";
 pub const IMPL_KIND: &str = "ezsdr.impl.native";
 /// The check of the refusal of an Action for a component a `Stop` stopped (NX-8).
 const STOPPED_CHECK: &str = "ezsdr.component_stopped";
+
+/// The check of the refusal of an update whose value the component does not accept (NX-11).
+const VALUE_CHECK: &str = "ezsdr.parameter_value";
 
 fn module_ref() -> ModuleRef {
     ModuleRef { id: ModuleId::parse(MODULE_ID).expect("a valid Module id"), version: Version::new(1, 0, 0) }
@@ -128,6 +131,11 @@ pub trait Component: Send {
     /// before the same turn's `step`; the default does nothing (NX-12).
     fn on_timer(&mut self, _token: u64, _at: TimePoint, _until: TimePoint, _params: &Params<'_>, _out: &mut Out) -> Result<(), ModuleError> {
         Ok(())
+    }
+    /// Whether `value` is one the component can use for its parameter `key`: asked when an `UpdateParameter` is read, and an update it does not accept is refused,
+    /// with the value before it staying in effect (NX-11). The default accepts every value, and the component meets a bad one at its lookup.
+    fn accepts(&self, _key: &str, _value: &Value) -> bool {
+        true
     }
     /// Stops; the default does nothing.
     fn stop(&mut self, _mode: StopMode) -> Result<(), ModuleError> {
@@ -463,12 +471,16 @@ fn apply(components: &mut BTreeMap<Ident, Slot>, run: &RunHandles, id: ActionId,
     match action {
         // A component stopped by a Stop takes no more of these: an update or a timer is refused at receipt, so that its value leaves the configuration (NX-8, MA-14),
         // and a second Stop asks for what already holds.
-        Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => refuse_stopped(slot, &target, id, &action, until),
+        Action::UpdateParameter { .. } | Action::SetTimer { .. } if slot.stopped => refuse(slot, &target, id, &action, until, STOPPED_CHECK),
         Action::Stop { .. } if slot.stopped => Ok(()),
-        Action::UpdateParameter { key, value, at, .. } => {
+        Action::UpdateParameter { ref key, ref value, at, .. } => {
             let at = at.map_or(until, |a| a.time_point);
             ordered(at)?;
-            slot.params.update(&run.clocks, &target, key.as_str(), at, value)
+            slot.params.declared(&target, key.as_str())?;
+            if !slot.component.accepts(key.as_str(), value) {
+                return refuse(slot, &target, id, &action, until, VALUE_CHECK);
+            }
+            slot.params.update(&run.clocks, &target, key.as_str(), at, value.clone())
         }
         Action::SetTimer { at, token, .. } => {
             let at = at.time_point;
@@ -487,9 +499,9 @@ fn apply(components: &mut BTreeMap<Ident, Slot>, run: &RunHandles, id: ActionId,
     }
 }
 
-/// NX-8: the refusal of an Action for a stopped component, on the component's `COMPONENT_ACTION_REFUSED` row.
-fn refuse_stopped(slot: &Slot, target: &Ident, id: ActionId, action: &Action, until: TimePoint) -> Result<(), ModuleError> {
-    let payload = ComponentActionRefusedPayload { action: ComponentActionRefusedPayload::action_code(action), violations: 1, check: STOPPED_CHECK.to_owned() };
+/// NX-8, NX-11: the refusal of an Action at receipt, named by `check`, on the component's `COMPONENT_ACTION_REFUSED` row.
+fn refuse(slot: &Slot, target: &Ident, id: ActionId, action: &Action, until: TimePoint, check: &str) -> Result<(), ModuleError> {
+    let payload = ComponentActionRefusedPayload { action: ComponentActionRefusedPayload::action_code(action), violations: 1, check: check.to_owned() };
     let event = Event {
         source: slot.source.clone(),
         time: until,
@@ -498,7 +510,7 @@ fn refuse_stopped(slot: &Slot, target: &Ident, id: ActionId, action: &Action, un
         payload: serde_json::to_value(payload).expect("a refusal payload is JSON"),
     };
     let name = action_name(action);
-    slot.view.emit_refusal(id, event).map_err(|e| internal(format!("NX-8: the refused {name} for stopped component {target} could not be reported: {e}")))
+    slot.view.emit_refusal(id, event).map_err(|e| internal(format!("NX-8, NX-11: the refused {name} for component {target} ({check}) could not be reported: {e}")))
 }
 
 /// NX-12: books a no-op wake at the first root tick at or after `at`, so that the Simulation reaches it.
