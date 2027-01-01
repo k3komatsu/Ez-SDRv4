@@ -1677,6 +1677,28 @@ fn mr_18_a_value_set_on_a_stopped_receive_stream_is_heard_by_its_next_segment_on
 }
 
 #[test]
+fn rm_45_a_mock_segment_s_clock_has_its_own_frequency() {
+    let constraints = [
+        ("radio.rx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.c1.stream", eq(Scalar::from(0))),
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.rx.c0.frequency_hz", num(1.0e9)),
+        ("radio.rx.c1.frequency_hz", num(1.5e9)),
+    ];
+    let mut harness = built(Layout { profile: "ideal", id: "mock", rx: count(2), tx: count(1), selector: &[], constraints: &constraints, env: &[], ports: &["rx0"] });
+    harness.arm_start(0).unwrap();
+    harness.step(3_000_000).unwrap();
+    harness.push(stop("mock/rx/s0"));
+    harness.push(set_value("radio.rx.c0.frequency_hz", 2.0e9));
+    harness.push(start_rx("mock/rx/s0", None));
+    harness.step(4_000_000).unwrap();
+    harness.step(8_000_000).unwrap();
+    let of = |path: &str| harness.clocks_of(path).iter().map(ezsdr_radio::rx_clock_frequencies).collect::<Vec<_>>();
+    assert_eq!(of("mock/rx/s0"), [Some(vec![1.0e9, 1.5e9]), Some(vec![2.0e9, 1.5e9])]);
+    assert_eq!(of("mock/tx/s0"), [None]);
+}
+
+#[test]
 fn mr_18_a_refused_value_is_not_heard_by_the_next_segment() {
     // S2 on the channel model: the value sent while the stream streams is refused, so after a Stop and a start the segment still hears nothing.
     let constraints = [("radio.rx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.stream", eq(Scalar::from(0))), ("radio.tx.c0.frequency_hz", num(2.0e9)), ("radio.rx.c0.frequency_hz", num(1.0e9))];

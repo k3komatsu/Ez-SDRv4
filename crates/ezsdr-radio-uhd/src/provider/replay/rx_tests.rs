@@ -917,6 +917,27 @@ fn rx4_b10_the_first_clock_is_prepare_s_and_each_next_one_new() {
     assert_eq!(id_gap(before, probe_id(&o)), 2);
 }
 
+#[test]
+fn rm_45_a_recorded_segment_s_clock_has_the_frequency_read_back_for_it() {
+    // Two channels of one stream at their own frequencies, in block order, and channel 0 retuned between the segments: the first segment's clock is `prepare`'s, the second is
+    // declared for it.
+    let mut o = own(2, 1, 0, vec![FakeFault::RxTunesOff(7.0)]);
+    for values in [[(0, 2.0e9), (1, 3.0e9)].as_slice(), &[(0, 2.4e9)]] {
+        for (c, hz) in values {
+            let node = o.core.id.clone();
+            let (key, value) = (Key::parse(&format!("radio.rx.c{c}.frequency_hz")).unwrap(), Value::num(*hz).unwrap());
+            let action = Action::UpdateParameter { target: target_of(&node), key, value, class: ezsdr_kernel::module_api::UpdateClass::Cold, at: None };
+            o.control.lock().unwrap().book(Dispatched::new(ActionId(o.next_id), action, Some(node)));
+            o.next_id += 1;
+        }
+        o.start(0, LEN, None);
+        o.finish();
+    }
+    assert!(o.refusals().is_empty(), "{:?}", o.refusals());
+    let read: Vec<_> = o.core.clocks.sample_clock_records().iter().map(ezsdr_radio::rx_clock_frequencies).collect();
+    assert_eq!(read, [Some(vec![2_000_000_007.0, 3_000_000_007.0]), Some(vec![2_400_000_007.0, 3_000_000_007.0])]);
+}
+
 fn id_gap(a: ClockDomainId, b: ClockDomainId) -> i64 {
     let number = |id: ClockDomainId| format!("{id:?}").chars().filter(char::is_ascii_digit).collect::<String>().parse::<i64>().unwrap();
     number(b) - number(a)

@@ -448,6 +448,8 @@ pub enum FakeFault {
         /// Which occurrence.
         nth: usize,
     },
+    /// Every receive `apply` of a frequency tunes this many Hz above it, and reads that back.
+    RxTunesOff(f64),
     /// The clock steps back by this many ticks, once.
     StepBack(Duration, i64),
     /// From this device time on, `time_now` takes 5 ms before it reads (UR-7's 1 ms
@@ -2223,7 +2225,8 @@ impl Device for FakeDevice {
         }
         let channel = &mut st.settings[dir as usize][chan];
         if let Some(freq) = s.freq {
-            channel.freq = freq;
+            let off = self.config.faults.iter().find_map(|f| if let FakeFault::RxTunesOff(hz) = f { Some(*hz) } else { None });
+            channel.freq = freq + off.filter(|_| dir == Dir::Rx).unwrap_or(0.0);
             channel.lo_reads = 0;
         }
         if let Some(gain) = s.gain {

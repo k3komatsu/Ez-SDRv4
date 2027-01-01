@@ -81,6 +81,8 @@ pub(crate) struct Records {
     /// One row per segment of a stream, kinds `rx:s<k>` and `tx:s<k>` (RM-43, UR-30): written when a prune hands the segment back and for the rest at the stop.
     pub segments: Bounded,
     pub stats: BTreeMap<&'static str, i64>,
+    /// The frequency each receive channel last read back, for its segment's clock (RM-45); no section holds it, `applied`'s rows being bounded.
+    pub rx_frequency_hz: BTreeMap<usize, f64>,
     /// N, the binding's `record_rows_per_kind` (UR-5): also the most Kernel bursts one device burst names past its first (UR-28).
     pub rows_per_kind: usize,
 }
@@ -134,6 +136,7 @@ impl Records {
             timing: Bounded::new(rows_per_kind),
             segments: Bounded::new(rows_per_kind),
             stats,
+            rx_frequency_hz: BTreeMap::new(),
             rows_per_kind,
         }
     }

@@ -1744,6 +1744,7 @@ impl SampleBlock: fn header(&self) -> &BlockHeader
 impl SampleBlock: fn host_bytes(&self) -> Option<&[u8]>
 impl SampleBlock: fn new(header: BlockHeader, buffer: BufferRef, bytes_per_sample: u32) -> Result<SampleBlock, StreamError>
 impl SampleBlock: fn new_host(header: BlockHeader, memory_domain: MemoryDomainId, bytes: std::sync::Arc<[u8]>, bytes_per_sample: u32) -> Result<SampleBlock, StreamError>
+impl SampleClockHandle: fn annotated(mut self, namespace: Namespace, value: serde_json::Value) -> SampleClockHandle
 impl SampleClockHandle: fn id(&self) -> ClockDomainId
 impl SampleClockHandle: fn owner(&self) -> &SampleClockOwner
 impl SampleClockHandle: fn port(&self) -> Option<&PortRef>
@@ -2262,6 +2263,7 @@ module_api::PrepareContext.events: Arc<dyn EventSink>
 module_api::PrepareContext.host_budget: RelativeBudget
 module_api::PrepareContext.inputs: Arc<dyn InputStore>
 module_api::PrepareContext.links: Vec<AttachedPort>
+module_api::PrepareContext.relations: Arc<[ClockRelation]>
 module_api::PrepareContext.run: RunId
 module_api::PrepareContext.source: EventSource
 module_api::PrepareContext.time: Arc<dyn TimeAuthority>
@@ -2782,6 +2784,7 @@ time::domain::SampleClockHandle: struct
 time::domain::SampleClockOwner: enum
 time::domain::SampleClockOwner::Port.0: PortRef
 time::domain::SampleClockOwner::Stream.0: ResourceId
+time::domain::SampleClockRecord.annotations: BTreeMap<Namespace, serde_json::Value>
 time::domain::SampleClockRecord.domain: ClockDomainId
 time::domain::SampleClockRecord.ended_at: Option<TimePoint>
 time::domain::SampleClockRecord.estimate: Option<ClockEstimate>

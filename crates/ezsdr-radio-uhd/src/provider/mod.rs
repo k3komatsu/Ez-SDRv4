@@ -765,7 +765,8 @@ impl Provider for UhdRadio {
                     let n = core.configure(dir, &entries, rate, k).map_err(|e| refuse(&core, e, |e| e.message))?;
                     let node = self.description.stream_node(&self.instance.id, dir, k);
                     let ratio = ezsdr_kernel::time::Rational::new(n as u64, 1).map_err(|e| rejected(format!("UR-12: {e}")))?;
-                    stream.handle = Some(ctx.clocks.declare_sample_clock(node, root, ratio).map_err(|e| rejected(format!("UR-12: {e}")))?);
+                    let handle = ctx.clocks.declare_sample_clock(node, root, ratio).map_err(|e| rejected(format!("UR-12: {e}")))?;
+                    stream.handle = Some(if dir == Dir::Rx { core.with_frequencies(handle, channels) } else { handle });
                 }
                 streams.push(stream);
             }

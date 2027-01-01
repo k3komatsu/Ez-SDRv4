@@ -505,6 +505,11 @@ instance-wide capabilities
   *Producer obligation.*
   *Test:* `rm_44_every_state_by_every_word` (the states and words), `rm_44_the_question_is_a_bool` (the reader), `rm_44_the_answer_s_form` (the payload); on the Mock `rm_44_the_question_is_a_bool`, `rm_44_the_answer_s_form`, `rm_44_every_refusal_is_answered`, `rm_44_a_start_that_reaches_a_lost_radio_is_refused`, `rm_44_started_at_the_first_sample`, `rm_44_a_stop_before_the_first_sample`, `rm_44_a_burst_closed_before_its_first_sample_is_not_started`, `rm_44_a_switch_that_replaces_a_held_repeat_answers_it`, `rm_44_a_loss_that_falls_due_in_stop_is_no_loss_of_the_starts`, `rm_44_an_answer_that_cannot_be_emitted_takes_no_other`, `rm_44_a_moved_start_answers_once`, `rm_44_a_burst_its_policy_drops`, `rm_44_planned_and_discarded_starts`, `rm_44_after_a_failed_stage_and_an_ended_clock_the_answer_follows_the_named_refusal`, `rm_44_random_starts_on_mock_radio`, `mr_20_a_loss_answers_every_open_start`, `mr_20_a_start_in_and_after_the_losing_step` and `mr_20_a_switch_at_the_loss`.
 
+### What a receive clock says
+
+- **RM-45** The SampleClock of a receive segment carries the annotation `radio` (TM-13d), `{ "frequency_hz": [number] }`: for each of its channels, in block order, the frequency in Hz the device read back when the channel was configured for that segment; MockRadio, which tunes exactly, gives the value the segment uses. They hold for the whole clock, since a channel's frequency changes only between segments (RM-21, RM-25). `ezsdr_radio::annotate_rx_clock` writes it and `rx_clock_frequencies` reads it. A transmit clock has none: its channels' values change while it runs.
+  *Test:* `rm_45_each_receive_segment_s_clock_has_the_frequency_its_device_read_back`, `rm_45_a_recorded_segment_s_clock_has_the_frequency_read_back_for_it`, `rm_45_a_mock_segment_s_clock_has_its_own_frequency`.
+
 ## 5. Decisions
 
 | # | Decision | Choice | Rejected (one line each) | Ceiling / upgrade path |
@@ -751,3 +756,4 @@ A transmit port and link-fed transmission (after the v4.0 release). DDC/DUC and 
 | 2026-12-30 | RM-11 | the kinds of a nameless `COMMAND_REJECTED`, which answers carry `at`, `configured` and Replay's `RX_OVERFLOW` causes are described | Vocabulary review |
 | 2026-12-30 | RM-7, RM-19 | RM-7 agrees with RM-32 on both Replay directions; an envelope section or band written as a list is refused (before: read by position) | Vocabulary review |
 | 2026-12-31 | RM-8, RM-28, RM-30, RM-39 | wording: a refusal names the channels, streams, antennas or boards there are, and says device for timekeeper | owner 2026-12-31 |
+| 2027-01-01 | RM-45 | a receive clock says the frequencies it was received at, for the SigMF file (#173) | owner 2027-01-01 |

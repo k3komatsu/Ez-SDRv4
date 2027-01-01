@@ -272,6 +272,37 @@ fn uhd_59_receive_capture_starts_at_the_requested_index() {
 }
 
 #[test]
+fn uhd_59_a_capture_s_file_says_its_frequency_and_when_it_was() {
+    // HD-15a, HD-15b: a receiver's file opened in another tool shows the frequency and the date: the device's read-back and the Run's relation to UTC reached the Sink. On the fake's
+    // running clock, since a manual one's relation holds at one instant only, and there the file has no date.
+    let mut spec = experiments::receive(1, 1.0e6, 1.0e9, None);
+    spec["schedule"] = json!([]);
+    let spec = experiments::with_timed_capture(spec, 10_000, 50_000);
+    let temp = rig::TempDir::new("uhd-59-sigmf");
+    let real = || Arc::new(FakeDevice::new(FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Real, ..FakeConfig::default() }));
+    let meta_on = |device: Arc<FakeDevice>| -> (Manifest, Json) {
+        let manifest = finish_after(uhd_spec_run_on(&temp, &spec, 2_000, device, Declared::default()), 100);
+        let data = capture_artifact(&manifest).uri.strip_prefix("file://").unwrap().to_owned();
+        let meta = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(&data).with_extension("sigmf-meta")).unwrap()).unwrap();
+        (manifest, meta)
+    };
+    let (manifest, meta) = meta_on(real());
+    let segment = &meta["captures"][0];
+    assert_eq!((&segment["core:frequency"], &meta["global"]["ezsdr:frequency"]), (&json!(1.0e9), &json!([1.0e9])));
+    // The same instant by the Manifest: sample 50 000's root tick through the recorded relation, within a microsecond below.
+    let relation = manifest.clocks.relations.iter().find(|relation| relation.target() == ezsdr_kernel::id::ClockDomainId::UTC).expect("a relation to UTC");
+    let clock = manifest.clocks.sample_clocks.iter().find(|clock| clock.domain == capture_artifact(&manifest).continuity[0].domain).expect("the capture's clock");
+    let tick = clock.origin.ticks_in(clock.root).unwrap() + 50_000 * clock.root_ticks_per_tick.num() as i64;
+    let nanos = relation.offset().ticks_in(relation.target()).unwrap() + (tick - relation.measured_at().ticks_in(clock.root).unwrap()) * 5;
+    let date = segment["core:datetime"].as_str().expect("a date");
+    let fraction: i64 = date.strip_suffix('Z').and_then(|date| date.split_once('.')).expect("a fraction").1.parse().unwrap();
+    assert_eq!(fraction, nanos / 1_000 % 1_000_000, "{date}");
+    assert!(segment["ezsdr:datetime_uncertainty_ns"].as_i64().unwrap() > 0, "{segment}");
+    let (_, meta) = meta_on(fake_device());
+    assert!(meta["captures"][0].get("core:datetime").is_none(), "{meta}");
+}
+
+#[test]
 fn uhd_59_a_scheduled_burst_is_recorded() {
     let wave = pn(1_000);
     let (bytes, waveform) = experiments::waveform_of(&wave);

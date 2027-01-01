@@ -98,7 +98,7 @@ fn ma_03_no_module_crate_depends_on_another() {
         ("ezsdr-sim-engine", BTreeSet::from(["ezsdr-kernel", "ezsdr-sim", "serde_json"])),
         ("ezsdr-mock-radio", BTreeSet::from(["ezsdr-kernel", "ezsdr-radio", "ezsdr-sim", "ezsdr-hostmem", "serde", "serde_json"])),
         ("ezsdr-link-host", BTreeSet::from(["ezsdr-kernel"])),
-        ("ezsdr-sink-capture", BTreeSet::from(["ezsdr-kernel", "ezsdr-sink", "ezsdr-hostmem", "serde_json"])),
+        ("ezsdr-sink-capture", BTreeSet::from(["ezsdr-kernel", "ezsdr-sink", "ezsdr-radio", "ezsdr-hostmem", "serde_json"])),
         ("ezsdr-exec-native", BTreeSet::from(["ezsdr-kernel", "serde_json"])),
         // Phase 7 §5: the UHD Module uses the Kernel, the radio Vocabulary and hostmem.
         ("ezsdr-radio-uhd", BTreeSet::from(["ezsdr-kernel", "ezsdr-radio", "ezsdr-hostmem", "serde_json"])),

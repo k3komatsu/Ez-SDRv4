@@ -469,10 +469,10 @@ Rule IDs (UR-7, RM-16, …) are stable and point into the accepted specs under `
 - **Status:** Ceiling.
 
 ### KL-30 SigMF metadata is incomplete
-- **Symptom:** the `.sigmf-meta` file has no `core:frequency` and no `core:datetime`; a capture that spans two SampleClocks or channel counts has no `.sigmf-meta` at all.
-- **When:** every capture; the second case after a rate change or a channel move during the capture.
-- **Workaround:** take the frequency from the Manifest (`applied`, the effective configuration) and the time from the artifact's ContinuityMap and the Manifest's `clocks`.
-- **Evidence:** HD-15 and decision H3 (`design/10-host-data-path.md`); `crates/ezsdr-sink-capture/src/sigmf.rs` (`sigmf_meta`).
+- **Symptom:** the `.sigmf-meta` file of a capture of channels at different frequencies has no `core:frequency`, so another tool shows none; that of a component's output has no frequency at all; that of a simulated Run has no `core:datetime`. `core:datetime` is as wrong as the computer's clock. A capture that spans two SampleClocks or channel counts has no `.sigmf-meta`.
+- **When:** each case as named; the last after a receive stream was stopped and started again, or its channels changed, during the capture.
+- **Workaround:** read each channel's frequency in `ezsdr:frequency`; that of a component's input in the Manifest (`clocks.sample_clocks`, `annotations.radio`); keep the computer's clock synchronised (NTP or PTP). `ezsdr:datetime_uncertainty_ns` bounds the rest of the date's error (KL-31).
+- **Evidence:** HD-15, HD-15a, HD-15b and decision H3 (`design/10-host-data-path.md`); `crates/ezsdr-sink-capture/src/sigmf.rs`.
 - **Status:** Ceiling.
 
 ### KL-31 Device time to UTC: a growing bound

@@ -12,7 +12,7 @@ use ezsdr_kernel::module_api::{InputStore, ModuleError, StopMode};
 #[cfg(test)]
 use ezsdr_kernel::spec::Key;
 use ezsdr_kernel::stream::{DataLink, Direction};
-use ezsdr_kernel::time::{ClockRegistry, Duration, Rescaled, TimeAuthority, TimeError, TimePoint};
+use ezsdr_kernel::time::{ClockRegistry, Duration, Rescaled, SampleClockHandle, TimeAuthority, TimeError, TimePoint};
 use ezsdr_radio::kinds;
 use ezsdr_radio::payloads::{CommandRejectedPayload, StartOutcome, StartResultPayload};
 use ezsdr_radio::staging::{Started, StopReach, TxBook, closed_short_gap, stop_bound, stop_sample};
@@ -1562,6 +1562,18 @@ impl Core {
         ezsdr_radio::staging::write_settled(rec.switches.rows_mut(), settled, newest);
     }
 
+    /// RM-45: `handle`, a receive segment's, with the frequencies its channels read back when they were configured for it.
+    pub fn with_frequencies(&self, handle: SampleClockHandle, channels: Channels) -> SampleClockHandle {
+        let read: Option<Vec<f64>> = {
+            let rec = lock(&self.rec);
+            channels.iter().map(|chan| rec.rx_frequency_hz.get(&(chan as usize)).copied()).collect()
+        };
+        match read {
+            Some(frequency_hz) => ezsdr_radio::annotate_rx_clock(handle, &frequency_hz),
+            None => handle,
+        }
+    }
+
     /// **Configuring a direction** (UR-12): each given channel's own settings, untimed,
     /// read back, the applied rows under the mode's keys — the rate's is stream `k`'s key,
     /// a channel's setting its own —; the stream's rate must be exactly
@@ -1579,6 +1591,9 @@ impl Core {
             let applied = self.device.apply(dir, *chan, settings)?;
             let at = self.at(self.now());
             let mut rec = lock(&self.rec);
+            if dir == Dir::Rx {
+                rec.rx_frequency_hz.insert(*chan, applied.freq);
+            }
             for (name, claimed, read) in [("sample_rate_hz", Some(rate), applied.rate), ("frequency_hz", settings.freq, applied.freq), ("gain_db", settings.gain, applied.gain)] {
                 let row = json!({
                     "key": self.description.applied_key(dir, *chan, k, name), "channel": chan,

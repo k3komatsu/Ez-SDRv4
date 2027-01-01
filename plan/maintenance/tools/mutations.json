@@ -44209,8 +44209,8 @@
   "id": "PD2-10",
   "name": "TM-13c: a port record's wire form drops ended_at",
   "file": "crates/ezsdr-kernel/src/time/domain.rs",
-  "old": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),",
-  "new": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at: None, nominal_rate, estimate }),",
+  "old": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }),",
+  "new": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at: None, nominal_rate, estimate, annotations }),",
   "crate": "ezsdr-kernel",
   "test_bin": "time_model",
   "filter": "tm_13c_a_port_clock_is_ended_like_a_stream_clock"
@@ -58150,8 +58150,8 @@
     "id": "K1-2",
     "name": "TM-13d: a stream record's wire form drops estimate",
     "file": "crates/ezsdr-kernel/src/time/domain.rs",
-    "old": "super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),",
-    "new": "super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }),",
+    "old": "super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }),",
+    "new": "super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None, annotations }),",
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
@@ -58160,8 +58160,8 @@
     "id": "K1-3",
     "name": "TM-13d: a port record's wire form drops estimate",
     "file": "crates/ezsdr-kernel/src/time/domain.rs",
-    "old": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),",
-    "new": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }),",
+    "old": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }),",
+    "new": "super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None, annotations }),",
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
@@ -58180,8 +58180,8 @@
     "id": "K1-5",
     "name": "TM-13d: a stream record's absent estimate is written as null",
     "file": "crates/ezsdr-kernel/src/time/domain.rs",
-    "old": "        #[serde(default, skip_serializing_if = \"Option::is_none\")]\n        estimate: Option<ClockEstimate>,\n    }\n\n    /// A record owned by a component's out port (TM-13a).",
-    "new": "        #[serde(default)]\n        estimate: Option<ClockEstimate>,\n    }\n\n    /// A record owned by a component's out port (TM-13a).",
+    "old": "        #[serde(default, skip_serializing_if = \"Option::is_none\")]\n        estimate: Option<ClockEstimate>,\n        /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).\n        #[serde(default, skip_serializing_if = \"BTreeMap::is_empty\")]\n        annotations: BTreeMap<Namespace, serde_json::Value>,\n    }\n\n    /// A record owned by a component's out port (TM-13a).",
+    "new": "        #[serde(default)]\n        estimate: Option<ClockEstimate>,\n        /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).\n        #[serde(default, skip_serializing_if = \"BTreeMap::is_empty\")]\n        annotations: BTreeMap<Namespace, serde_json::Value>,\n    }\n\n    /// A record owned by a component's out port (TM-13a).",
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_a_provider_clock_record_serializes_as_before"
@@ -58190,8 +58190,8 @@
     "id": "K1-5b",
     "name": "TM-13d: a port record's absent estimate is written as null",
     "file": "crates/ezsdr-kernel/src/time/domain.rs",
-    "old": "        #[serde(default, skip_serializing_if = \"Option::is_none\")]\n        estimate: Option<ClockEstimate>,\n    }\n\n    impl From<super::SampleClockRecord> for SampleClockRecord {",
-    "new": "        #[serde(default)]\n        estimate: Option<ClockEstimate>,\n    }\n\n    impl From<super::SampleClockRecord> for SampleClockRecord {",
+    "old": "        #[serde(default, skip_serializing_if = \"Option::is_none\")]\n        estimate: Option<ClockEstimate>,\n        /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).\n        #[serde(default, skip_serializing_if = \"BTreeMap::is_empty\")]\n        annotations: BTreeMap<Namespace, serde_json::Value>,\n    }\n\n    impl From<super::SampleClockRecord> for SampleClockRecord {",
+    "new": "        #[serde(default)]\n        estimate: Option<ClockEstimate>,\n        /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).\n        #[serde(default, skip_serializing_if = \"BTreeMap::is_empty\")]\n        annotations: BTreeMap<Namespace, serde_json::Value>,\n    }\n\n    impl From<super::SampleClockRecord> for SampleClockRecord {",
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_an_estimated_clock_is_recorded_with_its_bounds"
@@ -58262,8 +58262,8 @@
     "id": "K1-9",
     "name": "TM-13d: a stream record loses estimate on decode",
     "file": "crates/ezsdr-kernel/src/time/domain.rs",
-    "old": "Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }",
-    "new": "Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }",
+    "old": "Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }",
+    "new": "Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None, annotations }",
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_an_estimate_s_shape_is_closed"
@@ -58272,8 +58272,8 @@
     "id": "K1-9b",
     "name": "TM-13d: a port record loses estimate on decode",
     "file": "crates/ezsdr-kernel/src/time/domain.rs",
-    "old": "Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }",
-    "new": "Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None }",
+    "old": "Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }",
+    "new": "Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate: None, annotations }",
     "crate": "ezsdr-kernel",
     "test_bin": "time_model",
     "filter": "tm_13d_an_estimate_s_shape_is_closed"
@@ -72424,5 +72424,105 @@
   "old": "if behind is not None and behind > 0 else \"\"",
   "new": "if False else \"\"",
   "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "SF01",
+  "name": "HD-15a: unequal frequencies give the first as core:frequency",
+  "file": "crates/ezsdr-sink-capture/src/sigmf.rs",
+  "old": ".filter(|first| frequency_hz.iter().all(|hz| hz == *first))",
+  "new": ".filter(|_| true)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_15a_the_metadata_has_the_frequencies_of_the_clock"
+ },
+ {
+  "id": "SF02",
+  "name": "HD-15b: a clock whose instants are an estimate gives a date",
+  "file": "crates/ezsdr-sink-capture/src/sigmf.rs",
+  "old": "if clock.estimate.is_some() {",
+  "new": "if false {",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_15b_each_segment_has_the_utc_time_of_its_first_sample"
+ },
+ {
+  "id": "SF03",
+  "name": "HD-15b: the uncertainty leaves out the rounding",
+  "file": "crates/ezsdr-sink-capture/src/sigmf.rs",
+  "old": "bound.checked_add(nanos.rem_euclid(1000))",
+  "new": "Some(bound)",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_15b_each_segment_has_the_utc_time_of_its_first_sample"
+ },
+ {
+  "id": "SF04",
+  "name": "HD-15b: an instant between root ticks is taken as exact",
+  "file": "crates/ezsdr-sink-capture/src/sigmf.rs",
+  "old": "at(floor.checked_add(Duration::new(utc.source(), 1)).ok()?)?",
+  "new": "at(floor)?",
+  "crate": "ezsdr-sink-capture",
+  "test_bin": "sink_capture",
+  "filter": "hd_15b_each_segment_has_the_utc_time_of_its_first_sample"
+ },
+ {
+  "id": "SF05",
+  "name": "TM-13d: the registration drops the owner's annotations",
+  "file": "crates/ezsdr-kernel/src/time/domain.rs",
+  "old": "annotations: handle.annotations.clone(),",
+  "new": "annotations: BTreeMap::new(),",
+  "crate": "ezsdr-kernel",
+  "test_bin": "time_model",
+  "filter": "tm_13d_a_record_keeps_its_owner_s_annotations"
+ },
+ {
+  "id": "SF06",
+  "name": "RM-45: the clock has the claimed frequency",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "rec.rx_frequency_hz.insert(*chan, applied.freq);",
+  "new": "rec.rx_frequency_hz.insert(*chan, settings.freq.unwrap_or(applied.freq));",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rm_45_each_receive_segment_s_clock_has_the_frequency_its_device_read_back"
+ },
+ {
+  "id": "SF07",
+  "name": "RM-45: a later segment's clock has no frequency",
+  "file": "crates/ezsdr-radio-uhd/src/provider/rx.rs",
+  "old": "let handle = self.core.with_frequencies(handle, channels);",
+  "new": "let _ = channels;",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "fake",
+  "filter": "rm_45_each_receive_segment_s_clock_has_the_frequency_its_device_read_back"
+ },
+ {
+  "id": "SF08",
+  "name": "RM-45: a recorded segment's clock keeps the frequencies of prepare",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": ".map(|handle| core.with_frequencies(handle, next.set()))",
+  "new": ".map(|handle| handle)",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_45_a_recorded_segment_s_clock_has_the_frequency_read_back_for_it"
+ },
+ {
+  "id": "SF09",
+  "name": "KC-45: the Authority's relations are read without a bound",
+  "file": "crates/ezsdr-kernel/src/coordinator/state.rs",
+  "old": "super::paced::bounded(move || Ok(authority.relations())).and_then(Result::ok).unwrap_or_default()",
+  "new": "contain_all(|| authority.relations()).unwrap_or_default()",
+  "crate": "ezsdr-kernel",
+  "test_bin": "device_paced",
+  "filter": "kc_45_the_relations_are_read_once_and_within_the_host_budget"
+ },
+ {
+  "id": "SF10",
+  "name": "MA-5a: a Module is given no relations",
+  "file": "crates/ezsdr-kernel/src/coordinator/pipeline.rs",
+  "old": "self.shared.relations().iter().filter(|relation| relation.source() == self.shared.primary)",
+  "new": "self.shared.relations().iter().filter(|_| false)",
+  "crate": "ezsdr-kernel",
+  "test_bin": "device_paced",
+  "filter": "kc_45_the_relations_are_read_once_and_within_the_host_budget"
  }
 ]

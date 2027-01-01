@@ -4143,6 +4143,7 @@ mod tests {
             ended_at: ended_at.map(|tick| TimePoint::new(root, tick)),
             nominal_rate: ezsdr_kernel::time::Rational::new(1, 1).unwrap(),
             estimate: None,
+            annotations: Default::default(),
         }
     }
 

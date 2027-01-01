@@ -12,6 +12,7 @@ A **file index** is a sample index in the Dataset file, which holds only the sam
 | `ezsdr:partial` | true | boolean | Whether the capture stopped before it held the samples it was asked for (a stop, an abort, or a contract change); the Dataset then holds what was recorded. |
 | `ezsdr:gaps` | true | array | One object per stream gap, in stream order (below). A gap is not in the Dataset file; the capture segments around it carry the jump in `core:global_index`. |
 | `ezsdr:valid` | true | array | One array per channel, in channel order, of `{ "sample_start": file index, "sample_count": integer }`: the runs over which that channel's samples are valid. A sample outside every run of its channel is present in the file but not valid. |
+| `ezsdr:frequency` | false | array | The frequency in Hz at which each channel was received, in channel order, as the radio read it back. `core:frequency` has the same number when all are equal, and is absent when they differ. Absent when unknown. |
 
 A gap object:
 
@@ -23,6 +24,12 @@ A gap object:
 | `lost` | integer or null | What the stream reported losing, when it did; for kind `omitted`, the samples a producer left out on purpose. |
 | `cause` | object | Why, as the Stream Contract derives it: `{ "kind": "stream" \| "overflow_restart" \| "sequence_error" \| "alignment" \| "link_drop" \| "omitted" \| "unknown" }`, or `{ "kind": "mixed", "stream_lost": integer }`. |
 | `link_dropped` | integer | How many blocks the host link in front of the recorder discarded inside the gap. |
+
+## Capture segment objects
+
+| Field | Required | Type | Description |
+|---|---|---|---|
+| `ezsdr:datetime_uncertainty_ns` | false | integer | The bound in nanoseconds of the error of the segment's `core:datetime`, which is the time the radio received the segment's first sample. It does not include the error of the recording computer's own clock against UTC. Present exactly when `core:datetime` is. |
 
 ## Annotation objects
 

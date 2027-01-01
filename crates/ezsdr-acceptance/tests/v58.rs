@@ -315,8 +315,8 @@ fn v51_an_overflowed_capture_is_a_sigmf_recording() {
     assert_eq!(
         meta["captures"],
         json!([
-            { "core:sample_start": 0, "core:global_index": 0 },
-            { "core:sample_start": 1_000, "core:global_index": restart }
+            { "core:sample_start": 0, "core:global_index": 0, "core:frequency": 1.0e9 },
+            { "core:sample_start": 1_000, "core:global_index": restart, "core:frequency": 1.0e9 }
         ])
     );
     let gaps = meta["global"]["ezsdr:gaps"].as_array().unwrap();
@@ -724,7 +724,7 @@ fn v58_13_a_session_stop_of_the_recorder_keeps_a_partial_capture() {
     let data = stopped.uri.strip_prefix("file://").unwrap();
     let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(data).with_extension("sigmf-meta")).unwrap()).unwrap();
     assert_eq!(meta["global"]["ezsdr:partial"], true);
-    assert_eq!(meta["captures"], json!([{ "core:sample_start": 0, "core:global_index": 1_000 }]));
+    assert_eq!(meta["captures"], json!([{ "core:sample_start": 0, "core:global_index": 1_000, "core:frequency": 1.0e9 }]));
 }
 
 #[test]

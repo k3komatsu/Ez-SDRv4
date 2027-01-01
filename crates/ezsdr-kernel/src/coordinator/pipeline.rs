@@ -159,6 +159,7 @@ pub(super) fn assemble(kind: RunKind, spec: ExperimentSpec, spec_section: SpecSe
         authority,
         time,
         primary,
+        relations: OnceLock::new(),
         last_now: std::sync::atomic::AtomicI64::new(0),
         routing: OnceLock::new(),
         machine: Locked::serial(Which::Machine, machine),
@@ -627,6 +628,7 @@ impl RunHandle {
         };
         let submitter: Arc<dyn ActionSubmitter> = Arc::new(Submitter { shared: Arc::downgrade(&self.shared) });
         let budget = RelativeBudget::new(Duration::new(ClockDomainId::HOST_MONOTONIC, DEFAULT_HOST_BUDGET_NS)).expect("positive host budget");
+        let relations: Arc<[crate::time::ClockRelation]> = self.shared.relations().iter().filter(|relation| relation.source() == self.shared.primary).cloned().collect();
         let mut reports = Vec::new();
         for fragment in &fragments {
             if fragment.role == crate::module_api::Role::Authority {
@@ -668,6 +670,7 @@ impl RunHandle {
                     self.shared.time.clone()
                 },
                 clocks: self.shared.ctx.clocks.clone(),
+                relations: relations.clone(),
                 events: Arc::new(super::configuration::ActionView {
                     inner: match &island {
                         Some(island) => collector.view_of_island(island.id, components.keys().cloned().collect()),

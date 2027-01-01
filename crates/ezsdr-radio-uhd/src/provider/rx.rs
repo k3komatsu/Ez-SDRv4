@@ -551,6 +551,7 @@ impl Rx {
                 let clock = Clock { domain: handle.id(), origin, n: next.n() };
                 self.pool = HostPool::new(self.core.block_len * channels.count().max(1) as usize * 8);
                 self.pool16 = HostPool::new(self.core.block_len * channels.count().max(1) as usize * RxView::Sc16.bytes_per_sample() as usize);
+                let handle = self.core.with_frequencies(handle, channels);
                 let mut begun = Stream::new(clock, handle, channels, self.core.device.rx_packet_samples(self.k), self.last_stop.take());
                 begun.action = next.settings.as_ref().and_then(|settings| settings.action());
                 begun.late = ezsdr_radio::timeline::late_start(next.settings.as_ref().and_then(|settings| settings.asked), origin, next.segment.config.ratio);

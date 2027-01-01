@@ -20,7 +20,7 @@ use ezsdr_kernel::policy::Policy;
 use ezsdr_kernel::run::RunError;
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, SinkFeed, Value};
 use ezsdr_kernel::stream::{BackPressure, BlockFlags, BlockHeader, BlockRef, ChannelMask, DataLink, Direction, DropCarry, PublishOutcome, SampleBlock};
-use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomain, ClockRegistry, EpochRef, ManualTimeAuthority, Rational, TimePoint};
+use ezsdr_kernel::time::{AbsoluteDeadline, ClockDomain, ClockRegistry, ClockRelation, EpochRef, ManualTimeAuthority, Rational, TimePoint};
 use ezsdr_sink::{CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED};
 use ezsdr_sink_capture::{CHUNK_BYTES, CaptureSink, CaptureStore, MemKey, NotHeld, Peek, Take, descriptor, sigmf_meta, sink_descriptor};
 use serde_json::json;
@@ -3941,4 +3941,95 @@ fn f1_22_the_seam_moves_over_samples_a_waiting_request_skips() {
     assert_eq!(artifacts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["capture_1", "capture_3"]);
     assert_ramp(&artifacts[1], 110, 5);
     assert!(gaps(&artifacts[1]).is_empty() && first_tick(&artifacts[1]) == 110, "{:?}", gaps(&artifacts[1]));
+}
+
+/// The `.sigmf-meta` of a 30-sample capture with a gap after its first 10, on a clock of `dev/rx` at 3 samples in 10 000 root ticks from root tick 1 000 000,
+/// annotated with `frequency_hz` and with `relations` in the context.
+fn described(name: &str, frequency_hz: Option<&[f64]>, estimate: bool, channels: u16, relations: impl Fn(&Environment) -> Vec<ClockRelation>) -> serde_json::Value {
+    let temp = TempDir::new(name);
+    let env = Environment::new();
+    let handle = env.clocks.declare_sample_clock(ResourceId::parse("dev/rx").unwrap(), env.root, Rational::new(10_000, 3).unwrap()).unwrap();
+    let handle = frequency_hz.map_or(handle.clone(), |hz| ezsdr_radio::annotate_rx_clock(handle, hz));
+    let clock = if estimate { env.clocks.register_estimated_sample_clock(&handle, 1_000_000, Default::default()) } else { env.clocks.register_sample_clock(&handle, 1_000_000) }.unwrap();
+    let link = Arc::new(TestLink::new(BackPressure::DropOldest, 64));
+    let mut sink = CaptureSink::from_binding(&binding(temp.path(), false, None)).unwrap();
+    let mut ctx = env.context(vec![attached("rec", "in", Endpoint::StreamIn(link.clone()))]);
+    ctx.relations = relations(&env).into();
+    sink.prepare(&fragment_with("rec", sample_count(30), 64), ctx).unwrap();
+    let mut pool = HostPool::new(80_000);
+    for (first, len, flags) in [(0, 10, BlockFlags::NONE), (16, 20, BlockFlags::GAP_BEFORE)] {
+        let bytes = pool.fill(len as usize * usize::from(channels) * ezsdr_hostmem::CF32_BYTES, |buf| buf.fill(0));
+        let mut header = BlockHeader::new(TimePoint::new(clock, first), len, channels, Direction::Rx, cf32());
+        header.flags = flags;
+        link.publish(BlockRef::new(SampleBlock::new_host(header, HOST_MEMORY, bytes, ezsdr_hostmem::CF32_BYTES as u32).expect("a block")));
+    }
+    sink.step(TimePoint::new(env.root, 0)).unwrap();
+    let artifacts = sink.stop(StopMode::Orderly).artifacts;
+    meta_of(&artifacts[0]).expect("metadata")
+}
+
+/// The root to UTC: root tick 500 000 is 2027-01-01T00:15:30.123456789Z, within 100 ns then and 10 us a second later on, and holds until `to`.
+fn to_utc(env: &Environment, to: Option<i64>) -> Vec<ClockRelation> {
+    let (root, at) = (env.root, |tick| TimePoint::new(env.root, tick));
+    let utc = TimePoint::new(ClockDomainId::UTC, 1_798_762_530_123_456_789);
+    let bound = ezsdr_kernel::time::Duration::new(ClockDomainId::UTC, 100);
+    let valid = ezsdr_kernel::time::Validity { from: at(500_000), to: to.map(at) };
+    let host = ClockRelation::new(
+        root,
+        ClockDomainId::HOST_MONOTONIC,
+        at(500_000),
+        TimePoint::new(ClockDomainId::HOST_MONOTONIC, 7),
+        0.0,
+        0.0,
+        ezsdr_kernel::time::Duration::new(ClockDomainId::HOST_MONOTONIC, 0),
+        "test".to_owned(),
+        valid,
+    );
+    vec![host.unwrap(), ClockRelation::new(root, ClockDomainId::UTC, at(500_000), utc, 0.0, 1e-5, bound, "test".to_owned(), valid).unwrap()]
+}
+
+#[test]
+fn hd_15a_the_metadata_has_the_frequencies_of_the_clock() {
+    let none = |_: &Environment| Vec::new();
+    let equal = described("sigmf-equal", Some(&[2.45e9, 2.45e9]), false, 2, none);
+    assert_eq!(equal["global"]["ezsdr:frequency"], json!([2.45e9, 2.45e9]));
+    assert_eq!(
+        equal["captures"],
+        json!([{ "core:sample_start": 0, "core:global_index": 0, "core:frequency": 2.45e9 }, { "core:sample_start": 10, "core:global_index": 16, "core:frequency": 2.45e9 }])
+    );
+    // One number would be wrong of one channel.
+    let unequal = described("sigmf-unequal", Some(&[2.1e9, 2.2e9]), false, 2, none);
+    assert_eq!(unequal["global"]["ezsdr:frequency"], json!([2.1e9, 2.2e9]));
+    assert!(unequal["captures"].as_array().unwrap().iter().all(|segment| segment.get("core:frequency").is_none()), "{unequal}");
+    let unknown = described("sigmf-unknown", None, false, 1, none);
+    assert!(unknown["global"].get("ezsdr:frequency").is_none() && unknown["captures"][0].get("core:frequency").is_none(), "{unknown}");
+}
+
+#[test]
+fn hd_15b_each_segment_has_the_utc_time_of_its_first_sample() {
+    // Sample 0 is at root tick 1 000 000, 500 us after the relation: .123956789, written to the microsecond, 789 ns below. Its bound: 100 ns, 5 ns of drift, the conversion's
+    // 1 ns and those 789. Sample 16 is 53 333 1/3 root ticks later: .124010122, 122 below; 100 ns, 6 of drift, 1, those 122, and 1 to the next root tick.
+    let meta = described("sigmf-utc", None, false, 1, |env| to_utc(env, None));
+    let times: Vec<_> = meta["captures"].as_array().unwrap().iter().map(|segment| (segment["core:datetime"].clone(), segment["ezsdr:datetime_uncertainty_ns"].clone())).collect();
+    assert_eq!(times, [(json!("2027-01-01T00:15:30.123956Z"), json!(895)), (json!("2027-01-01T00:15:30.124010Z"), json!(230))]);
+    // The relation ends between the two segments: the second has no time.
+    let meta = described("sigmf-utc-ends", None, false, 1, |env| to_utc(env, Some(1_000_000)));
+    assert_eq!(meta["captures"][0]["core:datetime"], "2027-01-01T00:15:30.123956Z");
+    assert!(meta["captures"][1].get("core:datetime").is_none() && meta["captures"][1].get("ezsdr:datetime_uncertainty_ns").is_none(), "{meta}");
+    // It ends inside the root tick the second segment's first sample lies in: the sample is past it.
+    let meta = described("sigmf-utc-ends-within", None, false, 1, |env| to_utc(env, Some(1_053_333)));
+    assert!(meta["captures"][0].get("core:datetime").is_some() && meta["captures"][1].get("core:datetime").is_none(), "{meta}");
+    let meta = described("sigmf-utc-ends-after", None, false, 1, |env| to_utc(env, Some(1_053_334)));
+    assert!(meta["captures"][1].get("core:datetime").is_some(), "{meta}");
+    // A bound that leaves i64 with the rounding is no bound.
+    let meta = described("sigmf-utc-overflow", None, false, 1, |env| {
+        let r = to_utc(env, None).remove(1);
+        let bound = ezsdr_kernel::time::Duration::new(ClockDomainId::UTC, i64::MAX - 500);
+        vec![ClockRelation::new(r.source(), r.target(), r.measured_at(), r.offset(), 0.0, 0.0, bound, "test".to_owned(), r.valid()).unwrap()]
+    });
+    assert!(meta["captures"][0].get("core:datetime").is_none(), "{meta}");
+    // No time on a clock whose instants are an estimate, nor without a relation to UTC.
+    for meta in [described("sigmf-utc-estimate", None, true, 1, |env| to_utc(env, None)), described("sigmf-no-utc", None, false, 1, |env| to_utc(env, None)[..1].to_vec())] {
+        assert!(meta["captures"].as_array().unwrap().iter().all(|segment| segment.get("core:datetime").is_none()), "{meta}");
+    }
 }

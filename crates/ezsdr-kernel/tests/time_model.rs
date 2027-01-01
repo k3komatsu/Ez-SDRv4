@@ -1576,3 +1576,20 @@ fn tm_14_drift_uncertainty_is_validated_before_zero_elapsed_multiplication() {
         }
     }
 }
+
+#[test]
+fn tm_13d_a_record_keeps_its_owner_s_annotations() {
+    let (reg, root) = registry_with_device_root();
+    let ns = |name: &str| ezsdr_kernel::spec::Namespace::parse(name).unwrap();
+    let plain = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    let noted = reg.declare_sample_clock(stream("radio/rx/s0"), root, rat(10, 1)).expect("declared");
+    let noted = noted.annotated(ns("test.a"), serde_json::json!(1)).annotated(ns("test.a"), serde_json::json!({ "hz": [1.5] })).annotated(ns("test.b"), serde_json::json!("x"));
+    reg.register_sample_clock(&plain, 0).expect("registered");
+    reg.register_sample_clock(&noted, 10).expect("registered");
+    let records: Vec<_> = reg.sample_clock_records().iter().map(|record| serde_json::to_value(record).unwrap()).collect();
+    assert!(records[0].get("annotations").is_none(), "{}", records[0]);
+    assert_eq!(records[1]["annotations"], serde_json::json!({ "test.a": { "hz": [1.5] }, "test.b": "x" }));
+    for (json, record) in records.iter().zip(reg.sample_clock_records()) {
+        assert_eq!(serde_json::from_value::<ezsdr_kernel::time::SampleClockRecord>(json.clone()).unwrap(), record);
+    }
+}

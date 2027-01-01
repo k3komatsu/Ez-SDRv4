@@ -11577,6 +11577,25 @@ fn ur_26_a_value_set_on_a_stopped_stream_reaches_the_device_before_the_next_star
 }
 
 #[test]
+fn rm_45_each_receive_segment_s_clock_has_the_frequency_its_device_read_back() {
+    // The device tunes 7 Hz above what it is asked: the clock of `prepare`'s segment and that of the one a `start_rx` begins each have what was read back for that segment.
+    let (port, _link) = attached_reading("rx0");
+    let mut direct = Direct::build(FakeConfig { faults: vec![FakeFault::RxTunesOff(7.0)], ..FakeConfig::default() }, &[], vec![port], json!({}));
+    direct.settle(Wall::from_millis(30));
+    direct.stop_at("usrp/rx/s0");
+    direct.update("radio.rx.c0.frequency_hz", Value::num(2.4e9).unwrap(), ezsdr_kernel::module_api::UpdateClass::Cold, None);
+    direct.start_rx_at("usrp/rx/s0", None);
+    let of = |direct: &Direct| -> Vec<Option<Vec<f64>>> {
+        direct.clocks.sample_clock_records().iter().filter(|r| r.stream().is_some_and(|s| s.path() == "usrp/rx/s0")).map(ezsdr_radio::rx_clock_frequencies).collect()
+    };
+    direct.until("the second segment's first block", |direct| of(direct).len() == 2);
+    assert_eq!(of(&direct), [Some(vec![1_000_000_007.0]), Some(vec![2_400_000_007.0])]);
+    // A transmit clock outlives its channels' values, so it says none.
+    assert!(direct.clocks.sample_clock_records().iter().filter(|r| r.stream().is_some_and(|s| s.path().contains("/tx/"))).all(|r| r.annotations.is_empty()));
+    let _ = direct.finish();
+}
+
+#[test]
 fn ur_26_a_value_for_a_streaming_stream_is_refused_and_the_next_start_uses_the_old_one() {
     // S2: one `COMMAND_REJECTED` naming the Action, no device call for it, and the later start applies what the stream had.
     let (port, _link) = attached_reading("rx0");
@@ -15020,6 +15039,7 @@ fn rehearsal_hw_bundle_a_map_on_another_clock_is_not_the_streams_first_block() {
         ended_at: None,
         nominal_rate: Rational::new(1_000_000, 1).unwrap(),
         estimate: None,
+        annotations: Default::default(),
     };
     let map = |domain| ContinuityMap { domain, channels: 1, valid: vec![Vec::new()], gaps: Vec::new(), channel_gaps: Vec::new(), first: TimePoint::new(domain, 3), end: TimePoint::new(domain, 10) };
     assert_eq!(common::bundle::first_block_root_ticks(&clock, &map(own)), Some(1_000 + 3 * 200), "a map on the stream's clock gives its first sample's root tick");

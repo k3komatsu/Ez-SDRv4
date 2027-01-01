@@ -257,6 +257,7 @@ module_api::PrepareContext.events
 module_api::PrepareContext.host_budget
 module_api::PrepareContext.inputs
 module_api::PrepareContext.links
+module_api::PrepareContext.relations
 module_api::PrepareContext.run
 module_api::PrepareContext.source
 module_api::PrepareContext.time
@@ -526,6 +527,7 @@ time::domain::EpochRef::Arbitrary{set_by}
 time::domain::EpochRef::Pps{set_by}
 time::domain::EpochRef::Utc1970{}
 time::domain::SampleClockOwner = Stream(1), Port(1)
+time::domain::SampleClockRecord.annotations
 time::domain::SampleClockRecord.domain
 time::domain::SampleClockRecord.ended_at
 time::domain::SampleClockRecord.estimate

@@ -260,6 +260,8 @@ pub(super) struct Shared {
     pub(super) authority: Arc<dyn Authority>,
     pub(super) time: Arc<dyn TimeAuthority>,
     pub(super) primary: ClockDomainId,
+    /// What [`Shared::relations`] read.
+    pub(super) relations: OnceLock<Vec<crate::time::ClockRelation>>,
     pub(super) last_now: AtomicI64,
     pub(super) routing: OnceLock<Routing>,
     pub(super) machine: Locked<RunStateMachine>,
@@ -422,6 +424,18 @@ pub(super) fn manifest_failure(fragment: Option<Ident>, reason: impl Into<String
 }
 
 impl Shared {
+    /// What the Authority published as its relations, read once, within the host budget, so that a Module and the Manifest have the same ones (TM-18, KC-45):
+    /// none in the Simulation class, and none when the call panicked or did not return.
+    pub(super) fn relations(&self) -> &[crate::time::ClockRelation] {
+        self.relations.get_or_init(|| {
+            if !self.device_paced() {
+                return Vec::new();
+            }
+            let authority = self.authority.clone();
+            super::paced::bounded(move || Ok(authority.relations())).and_then(Result::ok).unwrap_or_default()
+        })
+    }
+
     /// `count` consecutive ids from the Run's counter (KC-24): nothing draws between them.
     pub(super) fn take_action_ids(&self, count: usize) -> Vec<ActionId> {
         let first = self.next_action.fetch_add(count as u64, std::sync::atomic::Ordering::SeqCst);

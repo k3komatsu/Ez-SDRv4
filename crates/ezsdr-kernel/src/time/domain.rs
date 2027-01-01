@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{Duration, ExactConversion, Rational, Rescaled, TimeError, TimePoint};
 use crate::contract::PortRef;
 use crate::id::{ClockDomainId, ResourceId};
+use crate::spec::Namespace;
 
 /// Largest numerator or denominator a `Root` tick rate or a `root_ticks_per_tick`
 /// may carry. Without it a rate of 2^40 / (2^40 − 1) is legal under TM-2 and
@@ -204,6 +205,8 @@ pub struct SampleClockRecord {
     pub nominal_rate: Rational,
     /// Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f).
     pub estimate: Option<ClockEstimate>,
+    /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).
+    pub annotations: BTreeMap<Namespace, serde_json::Value>,
 }
 
 impl SampleClockRecord {
@@ -268,6 +271,9 @@ mod wire {
         /// Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         estimate: Option<ClockEstimate>,
+        /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        annotations: BTreeMap<Namespace, serde_json::Value>,
     }
 
     /// A record owned by a component's out port (TM-13a).
@@ -292,14 +298,17 @@ mod wire {
         /// Present exactly when the clock's instants are an estimate (TM-13b, TM-13d, TM-13f).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         estimate: Option<ClockEstimate>,
+        /// What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        annotations: BTreeMap<Namespace, serde_json::Value>,
     }
 
     impl From<super::SampleClockRecord> for SampleClockRecord {
         fn from(r: super::SampleClockRecord) -> Self {
-            let super::SampleClockRecord { owner, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate } = r;
+            let super::SampleClockRecord { owner, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations } = r;
             match owner {
-                super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),
-                super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }),
+                super::SampleClockOwner::Stream(stream) => Self::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }),
+                super::SampleClockOwner::Port(port) => Self::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }),
             }
         }
     }
@@ -307,11 +316,11 @@ mod wire {
     impl From<SampleClockRecord> for super::SampleClockRecord {
         fn from(w: SampleClockRecord) -> Self {
             match w {
-                SampleClockRecord::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }) => {
-                    Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }
+                SampleClockRecord::Stream(StreamWire { stream, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }) => {
+                    Self { owner: super::SampleClockOwner::Stream(stream), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }
                 }
-                SampleClockRecord::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }) => {
-                    Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate }
+                SampleClockRecord::Port(PortWire { port, domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }) => {
+                    Self { owner: super::SampleClockOwner::Port(port), domain, root, root_ticks_per_tick, origin, ended_at, nominal_rate, estimate, annotations }
                 }
             }
         }
@@ -331,9 +340,16 @@ pub struct SampleClockHandle {
     root: ClockDomainId,
     root_ticks_per_tick: Rational,
     owner: SampleClockOwner,
+    annotations: BTreeMap<Namespace, serde_json::Value>,
 }
 
 impl SampleClockHandle {
+    /// The handle with the owner's `value` under `namespace`, which its registration records (TM-13d). It replaces an earlier one.
+    pub fn annotated(mut self, namespace: Namespace, value: serde_json::Value) -> SampleClockHandle {
+        self.annotations.insert(namespace, value);
+        self
+    }
+
     /// The allocated domain id (TM-13a).
     pub fn id(&self) -> ClockDomainId {
         self.id
@@ -525,7 +541,7 @@ impl ClockRegistry {
                 return Err(TimeError::NotARoot { id: root });
             }
         }
-        let handle = SampleClockHandle { id: self.allocate_id()?, root, root_ticks_per_tick, owner };
+        let handle = SampleClockHandle { id: self.allocate_id()?, root, root_ticks_per_tick, owner, annotations: BTreeMap::new() };
         // TM-12 (KA-2): the declaration is recorded, so that a SpecTime can resolve
         // against a receive clock that is registered only at its first sample.
         self.write().declared.push(handle.clone());
@@ -569,6 +585,7 @@ impl ClockRegistry {
             ended_at: None,
             nominal_rate,
             estimate,
+            annotations: handle.annotations.clone(),
         });
         inner.record_positions.insert(handle.id, position);
         Ok(handle.id)

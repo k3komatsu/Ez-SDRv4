@@ -202,6 +202,7 @@ version = "1.0.0"
 dependencies = [
  "ezsdr-hostmem",
  "ezsdr-kernel",
+ "ezsdr-radio",
  "ezsdr-sink",
  "ezsdr-sink-capture",
  "serde_json",

@@ -1339,6 +1339,8 @@ pub struct PrepareContext {
     /// The node's clock registry, through which a Provider declares and registers its
     /// SampleClocks (TM-13a, KA-2).
     pub clocks: Arc<crate::time::ClockRegistry>,
+    /// The Authority's relations of the primary root to `host.monotonic` and `utc`; none in the Simulation class (TM-18, MA-29).
+    pub relations: Arc<[ClockRelation]>,
     /// Where to emit events: a view of the Run's collector bound to `source`, so
     /// `resolve` refuses a source outside this instance's root (RS-31, RS-33;
     /// pre-freeze item 3).
@@ -1381,6 +1383,7 @@ impl PrepareContext {
             class: ExecutionClass::Simulation,
             time,
             clocks,
+            relations: Arc::new([]),
             events,
             actions,
             actions_out,

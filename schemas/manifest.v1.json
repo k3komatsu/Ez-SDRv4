@@ -1917,6 +1917,11 @@
       "additionalProperties": false,
       "description": "A record owned by a component's out port (TM-13a).",
       "properties": {
+        "annotations": {
+          "additionalProperties": true,
+          "description": "What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).",
+          "type": "object"
+        },
         "domain": {
           "$ref": "#/$defs/ClockDomainId",
           "description": "The SampleClock domain's id (TM-13a)."
@@ -2844,6 +2849,11 @@
       "additionalProperties": false,
       "description": "A record owned by a stream (TM-13a).",
       "properties": {
+        "annotations": {
+          "additionalProperties": true,
+          "description": "What the clock's owner says of everything on this clock, by namespace; the Kernel reads none of it (TM-13d).",
+          "type": "object"
+        },
         "domain": {
           "$ref": "#/$defs/ClockDomainId",
           "description": "The SampleClock domain's id (TM-13a)."

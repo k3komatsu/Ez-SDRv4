@@ -5,6 +5,7 @@
 mod sigmf;
 mod store;
 pub use sigmf::sigmf_meta;
+use sigmf::{add_frequency, add_utc};
 pub use store::{CHUNK_BYTES, CaptureStore, MemKey, NotHeld, Peek, StoreStats, Take, Taken};
 #[cfg(feature = "test-support")]
 pub use store::{LockHold, RefillGate, RefillPoint, StoreProbe};
@@ -28,7 +29,7 @@ use ezsdr_kernel::module_api::{
 use ezsdr_kernel::plan::{Fragment, PrepareReport};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, OutputReq, Scalar, Value};
 use ezsdr_kernel::stream::{BlockFlags, BlockHeader, ContinuityBuilder, ContinuityMap, DataLink, DropCarry, StreamError};
-use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, Converted, Duration, TimeAuthority, TimeError, TimePoint};
+use ezsdr_kernel::time::{AbsoluteDeadline, ClockRegistry, ClockRelation, Converted, Duration, TimeAuthority, TimeError, TimePoint};
 use ezsdr_sink::{CANCEL_REQUEST, CAPTURE_ARTIFACT_KIND, CAPTURE_IN_MEMORY, CAPTURE_SAMPLES, CAPTURE_WRITTEN, CaptureWrittenPayload, REQUEST_REJECTED, RequestRejectedPayload};
 
 const CF32_CONTRACT: &str = "ezsdr.stream.cf32";
@@ -151,6 +152,8 @@ pub struct CaptureSink {
     source: Option<EventSource>,
     run: Option<RunId>,
     clocks: Option<Arc<ClockRegistry>>,
+    /// The primary root's relation to UTC, where the Run has one (TM-18).
+    utc: Option<ClockRelation>,
     time: Option<Arc<dyn TimeAuthority>>,
     events: Option<Arc<dyn EventSink>>,
     actions: Option<Arc<dyn ActionReceiver>>,
@@ -199,6 +202,7 @@ impl CaptureSink {
             source: None,
             run: None,
             clocks: None,
+            utc: None,
             time: None,
             events: None,
             actions: None,
@@ -563,7 +567,15 @@ impl CaptureSink {
             if let ([map], Some(contract)) = (done.continuity.as_slice(), capture.contract.as_ref()) {
                 let clocks = self.clocks.as_ref().expect("prepare installs the ClockRegistry");
                 let rate = clocks.nominal_rate(map.domain).map_err(|error| ModuleError::rejected(format!("HD-15: {error} ({})", path.display())))?;
-                let meta = sigmf_meta(map, rate, contract, partial).map_err(|reason| ModuleError::rejected(format!("{reason} ({})", path.display())))?;
+                let mut meta = sigmf_meta(map, rate, contract, partial).map_err(|reason| ModuleError::rejected(format!("{reason} ({})", path.display())))?;
+                if let Some(record) = clocks.sample_clock_record(map.domain) {
+                    if let Some(frequency_hz) = ezsdr_radio::rx_clock_frequencies(&record) {
+                        add_frequency(&mut meta, &frequency_hz);
+                    }
+                    if let Some(utc) = &self.utc {
+                        add_utc(&mut meta, clocks, &record, utc);
+                    }
+                }
                 let meta_path = path.with_extension("sigmf-meta");
                 let staged = path.with_extension("sigmf-meta.partial");
                 let text = serde_json::to_string_pretty(&meta).expect("SigMF metadata is JSON");
@@ -636,6 +648,7 @@ impl Sink for CaptureSink {
         self.source = Some(ctx.source);
         self.run = Some(ctx.run);
         self.clocks = Some(ctx.clocks);
+        self.utc = ctx.relations.iter().find(|relation| relation.target() == ClockDomainId::UTC).cloned();
         self.time = Some(ctx.time);
         self.events = Some(ctx.events);
         self.actions = Some(ctx.actions);
@@ -703,6 +716,7 @@ impl Sink for CaptureSink {
         self.events = None;
         self.time = None;
         self.clocks = None;
+        self.utc = None;
         self.run = None;
         self.output = None;
         self.source = None;

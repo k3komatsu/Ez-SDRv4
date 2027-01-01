@@ -448,7 +448,7 @@ impl ReplayRx {
             }
             ports[at].state = PortState::Armed { s: 0, check_at: check_at.expect("set above"), reissued: false };
         }
-        let handle = self.declared.take();
+        let handle = self.declared.take().map(|handle| core.with_frequencies(handle, next.set()));
         {
             let mut streams = lock(&core.streams);
             if planned(&streams) {

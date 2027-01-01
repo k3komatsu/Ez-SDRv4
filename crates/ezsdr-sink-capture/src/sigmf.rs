@@ -1,8 +1,9 @@
 //! ContinuityMap to SigMF metadata (HD-15, SC-32).
 
 use ezsdr_kernel::contract::DataContractId;
+use ezsdr_kernel::id::ClockDomainId;
 use ezsdr_kernel::stream::ContinuityMap;
-use ezsdr_kernel::time::Rational;
+use ezsdr_kernel::time::{ClockRegistry, ClockRelation, Converted, Duration, Rational, SampleClockRecord, TimePoint};
 
 use super::{CF32_CONTRACT, SC16_CONTRACT, SIGMF_VERSION};
 
@@ -122,4 +123,79 @@ pub fn sigmf_meta(map: &ContinuityMap, rate: Rational, contract: &DataContractId
         "captures": captures,
         "annotations": annotations,
     }))
+}
+
+/// The frequencies in Hz a radio received `meta`'s channels at, in channel order: each in `ezsdr:frequency`, and in every capture segment's
+/// `core:frequency`, which holds one number for all channels, when they are equal (HD-15a).
+pub(crate) fn add_frequency(meta: &mut serde_json::Value, frequency_hz: &[f64]) {
+    meta["global"]["ezsdr:frequency"] = serde_json::json!(frequency_hz);
+    let Some(first) = frequency_hz.first().filter(|first| frequency_hz.iter().all(|hz| hz == *first)) else { return };
+    for segment in meta["captures"].as_array_mut().into_iter().flatten() {
+        segment["core:frequency"] = serde_json::json!(first);
+    }
+}
+
+/// Each capture segment's `core:datetime`, the UTC time of its first sample by the clock's instants and `utc`, the relation of its root, and the bound
+/// of that time's error (HD-15b). A segment has neither where the relation does not hold, nor any on a clock whose instants are an estimate.
+pub(crate) fn add_utc(meta: &mut serde_json::Value, clocks: &ClockRegistry, clock: &SampleClockRecord, utc: &ClockRelation) {
+    if clock.estimate.is_some() {
+        return;
+    }
+    for segment in meta["captures"].as_array_mut().into_iter().flatten() {
+        let Some((nanos, bound)) = segment["core:global_index"].as_i64().and_then(|tick| utc_of(clocks, TimePoint::new(clock.domain, tick), utc)) else { continue };
+        let Some(bound) = bound.checked_add(nanos.rem_euclid(1000)) else { continue };
+        segment["core:datetime"] = rfc3339(nanos.div_euclid(1000)).into();
+        segment["ezsdr:datetime_uncertainty_ns"] = bound.into();
+    }
+}
+
+/// `t` in nanoseconds since 1970 and the bound of its error, or `None` where `utc` does not reach it.
+fn utc_of(clocks: &ClockRegistry, t: TimePoint, utc: &ClockRelation) -> Option<(i64, i64)> {
+    let at = |root: TimePoint| {
+        let utc = utc.convert(clocks, root).ok()?;
+        Some((utc.nominal().ticks_in(ClockDomainId::UTC).ok()?, utc.uncertainty().ticks_in(ClockDomainId::UTC).ok()?))
+    };
+    match clocks.convert(t, utc.source()).ok()? {
+        Converted::Exact { point } => at(point),
+        // The instant lies between two root ticks: the relation holds at both, and the bound reaches the later one's.
+        Converted::Inexact { floor, .. } => {
+            let (nanos, bound) = at(floor)?;
+            let (next, next_bound) = at(floor.checked_add(Duration::new(utc.source(), 1)).ok()?)?;
+            Some((nanos, bound.max(next_bound).checked_add(next.checked_sub(nanos)?.max(0))?))
+        }
+    }
+}
+
+/// Microseconds since 1970 as RFC 3339 in UTC (days to a Gregorian date by eras of 400 years from 0000-03-01).
+fn rfc3339(micros: i64) -> String {
+    let (days, rest) = (micros.div_euclid(86_400_000_000), micros.rem_euclid(86_400_000_000));
+    let z = days + 719_468;
+    let (era, day_of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let from_march = (5 * day_of_year + 2) / 153;
+    let (day, month) = (day_of_year - (153 * from_march + 2) / 5 + 1, if from_march < 10 { from_march + 3 } else { from_march - 9 });
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let seconds = rest / 1_000_000;
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z", seconds / 3600, seconds / 60 % 60, seconds % 60, rest % 1_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rfc3339;
+
+    #[test]
+    fn hd_15b_a_time_is_written_as_rfc_3339() {
+        for (seconds, text) in [
+            (0, "1970-01-01T00:00:00.000000Z"),
+            (951_782_400, "2000-02-29T00:00:00.000000Z"),
+            (1_709_251_199, "2024-02-29T23:59:59.000000Z"),
+            (1_735_689_599, "2024-12-31T23:59:59.000000Z"),
+            (4_107_542_400, "2100-03-01T00:00:00.000000Z"),
+        ] {
+            assert_eq!(rfc3339(seconds * 1_000_000), text);
+        }
+        assert_eq!(rfc3339(1_798_762_530_123_456), "2027-01-01T00:15:30.123456Z");
+        assert_eq!(rfc3339(-1), "1969-12-31T23:59:59.999999Z");
+    }
 }

@@ -214,8 +214,7 @@ impl RunHandle {
         if !self.shared.device_paced() {
             return Vec::new();
         }
-        let published = contain_all(|| self.shared.authority.relations()).unwrap_or_default();
-        let (kept, foreign): (Vec<_>, Vec<_>) = published.into_iter().partition(|relation| relation.source() == self.shared.primary);
+        let (kept, foreign): (Vec<_>, Vec<_>) = self.shared.relations().iter().cloned().partition(|relation| relation.source() == self.shared.primary);
         for _ in foreign {
             failures.push(manifest_failure(None, "TM-18: a relation whose source is not the primary root"));
         }

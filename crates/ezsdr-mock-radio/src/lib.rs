@@ -2437,6 +2437,11 @@ impl MockRadio {
         let channels = segment.config.channels;
         let head = self.rx_head(segment.config.ratio)?;
         let pending_row = self.layout_row(Direction::Rx, k, segment.origin, segment.by, channels);
+        let frequency_hz: Option<Vec<f64>> = channels.iter().map(|number| pending_row["values"][format!("c{number}")]["frequency_hz"].as_f64()).collect();
+        let handle = match frequency_hz {
+            Some(frequency_hz) => ezsdr_radio::annotate_rx_clock(handle, &frequency_hz),
+            None => handle,
+        };
         self.rx[k].running = Some(Rx {
             handle,
             domain: None,

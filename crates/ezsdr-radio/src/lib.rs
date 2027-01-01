@@ -11,6 +11,7 @@ use ezsdr_kernel::module_api::{CompileRule, ModuleError, ModuleRegistry, UpdateC
 use ezsdr_kernel::policy::{EventKindDecl, EventKindRegistry, Reaction};
 use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, KeyDecl, Namespace, Scalar, Value, ValueKind, close};
 use ezsdr_kernel::stream::{Direction, LatePolicy};
+use ezsdr_kernel::time::{SampleClockHandle, SampleClockRecord};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,19 @@ pub fn is_start_rx(ns: &Namespace, verb: &Ident) -> bool {
 /// The one parameter a `start_rx` may carry: the sample a finite receive segment it
 /// begins ends at (RM-12, RM-16).
 pub const RX_SAMPLES: &str = "radio.rx.samples";
+
+/// The member of a receive clock's `radio` annotation that lists its channels' frequencies (RM-45).
+const FREQUENCY_HZ: &str = "frequency_hz";
+
+/// RM-45: `handle` with the frequencies in Hz its segment's channels receive at, in block order.
+pub fn annotate_rx_clock(handle: SampleClockHandle, frequency_hz: &[f64]) -> SampleClockHandle {
+    handle.annotated(radio_namespace().clone(), serde_json::json!({ FREQUENCY_HZ: frequency_hz }))
+}
+
+/// RM-45: the frequencies `annotate_rx_clock` gave the clock; `None` for a clock without them.
+pub fn rx_clock_frequencies(clock: &SampleClockRecord) -> Option<Vec<f64>> {
+    clock.annotations.get(radio_namespace())?.get(FREQUENCY_HZ)?.as_array()?.iter().map(serde_json::Value::as_f64).collect()
+}
 
 /// The recorded-sample bounds of a receive Replay radio (RM-12, RM-29): `radio.rx.record_max_samples` and `radio.rx.record_align_samples`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

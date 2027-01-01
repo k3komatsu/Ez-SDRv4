@@ -1351,6 +1351,52 @@ impl ezsdr_kernel::module_api::Authority for PanickingRelations {
     }
 }
 
+/// A device-paced Authority that answers `relations()` once and never again: a second call panics, or the first does not return in time.
+struct AnswersOnce(WallAuthority, Vec<ezsdr_kernel::time::ClockRelation>, std::sync::atomic::AtomicUsize, Option<Mutex<mpsc::Receiver<()>>>);
+
+impl ezsdr_kernel::module_api::Authority for AnswersOnce {
+    fn descriptor(&self) -> &ezsdr_kernel::module_api::AuthorityDescriptor {
+        self.0.descriptor()
+    }
+    fn time(&self) -> Arc<dyn ezsdr_kernel::time::TimeAuthority> {
+        self.0.time()
+    }
+    fn next_wakeup(&self) -> Option<TimePoint> {
+        self.0.next_wakeup()
+    }
+    fn relations(&self) -> Vec<ezsdr_kernel::time::ClockRelation> {
+        assert_eq!(self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst), 0, "test: relations() is read once");
+        if let Some(released) = &self.3 {
+            let _ = released.lock().unwrap().recv_timeout(Wall::from_secs(20));
+        }
+        self.1.clone()
+    }
+}
+
+#[test]
+fn kc_45_the_relations_are_read_once_and_within_the_host_budget() {
+    // A Module's `PrepareContext.relations` and the Manifest's are one reading, and a call that does not return holds neither `prepare` nor the end.
+    for recorded in [true, false] {
+        let (release, released) = mpsc::channel();
+        let probe = Probe::new();
+        let clocks = Arc::new(ClockRegistry::new());
+        let (authority, _) = WallAuthority::new(&clocks, mref("ezsdr.test.provider"));
+        let relations = ezsdr_kernel::module_api::Authority::relations(&authority);
+        assert_eq!(relations.len(), 2);
+        let once = AnswersOnce(authority, relations.clone(), Default::default(), (!recorded).then(|| Mutex::new(released)));
+        let assembly = provider(assembly_with(Box::new(once), clocks), "radio", ThreadedProvider::new("radio", "radio", &probe));
+        let begun = Instant::now();
+        let manifest = manifest_of(start_spec_run(&spec_one(), &profile_one(), assembly).unwrap());
+        assert!(begun.elapsed() < Wall::from_secs(15), "{:?}", begun.elapsed());
+        let expected = if recorded { relations } else { Vec::new() };
+        let prepared = probe.lines().into_iter().find(|line| line.contains("prepare_relations:")).expect("prepare was called");
+        assert!(prepared.ends_with(&format!("prepare_relations:{expected:?}")), "{prepared}");
+        assert_eq!(manifest.clocks.relations, expected);
+        assert_eq!(tm_18_failures(&manifest).len(), usize::from(!recorded));
+        drop(release);
+    }
+}
+
 #[test]
 fn kc_45_an_authority_whose_relations_panic_records_none_and_says_so() {
     // The exit review's KC-45 clause: an Authority whose `relations()` panics records no

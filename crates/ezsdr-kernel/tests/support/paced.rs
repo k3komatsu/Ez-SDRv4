@@ -586,6 +586,7 @@ impl Provider for ThreadedProvider {
     fn prepare(&mut self, f: &Fragment, ctx: PrepareContext) -> Result<PrepareReport, ModuleError> {
         self.record("prepare");
         self.record(format!("prepare_on:{:?}", std::thread::current().id()));
+        self.record(format!("prepare_relations:{:?}", ctx.relations));
         if let Some(delay) = self.prepare_delay {
             std::thread::sleep(delay);
         }
