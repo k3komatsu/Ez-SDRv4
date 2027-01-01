@@ -176,16 +176,17 @@ fn mr_20_a_start_in_and_after_the_losing_step() {
     assert_eq!(judge(events, &starts(events), "in the losing step").len(), 1, "{events:#?}");
     assert_eq!(told(events), [refusal, answer, EventKind::DEVICE_LOST], "{events:#?}");
 
-    // After it.
+    // After it, also a `stop_rx` that asks (RM-46).
     let mut s = Session::new(Some(MS));
     s.pass(2 * MS);
     s.verb("send", "radio/tx/s0", None, &[ask()], 1_000);
     s.verb("start_rx", "radio/rx/s0", None, &[ask()], 0);
+    s.verb("stop_rx", "radio/rx/s0", None, &[ask(), (ezsdr_radio::RX_START_ACTION, Value::from(1i64))], 0);
     s.pass(2 * MS);
     let manifest = s.end();
     let events = &manifest.events.delivered;
-    assert_eq!(judge(events, &starts(events), "after the losing step").len(), 2, "{events:#?}");
-    assert_eq!(told(events), [EventKind::DEVICE_LOST, refusal, answer, refusal, answer], "{events:#?}");
+    assert_eq!(judge(events, &starts(events), "after the losing step").len(), 3, "{events:#?}");
+    assert_eq!(told(events), [EventKind::DEVICE_LOST, refusal, answer, refusal, answer, refusal, answer], "{events:#?}");
 }
 
 #[test]

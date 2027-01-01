@@ -9,7 +9,7 @@ mod rx_replay;
 mod time;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ezsdr_hostmem::{HOST_MEMORY, HostPool, dequantize, quantize, saturates, write_cf32, write_sc16};
 use ezsdr_kernel::binding::Binding;
@@ -449,6 +449,11 @@ struct RxStream {
     asked: BTreeMap<u64, i64>,
     /// The Action of each booked `start_rx` that asked and has delivered no block, by arrival order (RM-44).
     asking: BTreeMap<u64, ActionId>,
+    /// The Action of each booked `start_rx`, by arrival order, kept as long as `snapshots` is: what a `stop_rx` names (RM-46).
+    actions: BTreeMap<u64, ActionId>,
+    /// The starts whose segment reached its scheduled end and has left the line: a `stop_rx` of one is refused (RM-46).
+    // shortcut: one id a start for as long as the Run lasts; drop the oldest if a Run ever books millions.
+    ran_out: BTreeSet<ActionId>,
     /// The links the stream's cf32 view `rx<k>` is attached to (MR-7).
     links: Vec<std::sync::Arc<dyn DataLink>>,
     /// The links the stream's sc16 view `rx<k>_sc16` is attached to (MR-7).
@@ -479,6 +484,8 @@ impl RxStream {
             limits: BTreeMap::new(),
             asked: BTreeMap::new(),
             asking: BTreeMap::new(),
+            actions: BTreeMap::new(),
+            ran_out: BTreeSet::new(),
             links: Vec::new(),
             links16: Vec::new(),
             pool: None,
@@ -1005,11 +1012,11 @@ impl MockRadio {
         told
     }
 
-    /// RM-44: takes the question out of a start's params or metadata, and records a start that asks. Any other Action asks nothing.
+    /// RM-44, RM-46: takes the question out of the params or metadata of a start or a `stop_rx`, and records one that asks. Any other Action asks nothing.
     fn take_question(&mut self, id: ActionId, action: &mut Action) -> Result<(), String> {
         let params = match action {
             Action::TxBurst { metadata, .. } => metadata,
-            Action::Command { ns, verb, params, .. } if ezsdr_radio::is_start_rx(ns, verb) => params,
+            Action::Command { ns, verb, params, .. } if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => params,
             _ => return Ok(()),
         };
         if take_report_start(params)? {
@@ -1665,7 +1672,7 @@ impl MockRadio {
     }
 
     /// MR-20, MR-44: takes every queued Action without carrying it out, recording each in `rejected` with `reason`. An
-    /// `UpdateParameter` is also refused by name, so it leaves the Kernel's configuration (MA-14), and so is a start (RM-44); the others emit nothing.
+    /// `UpdateParameter` is also refused by name, so it leaves the Kernel's configuration (MA-14), and so are a start (RM-44) and a `stop_rx` (RM-46); the others emit nothing.
     fn refuse_actions(&mut self, reason: &str, at: i64) {
         let Some(actions) = self.actions.clone() else { return };
         while let Some(mut dispatched) = actions.recv() {
@@ -1677,7 +1684,7 @@ impl MockRadio {
             let _ = match &dispatched.action {
                 Action::UpdateParameter { .. } => self.reject_action_at(Some(id), name, reason, at),
                 Action::TxBurst { .. } => self.refuse_burst(id, reason, at),
-                Action::Command { ns, verb, .. } if ezsdr_radio::is_start_rx(ns, verb) => self.refuse_start_rx(id, reason, at),
+                Action::Command { ns, verb, .. } if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => self.refuse_start_rx(id, reason, at),
                 _ => {
                     self.record_rejected_action(name, reason, at);
                     Ok(())
@@ -2832,6 +2839,7 @@ impl MockRadio {
                 if let Some(asked) = asked.filter(|_| self.rx[k].linked()) {
                     self.rx[k].asked.insert(seq, asked);
                 }
+                self.rx[k].actions.insert(seq, id);
                 self.rx[k].snapshots.insert(seq, snapshot);
                 // RM-44: a finite segment, and a stream that reads nothing, are only planned; the answer says where.
                 let read = self.rx[k].linked() && !self.stream_set(Direction::Rx, k, &self.config).0.is_empty();
@@ -2847,6 +2855,14 @@ impl MockRadio {
                 }
                 Ok(())
             }
+            // RM-46: `stop_rx` ends the segment of one `start_rx` at its receipt, and no other.
+            Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_stop_rx(&ns, &verb) => match self.stop_rx(node, &params, at.is_some() && !untimed, now)? {
+                Ok(origin) => {
+                    let outcome = self.starts.plan(id);
+                    self.answer(id, outcome, origin)
+                }
+                Err(why) => self.refuse_start_rx(id, &format!("MR-29: {why}"), now),
+            },
             other => {
                 let name = Self::action_name(&other);
                 self.reject_action_at(Some(id), name, &format!("MR-29: Action `{name}` is not supported by MockRadio"), now)?;
@@ -3488,6 +3504,34 @@ impl MockRadio {
         Ok(progressed)
     }
 
+    /// RM-46: ends the segment of the one `start_rx` that `params` name. Where that segment begins or was to begin, while the line holds it and something reads the stream; or why this is refused.
+    fn stop_rx(&mut self, node: Option<&ResourceId>, params: &BTreeMap<ezsdr_kernel::spec::Key, Value>, timed: bool, now: i64) -> Result<Result<Option<i64>, String>, ModuleError> {
+        let Addressed::Stream { direction: Direction::Rx, k } = self.addressed(node) else {
+            return Ok(Err("Action `command` is not supported by MockRadio".to_owned()));
+        };
+        let start = match ezsdr_radio::stop_rx_start(params, timed) {
+            Ok(start) => start,
+            Err(why) => return Ok(Err(why)),
+        };
+        self.rx_replay_release(now)?;
+        let stop = Item { e: now, seq: self.arrival(), ready: now, delivered: None, refused: false, kind: Kind::Stop };
+        let linked = self.rx[k].linked();
+        let booked = self.rx[k].actions.iter().find(|(_, action)| **action == start).map(|(seq, _)| *seq);
+        // Read first: afterwards the plan no longer holds a start that had not begun.
+        let line = self.lines.line(Self::rx_key(k)).filter(|_| linked);
+        let origin = line.and_then(|line| line.plan.iter().find(|segment| booked.is_some() && segment.by == booked)).map(|segment| segment.origin);
+        let ended = match booked {
+            Some(seq) => self.lines.stop_start(Self::rx_key(k), seq, stop),
+            None => Ok(!self.rx[k].ran_out.contains(&start)),
+        };
+        Ok(match ended {
+            // A stream without a link records nothing, so none of its starts is refused as recorded.
+            Ok(ended) if ended || !linked => Ok(origin),
+            Ok(_) => Err(ezsdr_radio::RAN_TO_ITS_END.to_owned()),
+            Err(error) => Err(format!("RM-25: {error}")),
+        })
+    }
+
     /// MR-18, RM-21: a receive channel's frequency, gain or antenna is staged for the next `start_rx` of its
     /// stream when the stream is not streaming, and refused with the cause otherwise (the Kernel refuses a
     /// classless key first; the refusal of one here is the Provider's own guard for a harness that calls it directly).
@@ -3646,11 +3690,15 @@ impl MockRadio {
             if self.lines.line(key).is_none() {
                 continue;
             }
-            self.lines.prune_stream(key, u);
+            for segment in self.lines.prune_stream(key, u).iter().filter(|segment| segment.ends_at_bound()) {
+                let action = segment.by.and_then(|seq| self.rx[k].actions.get(&seq)).copied();
+                self.rx[k].ran_out.extend(action);
+            }
             if let Some(line) = self.lines.line(key) {
                 self.rx[k].snapshots.retain(|seq, _| line.names(*seq));
                 self.rx[k].limits.retain(|seq, _| line.names(*seq));
                 self.rx[k].asked.retain(|seq, _| line.names(*seq));
+                self.rx[k].actions.retain(|seq, _| line.names(*seq));
             }
         }
     }

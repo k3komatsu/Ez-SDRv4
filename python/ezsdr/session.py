@@ -71,7 +71,8 @@ class EzsdrWarning(UserWarning):
     Turned into an exception, a warning leaves the Session usable: ``capture``, ``result`` and ``pieces`` have not read the capture, except for the warning of
     samples at full scale, whose ``samples`` holds what was read; ``sleep`` and
     ``wait_until`` have advanced the Run; ``wait_for`` returns the same event next time; ``set`` and assignment have taken effect; a ``CoercionWarning`` of ``start``,
-    ``repeat`` or ``send`` has started nothing and set their values back; a clipping ``TransmitWarning`` of ``repeat``, ``send``, ``switch`` or ``waveform`` has sent
+    ``repeat`` or ``send`` has started nothing and set their values back; the warning of a ``start`` that waits for a stopped one (KL-75) leaves the start booked and its
+    values set, and its entry is not returned, so only a plain ``stop()`` once it has begun ends it; a clipping ``TransmitWarning`` of ``repeat``, ``send``, ``switch`` or ``waveform`` has sent
     nothing; a warning of an earlier event, given by a call that waited, comes after that call's effect (the signal plays or has stopped, the stream receives, and
     the values stay); ``connect`` has ended its server; ``close`` has ended the Session and a
     further ``close()`` gives the rest; ``run`` raises it with ``w.result``. Warnings still pending are given by the next such call."""
@@ -461,6 +462,18 @@ class CaptureGap(Error):
     def __init__(self, message: str, artifact: dict):
         super().__init__(message)
         self.artifact = artifact
+
+
+#: ``Rx.stop()`` without an argument; not ``None``, so that a booking a script never made does not stop what runs.
+_RUNNING: Any = object()
+
+
+class StartEntry(dict):
+    """The entry of an ``Rx.start``: a ``dict`` that also knows its Run, so that ``Rx.stop`` takes no other (RM-46)."""
+
+    def __init__(self, entry: dict, run: str):
+        super().__init__(entry)
+        self._run = run
 
 
 class Instant(dict):
@@ -1087,6 +1100,8 @@ class _Stream(_Strict):
                 _warn(warning)  # promoted, it sets the values back and nothing starts
             since = session._seen
             entry, refused = session._submit(action, waveform)
+            if self._direction == "rx":
+                entry = StartEntry(entry, session.run_id)  # also the one a `Rejected` carries
             _admitted(entry)
         except RunEnded:
             raise
@@ -1186,19 +1201,60 @@ class _Stream(_Strict):
     def channels(self) -> List[int]:
         return self._members(self._session.effective[self._radio])
 
-    def stop(self) -> dict:
+    def stop(self, start: dict = _RUNNING) -> dict:
         """Submits ``Stop`` for this receive stream and returns at once: it ends the segment that runs and
         cancels none that is booked: segments queued with ``start(samples=...)`` and a
-        ``start(at=...)`` still to come begin all the same (KL-66). With nothing booked the stream
-        stays stopped, through every parameter change, until ``start()`` (RM-21; EA-16)."""
+        ``start(at=...)`` still to come begin all the same, those queued without ``at`` sooner (KL-66). With nothing booked the stream
+        stays stopped, through every parameter change, until ``start()`` (RM-21; EA-16).
+
+        ``stop(b)``, with what one ``start()`` returned (or the ``entry`` of the ``Rejected`` it raised), ends that start alone (RM-46): not begun, it receives nothing; running, it
+        ends here; with ``samples`` or without. The others keep their instants, so a queue made without ``at`` has a hole where ``b`` was::
+
+            b = sdr.rx.start(t, samples=n, gain={0: 30}, wait=False)
+            rb = sdr.rx.request(n, at=t)
+            c = sdr.rx.start(u, samples=n, wait=False)
+            rc = sdr.rx.request(n, at=u)
+            sdr.rx.stop(b)
+            sdr.rx.cancel(rb)      # after the stop, before c begins
+
+        ``rb`` left there would record ``c``: made with ``at`` it then raises ``CaptureGap``, made without it says nothing. Without ``at``, ``rc`` can also begin with the last samples
+        of a ``b`` that was running. The gain stays 30, for ``c`` and for later starts, until ``gain`` is given again. No new ``start()`` begins before the instant ``b`` had, and one
+        without ``at`` warns when it has to wait for it (KL-75).
+        ``Rejected`` when ``b`` reached its scheduled end; its ``capture`` tells whether every sample came. Otherwise nothing is said, also when ``b`` was stopped before, and the return does not tell
+        whether ``b`` had begun. A start without ``samples`` that the
+        radio booked and could not begin leaves the stream on: a plain ``stop()`` after its instant ends that."""
         # shortcut: a Stop does not shorten the receive Replay readout the client booked; it only makes a capture that will never fill wait longer.
-        return self._session.stop(Target.resource(self._radio, f"{self._direction}/s{self._number}"))
+        session, target = self._session, Target.resource(self._radio, f"{self._direction}/s{self._number}")
+        if start is _RUNNING:
+            return session.stop(target)
+        session._refuse_timeless("stop")
+        if not isinstance(start, StartEntry):
+            raise Error(f"stop() takes nothing, or the entry a start() of this stream returned (that object, not a copy), not {type(start).__name__} (RM-46)")
+        if start._run != session.run_id:
+            raise Error("this start() was made in another Session: stop it there (RM-46)")
+        theirs, action = start["action"]["target"], next(iter(start["outcome"].get("dispatched", ())), None)
+        if theirs != target:
+            raise Error(f"this start() is of another receive stream: {session._stream_call(theirs['resource'], 'rx', int(theirs['path'][4:]))}.stop(...) ends it (RM-46)")
+        if action is None:
+            raise Error("this start() was refused and booked nothing: there is nothing to stop (RM-46)")
+        params, since = {"radio.rx.start_action": action, "radio.report_start": True}, session._seen
+        entry = session._checked(*session._submit({"kind": "vocabulary", "ns": "radio", "verb": "stop_rx", "target": target, "at": None, "params": params}))
+        # The radio has answered inside the `submit` (KC-21a), so nothing is waited for. Only it knows where the start stood, for `_tell_held`; no instant when nothing of it was left: what an earlier stop was told stays.
+        ours = entry["outcome"]["dispatched"][0]
+        answers = [e["payload"] for e in session.events(since) if e["kind"] == START_RESULT and e["payload"]["action"] == ours]
+        said = [answer["outcome"] for answer in answers]
+        if said != ["planned"]:
+            raise Error(f"the stop was sent, but the radio answered {' and '.join(said) or 'nothing'}, not planned once: it is not known whether it ended this start (RM-46)")
+        at = answers[0].get("at")
+        if at is not None:
+            session._stopped.setdefault((self._radio, self._number), {})[action] = at["ticks"]
+        return entry
 
 
 class CaptureRequest(_Strict):
     """A capture request the recorder has been sent and not yet answered (EA-17):
     ``Rx.request`` makes one, ``Rx.result`` waits for its samples. The recorder's answer
-    names the Action it answers, one of the entry's ``dispatched`` ids (HD-16). It belongs to the Session that made it, and a timeout ends it (EA-17)."""
+    names the Action it answers, one of the entry's ``dispatched`` ids (HD-16). It belongs to the Session that made it, and a timeout or ``cancel`` ends it (EA-17)."""
 
     def __init__(self, recorder: str, n: int, start: int, entry: dict, session: Optional["Session"] = None, at: Optional[dict] = None):
         self.recorder = recorder
@@ -1207,8 +1263,8 @@ class CaptureRequest(_Strict):
         self._start = start
         self._session = session
         self._at = at  # the instant asked for, which `result` judges the capture's start against (EA-17)
-        # How long the wait that cancelled it was, once one did (EA-17): a handle that timed out is not used again.
-        self._timed_out: Optional[float] = None
+        # How it was cancelled, once it was (EA-17): the handle is not used again.
+        self._ended: Optional[str] = None
         self._built = True
 
 
@@ -1230,7 +1286,7 @@ class Rx(_Stream):
         antenna: Optional[Mapping[Any, Any]] = None,
     ) -> dict:
         """Starts this receive stream with ``at``, a ``TimePoint`` as ``capture`` takes — without one, the
-        start takes effect as soon as the radio can — and returns the ``start_rx`` entry. ``samples``, when given, is an int from 1 to 2**63 - 1 (a numpy integer is
+        start takes effect as soon as the radio can — and returns the ``start_rx`` entry, which ``stop`` takes. ``samples``, when given, is an int from 1 to 2**63 - 1 (a numpy integer is
         one, a bool is not) sent as ``radio.rx.samples``: the finite segment begins at ``at`` or, behind
         another one, as soon after it as the radio can, and ends by itself after that many samples. A further
         ``start`` is accepted while finite segments run or wait, without a ``stop()``, and is queued. On a receive Replay radio nothing is recorded until such a ``start``,
@@ -1247,7 +1303,7 @@ class Rx(_Stream):
         run or wait is for this start and later ones; segments already started or queued keep theirs. A receive stream ``stop()`` ended runs again from then,
         on a new SampleClock that begins the radio's start lead later; a start on a streaming stream (one whose segment
         without ``samples`` runs or is booked) is ``Rejected``, and so are values for it, until a ``stop()`` at
-        or after that start's instant (KL-66). Calls act in the order of their instants, those of one instant
+        or after that start's instant (KL-66), or a ``stop(b)`` of it. Calls act in the order of their instants, those of one instant
         in the order made (RM-12, RM-21; EA-16).
 
         The call returns when the stream receives, also with a later ``at``. With ``samples`` it returns a few milliseconds before the first of them (on a
@@ -1273,14 +1329,26 @@ class Rx(_Stream):
         except Rejected as refused:
             if refused.event is not None and "has a start without radio.rx.samples" in str(refused.event["payload"].get("reason")):
                 call = self._session._stream_call(self._radio, "rx", self._number)
-                _plain_first(refused, f"the receive stream is streaming (connect() starts it) or has a start without samples booked, and takes no new start: once it runs, {call}.stop(), then {call}.start(...)")
+                _plain_first(refused, f"the receive stream is streaming (connect() starts it) or has a start without samples booked (stop(b) ends that, with the b its start() returned), and takes no new start: once it runs, {call}.stop(), then {call}.start(...)")
             raise
         if samples is not None:
             self._session._book_receive_segment(self, samples, entry["action"].get("at") or entry["outcome"]["at"])
+        if at is None:
+            self._tell_held(entry["outcome"]["dispatched"][0])  # one with an instant is told by the radio (RM-25)
         if start:
             self._session._await_start(start)
         return entry
 
+    def _tell_held(self, ours: int) -> None:
+        """Warns that the start ``ours``, just taken without an instant, has to wait for the one of a start ``stop`` ended (KL-75). Where another was booked behind that one, it waits for the other."""
+        session, stopped = self._session, self._session._stopped.get((self._radio, self._number), {})
+        held = max(stopped.values(), default=0)
+        if held <= session._now["ticks"]:
+            return
+        call = session._stream_call(self._radio, "rx", self._number)
+        if max([*stopped, *(action for action, of in session._starts.items() if of == (call, "rx") and action != ours)]) in stopped:
+            at = float((held - session._start["ticks"]) / session._rate)
+            _warn(EzsdrWarning(f"this {call}.start() begins only after {at:.6f} s: a start that {call}.stop(...) ended was to begin then, and no new one begins before it (KL-75)"))
 
     def next_at(self, start: dict, period: int, ahead: Any = 0.05) -> Instant:
         """The first instant ``start`` plus a whole number of ``period`` receive samples that
@@ -1355,9 +1423,14 @@ class Rx(_Stream):
         whose ``artifact`` holds what a request that had started recorded. A request the recorder refused is ``Rejected``. Where ``result`` would raise ``CaptureGap`` for a late start, this returns the pieces and warns."""
         return self._output().pieces(handle, timeout)
 
+    def cancel(self, handle: CaptureRequest) -> Optional[dict]:
+        """Withdraws ``handle``'s request at once, and no other: the next one takes the samples that follow (EA-17k). Returns what it had recorded, an artifact that
+        ``sdr.pieces`` reads, or ``None`` when that is nothing: a request that had filled is returned whole. One cancelled before, or timed out, is left as it is."""
+        return self._output().cancel(handle)
+
 
 class Output(_Strict):
-    """The captures of one output, a recorder (EA-17): ``request``, ``result``, ``capture`` and ``pieces``; ``Rx``'s are this, for its stream's recorder. An output
+    """The captures of one output, a recorder (EA-17): ``request``, ``result``, ``capture``, ``pieces`` and ``cancel``; ``Rx``'s are this, for its stream's recorder. An output
     that is not a radio's receive stream has no rate to give a default timeout, so ``timeout`` is required for the calls that wait: ``Error`` before anything is sent."""
 
     def _hint(self, name: str) -> Optional[str]:
@@ -1419,6 +1492,12 @@ class Output(_Strict):
         self._session._refuse_inside_aligned("pieces")
         self._session._owns(handle, self.name)
         return self._session._pieces_of(handle, self._timeout(handle.n, timeout, handle._at))
+
+    def cancel(self, handle: CaptureRequest) -> Optional[dict]:
+        """Withdraws ``handle``'s request, as ``Rx.cancel``."""
+        self._session._refuse_timeless("cancel")
+        self._session._owns(handle, self.name, ended=True)
+        return None if handle._ended is not None else self._session._cancel(handle, handle._start, "was cancelled")[0]
 
 
 class Tx(_Stream):
@@ -1917,6 +1996,8 @@ class Session(_Strict, _Readers):
         self._raised: set = set()
         self._ended_raised = False
         self._starts: Dict[int, Optional[Tuple[str, str]]] = {}
+        # Of each receive stream, the starts `stop` ended by themselves and the root ticks they began or were to begin at (KL-75).
+        self._stopped: Dict[Tuple[str, int], Dict[int, int]] = {}
         self._own: set = set()  # the ids of every Action this Session submitted
         self._closed = False
         self.manifest: Optional[dict] = None
@@ -2141,15 +2222,18 @@ class Session(_Strict, _Readers):
         if self._aligned is not None:
             raise Error(f"EA-16: {call} acts at the call, not at the block's instant, so it is refused inside aligned; call it before or after the block")
 
-    def _owns(self, handle: CaptureRequest, recorder: str) -> None:
-        """``Error`` unless ``handle`` is this Session's, is of ``recorder`` and has not timed out (EA-17): before anything is waited for or sent."""
+    def _owns(self, handle: CaptureRequest, recorder: str, ended: bool = False) -> None:
+        """``Error`` unless ``handle`` is a request of this Session and ``recorder`` and, where ``ended`` is false, was not cancelled (EA-17): before anything is waited for or sent."""
+        if not isinstance(handle, CaptureRequest):
+            what = "the entry of a start, which stop(b) ends" if isinstance(handle, StartEntry) else type(handle).__name__
+            raise Error(f"EA-17: this takes what request() returned, not {what}")
         if handle._session is not self:
-            raise Error("EA-17: this request belongs to another Session; wait for it there")
+            raise Error("EA-17: this request belongs to another Session; use it there")
         if handle.recorder != recorder:
-            raise Error(f"EA-17: this request is of output {handle.recorder}, not {recorder}; wait for it on that output")
-        if handle._timed_out is not None:
+            raise Error(f"EA-17: this request is of output {handle.recorder}, not {recorder}; use it on that output")
+        if handle._ended is not None and not ended:
             raise Error(
-                f"EA-17: this request timed out after {handle._timed_out} s and was cancelled, so its handle is no longer usable; make a new request, "
+                f"EA-17: this request {handle._ended}, so its handle is no longer usable; make a new request, "
                 f"or wait for a capture you do not cancel with sdr.wait_for([{CAPTURE_WRITTEN!r}, {REQUEST_REJECTED!r}], timeout)"
             )
 
@@ -2219,7 +2303,7 @@ class Session(_Strict, _Readers):
                 self._raised.update(dispatched)  # raised here: close() says nothing more of this request
                 raise
             if result.get("index") is None:
-                return self._cancel(handle, start, timeout)
+                return self._cancel(handle, start, f"timed out after {timeout} s and was cancelled")
             # Waiting again keeps the first wait's deadline (Review H, P2-5).
             wait = {"until": result["horizon"]}
             start = result["index"] + 1
@@ -2235,8 +2319,8 @@ class Session(_Strict, _Readers):
                 raise Rejected(entry, event)
             return event["payload"]["artifact"], False
 
-    def _cancel(self, handle: CaptureRequest, start: int, timeout: float) -> Tuple[Optional[dict], bool]:
-        """Cancels ``handle``'s request once, after its wait ended with nothing, and reads its answer from ``start`` (the first event the wait did not read) on, without waiting
+    def _cancel(self, handle: CaptureRequest, start: int, ended: str) -> Tuple[Optional[dict], bool]:
+        """Cancels ``handle``'s request once, for the reason ``ended``, and reads its answer from ``start`` (the first event not read for it) on, without waiting
         (EA-17): the Sink answers inside the ``submit`` (HD-11), so the answer is already delivered when it returns. A capture that filled before the cancel is ``(artifact,
         False)``; the request's ``partial`` capture or its cancellation is ``(artifact or None, True)`` and ends the handle; the request's own refusal (a Stop's) is ``Rejected``."""
         entry = handle.entry
@@ -2258,14 +2342,14 @@ class Session(_Strict, _Readers):
             if event.get("kind") == CAPTURE_WRITTEN:
                 artifact = payload["artifact"]
                 if not missed and artifact.get("partial"):
-                    handle._timed_out = timeout
+                    handle._ended = ended
                 return artifact, not missed and bool(artifact.get("partial"))
             if event.get("kind") == REQUEST_REJECTED:
                 self._raised.update(dispatched)  # raised below: here, or as CaptureTimeout
                 if missed:
                     raise Rejected(entry, event)
                 break
-        handle._timed_out = timeout
+        handle._ended = ended
         return None, True
 
     def _result(self, handle: CaptureRequest, timeout: float) -> np.ndarray:
@@ -2580,7 +2664,7 @@ class Session(_Strict, _Readers):
         call = "its stream" if number is None else self._stream_call(radio, direction, number)
         stop, value = "stop()" if number is None else f"{call}.stop()", f"{name}={{{channel}: ...}}"
         if direction == "rx":
-            text = f"{name} does not change while the receive stream is streaming (connect() starts it) or has a start without samples booked: once it runs, {stop}, then {'start' if number is None else call + '.start'}({value})"
+            text = f"{name} does not change while the receive stream is streaming (connect() starts it) or has a start without samples booked (stop(b) ends that, with the b its start() returned): once it runs, {stop}, then {'start' if number is None else call + '.start'}({value})"
         else:
             text = (f"{name} of tx channel {channel} changes only while nothing is playing or booked on its stream: {stop} ends a repeat, and a finite burst ends by itself; "
                     f"then set it, or give {'repeat' if number is None else call + '.repeat'}(x, {value})")

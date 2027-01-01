@@ -424,6 +424,9 @@ pub(crate) struct Refusal {
 pub(crate) struct StreamState {
     /// The configuration each segment begins with, by the command that began it (UR-25).
     pub configs: BTreeMap<u64, Arc<ColdConfig>>,
+    /// RM-46: the starts whose segment reached its scheduled end and has left the line: a `stop_rx` of one is refused.
+    // shortcut: one id a start for as long as the Run lasts; drop the oldest if a Run ever books millions.
+    ran_out: BTreeSet<ActionId>,
     /// RM-44: a receive stream's booked starts that asked, by the command's arrival order.
     pub asking: BTreeMap<u64, ActionId>,
     /// RM-44: a transmit stream's bookings that asked and were dropped, noted by [`StartMark`] and read by uhd-tx.
@@ -463,6 +466,7 @@ impl Default for StreamState {
     fn default() -> StreamState {
         StreamState {
             configs: BTreeMap::new(),
+            ran_out: BTreeSet::new(),
             asking: BTreeMap::new(),
             noted: channel(),
             set: DeviceSet::default(),
@@ -709,6 +713,16 @@ impl Streams {
         true
     }
 
+    /// RM-46: ends the segment of the `start_rx` `start` alone, at `stop`'s instant. False when it reached its scheduled end. With it, the instant that segment begins or was to begin at, while the line holds it.
+    pub fn stop_start(&mut self, core: &Core, stream: StreamKey, start: ActionId, stop: Item) -> Result<(bool, Option<i64>), TimeError> {
+        let state = self.stream(stream);
+        let Some(seq) = state.configs.iter().find(|(_, config)| config.action() == Some(start)).map(|(seq, _)| *seq) else { return Ok((!state.ran_out.contains(&start), None)) };
+        let origin = self.line(stream).and_then(|line| line.plan.iter().find(|segment| segment.by == Some(seq))).map(|segment| segment.origin);
+        let ended = self.lines.stop_start(stream, seq, stop)?;
+        self.changed(core, stream, None);
+        Ok((ended, origin))
+    }
+
     /// RM-25, VH-2: the device refused the configuration of the segment command `seq` began;
     /// the command is booked as refused, which halts the stream. `Some(false)` when it is no
     /// longer booked, or when the stream has no line. `None` when the configuration was abandoned
@@ -775,6 +789,9 @@ impl Streams {
         let handed = self.lines.prune_stream(stream, before);
         // Streams, then records, as `timing` is written under the streams lock (UR-25).
         self.record_segments(core, stream, &handed);
+        let state = self.stream_mut(stream);
+        let ran_out = handed.iter().filter(|segment| segment.ends_at_bound()).filter_map(|segment| state.configs.get(&segment.by?)?.action());
+        state.ran_out.extend(ran_out);
         let Some(line) = self.lines.line(stream) else { return };
         let kept: Vec<u64> = self.stream(stream).configs.keys().copied().filter(|seq| line.names(*seq)).collect();
         self.stream_mut(stream).configs.retain(|seq, _| kept.contains(seq));
@@ -926,7 +943,7 @@ impl Streams {
     }
 
     /// UR-42: whether nothing waits for what `stream`'s owner is configuring: the Run ended, a transmit stream's Stop is queued, or a receive Stop
-    /// took the segment from the plan or came after its origin.
+    /// or a `stop_rx` of this start (RM-46) took the segment from the plan or came after its origin.
     pub fn abandoned(&self, stream: StreamKey) -> bool {
         let state = self.stream(stream);
         if self.ended || state.book.list.halted() {
@@ -934,7 +951,7 @@ impl Streams {
         }
         let Some((by, origin)) = state.configuring else { return false };
         let planned = self.planned(stream).iter().any(|p| p.segment.by == by && p.segment.origin == origin && p.segment.cut.is_none_or(|cut| cut > 0));
-        !planned || by.is_some_and(|by| self.line(stream).is_some_and(|line| line.items.iter().any(|item| matches!(item.kind, Kind::Stop) && item.seq > by && item.e >= origin)))
+        !planned || by.is_some_and(|by| self.line(stream).is_some_and(|line| line.items.iter().any(|item| [Kind::Stop, Kind::StopStart(by)].contains(&item.kind) && item.seq > by && item.e >= origin)))
     }
 
     /// A plan changed: a transmit clock whose segment the plan now cuts ends at the cut (RM-25,

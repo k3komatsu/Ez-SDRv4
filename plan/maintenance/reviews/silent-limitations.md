@@ -114,6 +114,8 @@ Parts per class: H 26, T 45, D 24, U 11. Entries with at least one part of the c
 - Fix: the Provider reports the remaining booked starts (event or reply member), about 30 lines; cancelling one is #168.
 - Freeze: no for an added member; yes if `stop()` should ever cancel by default.
 
+Since 2027-01-01: `sdr.rx.stop(b)` ends one booked start ([#168](https://github.com/k3komatsu/Ez-SDRv4/issues/168), RM-46, KL-75); plain `stop()` is unchanged.
+
 ### 8. KL-35: a Spec `schedule` that stops and restarts a receive stream (or retunes it) passes validate and is refused at run time (TOLD only by event)
 - Missing: the whole schedule reaches the radio at Run start while a Stop takes effect at its instant, and validate does not know this (SB-16). `ezsdr.run` neither raises nor warns for the COMMAND_REJECTED (it warns only for record bounds, `python/ezsdr/session.py:1747`), so the script gets data at the old settings (relative: A21).
 - Fix: refuse the scheduled `start_rx`/retune of a host radio at validate, about 30 lines; hand-over at the instant is larger.

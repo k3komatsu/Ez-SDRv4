@@ -1578,6 +1578,281 @@ class EasyApi(unittest.TestCase):
         assert not y.any(), "the restarted stream's capture is not silent"
         return len(y)
 
+    def received(self, sdr: ezsdr.Session) -> list:
+        """The receive segments of a closed Session, as (first sample, end) in ms after the Run's start."""
+        zero, ms = sdr.start_instant["ticks"], float(sdr._rate) / 1e3
+        clocks = [c for c in sdr.manifest["clocks"]["sample_clocks"] if "/rx/" in c["stream"]["path"]]
+        return [(round((c["origin"]["ticks"] - zero) / ms, 3), round((c["ended_at"]["ticks"] - zero) / ms, 3)) for c in clocks]
+
+    def test_rm_46_stop_ends_one_start_and_leaves_the_others(self) -> None:
+        # Three segments of 10 ms queued at 1 MS/s begin at 16, 41 and 66 ms: 15 ms after each other's end.
+        queue = [(0.0, 1.0), (16.0, 26.0), (41.0, 51.0), (66.0, 76.0)]
+        for when, left in ((0.002, None), (0.045, (41.0, 45.0)), (0.055, queue[2])):
+            with self.subTest(when), self.connect() as sdr, warnings.catch_warnings():
+                warnings.simplefilter("error")  # a stopped start says nothing
+                sdr.rx.stop()
+                b = [sdr.rx.start(samples=10_000, gain={0: 10 * i}, wait=False) for i in range(1, 4)][1]
+                sdr.wait_until(sdr.start_instant + when)
+                if left == queue[2]:  # it reached its end, and says so every time
+                    for _ in range(2):
+                        with self.assertRaisesRegex(ezsdr.Rejected, r"its segment reached its scheduled end \(RM-46\)"):
+                            sdr.rx.stop(b)
+                else:
+                    self.assertEqual([sdr.rx.stop(b)["action"]["verb"] for _ in range(2)], ["stop_rx"] * 2)
+                self.assertEqual(sdr.rx_channels[0].gain, 30.0, "no value is set back")
+                sdr.sleep(0.1)
+                if left != queue[2]:
+                    sdr.rx.stop(b)  # the radio has long forgotten it
+            self.assertEqual(self.received(sdr), [segment for segment in queue[:2] + [left] + queue[3:] if segment])
+
+    def test_rm_46_a_plain_stop_then_each(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.stop()
+            starts = [sdr.rx.start(samples=10_000, wait=False) for _ in range(4)]
+            requests = [sdr.rx.request(10_000) for _ in starts]
+            sdr.wait_until(sdr.start_instant + 0.020)
+            sdr.rx.stop()
+            sdr.sleep(0.005)
+            for start in starts:  # the first was cut by the plain stop, and is not complained about
+                sdr.rx.stop(start)
+            kept = [sdr.rx.cancel(request) for request in requests]
+            self.assertEqual([piece.samples.size for piece in sdr.pieces(kept[0])], [4_000])
+            self.assertEqual(kept[1:], [None] * 3)
+            sdr.sleep(0.2)
+        self.assertEqual(self.received(sdr), [(0.0, 1.0), (16.0, 20.0)])
+
+    def test_rm_46_a_start_without_samples(self) -> None:
+        with self.connect() as sdr:
+            sdr.rx.stop()
+            booked = sdr.rx.start(sdr.after(0.05), wait=False)
+            sdr.rx.stop(booked)
+            with self.assertWarnsRegex(ezsdr.EzsdrWarning, "begins only after 0.051000 s"):
+                running = sdr.rx.start()
+            sdr.rx.stop(running)
+            sdr.sleep(0.05)
+        self.assertEqual(self.received(sdr), [(0.0, 1.0), (66.0, 68.0)])
+
+    def test_rm_46_no_start_begins_before_the_instant_of_a_stopped_one(self) -> None:
+        # KL-75: b at 51 ms; the next begins 15 ms later, as behind a segment, however early it was asked.
+        for asked, first in ((0.0, 66.0), (-0.03, 66.0), (None, 66.0), (0.02, 71.0)):
+            with self.subTest(asked), warnings.catch_warnings(record=True) as told, self.connect() as sdr:
+                warnings.simplefilter("always")
+                sdr.rx.stop()
+                t = sdr.after(0.05)
+                sdr.rx.stop(sdr.rx.start(t, samples=10_000, wait=False))
+                at = None if asked is None else t + asked
+                sdr.rx.start(at, samples=10_000, wait=False)
+                if first == 66.0 and at is not None:
+                    with self.assertRaisesRegex(ezsdr.CaptureGap, "ms after the asked instant"):
+                        sdr.rx.capture(10_000, at=at)
+                else:
+                    sdr.rx.capture(10_000, at=at)
+            self.assertEqual(self.received(sdr), [(0.0, 1.0), (first, first + 10)])
+            said = [("asked to start" if "was asked to start at" in str(w.message) else "held" if "(KL-75)" in str(w.message) else str(w.message)) for w in told]
+            self.assertEqual(said, ["held"] if at is None else ["asked to start"] * (first == 66.0), "one warning, its own, for each that waits")
+
+    def test_kl_75_only_a_start_that_waits_for_a_stopped_one_warns(self) -> None:
+        def queue(sdr: ezsdr.Session, *starts: tuple) -> list:
+            return [sdr.rx.start(None if ahead is None else sdr.start_instant + ahead, samples=samples, wait=False) for ahead, samples in starts]
+
+        def ended(sdr: ezsdr.Session) -> None:
+            sdr.rx.stop(queue(sdr, (0.051, 10_000))[0])
+
+        def ran(sdr: ezsdr.Session) -> None:
+            b = queue(sdr, (None, 50_000))[0]
+            sdr.sleep(0.03)
+            sdr.rx.stop(b)
+
+        def passed(sdr: ezsdr.Session) -> None:
+            ended(sdr)
+            sdr.sleep(0.06)
+
+        def stopped_plainly_too(sdr: ezsdr.Session) -> None:
+            ended(sdr)
+            sdr.rx.stop()
+
+        def one_behind_it(sdr: ezsdr.Session) -> None:
+            sdr.rx.stop(queue(sdr, (0.051, 10_000), (None, 10_000))[0])
+
+        def two_of_three(sdr: ezsdr.Session) -> None:  # queued without an instant: 16, 41 and 66 ms
+            _, b, c = queue(sdr, *[(None, 10_000)] * 3)
+            sdr.rx.stop(c)
+            sdr.rx.stop(b)
+
+        def without_samples(sdr: ezsdr.Session) -> None:
+            sdr.rx.stop(queue(sdr, (0.051, None))[0])
+
+        def without_either(sdr: ezsdr.Session) -> None:  # right behind the one before it: only the radio knows where
+            sdr.rx.stop(queue(sdr, (None, 10_000), (None, None))[1])
+
+        def moved_behind_a_long_one(sdr: ezsdr.Session) -> None:  # which is stopped too, so that nothing else tells why the next waits
+            a, b = queue(sdr, (None, 50_000), (0.02, None))
+            sdr.sleep(0.03)
+            sdr.rx.stop(b)
+            sdr.rx.stop(a)
+            sdr.rx.stop(b)  # again: what is known of it stays
+
+        def refused_behind_it(sdr: ezsdr.Session) -> None:  # the refused one stood nowhere
+            b = queue(sdr, (0.051, None))[0]
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                sdr.rx.start(sdr.start_instant + 0.151)
+            sdr.rx.stop(b)
+            sdr.rx.stop(raised.exception.entry)
+
+        for what, at in ((ended, 0.051), (ran, None), (passed, None), (stopped_plainly_too, 0.051), (one_behind_it, None), (two_of_three, 0.066), (without_samples, 0.051), (without_either, 0.041), (moved_behind_a_long_one, 0.081), (refused_behind_it, 0.051)):
+            with self.subTest(what.__name__), self.connect(rx={0: 0, 1: 1}) as sdr, warnings.catch_warnings(record=True) as told:
+                warnings.simplefilter("always")
+                for stream in sdr.rx_streams:
+                    stream.stop()
+                what(sdr)
+                self.assertEqual(told, [], "the stop itself says nothing")
+                sdr.rx_streams[1].start(samples=10, wait=False)
+                self.assertEqual(told, [], "nor does another stream's start")
+                sdr.rx.start(samples=10, wait=False)
+                text = f"this sdr.rx.start() begins only after {at:.6f} s: a start that sdr.rx.stop(...) ended was to begin then, and no new one begins before it (KL-75)" if at else None
+                self.assertEqual([str(w.message) for w in told], [text] if at else [])
+                told.clear()
+                sdr.rx.start(samples=10, wait=False)
+                self.assertEqual(told, [], "the one behind it waits for it")
+
+    def test_kl_75_it_is_told_once_the_start_is_booked_and_before_the_wait(self) -> None:
+        with self.connect() as sdr, warnings.catch_warnings():
+            warnings.simplefilter("error")
+            sdr.rx.stop()
+            sdr.rx.stop(sdr.rx.start(sdr.after(0.05), samples=10_000, wait=False))
+            before = sdr.now["ticks"]
+            with self.assertRaisesRegex(ezsdr.EzsdrWarning, "KL-75"):
+                sdr.rx.start(samples=10_000, gain={0: 20})
+            self.assertEqual(sdr.now["ticks"], before, "before the wait")
+            self.assertEqual(sdr.rx_channels[0].gain, 20.0, "made an error, it is raised with the start booked")
+            sdr.sleep(0.1)
+        self.assertEqual(self.received(sdr), [(0.0, 1.0), (66.0, 76.0)])
+
+    def test_kl_75_a_start_the_radio_refuses_is_not_told_to_wait(self) -> None:
+        with self.connect(self.replay_profile(10), rx={0: ezsdr.Stream(0, sample_rate=200e6)}) as sdr, warnings.catch_warnings(record=True) as told:
+            warnings.simplefilter("always")
+            sdr.rx.stop(sdr.rx.start(sdr.after(0.5), samples=2_000, wait=False))
+            with self.assertRaisesRegex(ezsdr.Rejected, "samples"):
+                sdr.rx.start(gain={0: 20})  # a receive Replay radio needs `samples`
+            self.assertEqual(([str(w.message) for w in told], sdr.rx_channels[0].gain), ([], 0.0))
+
+    def test_kl_75_a_start_made_with_submit_is_not_counted(self) -> None:
+        # The next start() is told the stopped one's instant, which it waits for too.
+        with self.connect() as sdr, warnings.catch_warnings(record=True) as told:
+            warnings.simplefilter("always")
+            sdr.rx.stop()
+            sdr.rx.stop(sdr.rx.start(sdr.after(0.05), samples=10_000, wait=False))
+            sdr.submit({"kind": "vocabulary", "ns": "radio", "verb": "start_rx", "target": ezsdr.Target.resource("radio", "rx/s0"), "at": None, "params": {"radio.rx.samples": 10_000}})
+            sdr.rx.start(samples=10, wait=False)
+            self.assertEqual(["begins only after 0.051000 s" in str(w.message) for w in told], [True])
+
+    def test_rm_46_what_is_no_start_of_this_stream_is_refused_before_anything_is_sent(self) -> None:
+        with self.connect(rx={0: 0, 1: 1}) as sdr, self.connect() as other:
+            one, two = sdr.rx_streams[0], sdr.rx_streams[1]
+            plain = [stream.stop() for stream in (one, two, other.rx, other.rx)][0]
+            a, b, theirs = [stream.start(samples=10, wait=False) for stream in (one, two, other.rx)]
+            self.assertEqual(a["outcome"]["dispatched"], theirs["outcome"]["dispatched"], "the same Action id in both Sessions")
+            rejected = copy.deepcopy(a)  # as the Kernel's own rejection comes
+            rejected["outcome"] = {"kind": "rejected", "violations": []}
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                other.rx.start({**sdr.now, "ticks": 2**63 - 1}, samples=10)
+            sent = len(sdr.events(0)), sdr.now["ticks"]
+            for wrong, said in ((3, "takes nothing, or the entry a start.* not int"), (None, "not NoneType"), (sdr.after(1), "not Instant"), (plain, "not dict"), (a.copy(), "not dict"), (dict(a), "not dict"),
+                                (json.loads(json.dumps(a)), "not dict"), (rejected, "was refused and booked nothing"), (raised.exception.entry, "another Session"),
+                                (b, r"another receive stream: sdr\.rx_streams\[1\]\.stop"), (theirs, "another Session"), (copy.deepcopy(theirs), "another Session")):
+                with self.subTest(said), self.assertRaisesRegex(ezsdr.Error, said + r".*\(RM-46\)$"):
+                    one.stop(wrong)
+            with self.assertRaisesRegex(ezsdr.Error, "EA-16: stop acts at the call"), sdr.aligned(sdr.after(0.1)):
+                two.stop(b)
+            self.assertEqual((len(sdr.events(0)), sdr.now["ticks"]), sent)
+            self.assertEqual(one.stop(copy.deepcopy(a))["action"]["verb"], "stop_rx", "a copy made of the object knows its Run too")
+
+    def test_rm_46_the_entry_of_a_rejected_start_is_taken(self) -> None:
+        # A start that raised may be booked all the same: its entry ends it, and one the radio refused ends nothing.
+        with self.connect() as sdr:
+            sdr.rx.stop()
+            running = sdr.rx.start()
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                sdr.rx.start(samples=10)
+            sdr.rx.stop(raised.exception.entry)
+            sdr.sleep(0.002)
+            sdr.rx.stop(running)
+        first, last = self.received(sdr)[-1]
+        self.assertGreater(last - first, 2.0, "the one that ran went on until its own stop")
+        # The refused one is the only start() of its Session: connect() started the stream.
+        with self.connect() as sdr, warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with self.assertRaises(ezsdr.Rejected) as raised:
+                sdr.rx.start(sdr.after(1.0))
+            sdr.rx.stop(raised.exception.entry)
+            sdr.rx.stop()
+            sdr.rx.start()
+        self.assertLess(self.received(sdr)[-1][0], 50.0, "nothing waits for the instant of a refused start")
+
+    def test_ea_17k_cancel_withdraws_one_request(self) -> None:
+        with self.connect(rx={0: 0, 1: 1}) as sdr, self.connect() as other:
+            long, short, later = (sdr.rx.request(n) for n in (100_000, 1_000, 1_000))
+            sdr.sleep(0.03)
+            kept = sdr.rx.cancel(long)
+            self.assertTrue(kept["partial"])
+            self.assertEqual([piece.samples.size for piece in sdr.pieces(kept)], [kept["size_bytes"] // 4])
+            self.assertIsNone(sdr.rx.cancel(later), "not begun: nothing recorded")
+            self.assertEqual(sdr.rx.result(short).size, 1_000)
+            for dead in (long, later):
+                self.assertIsNone(sdr.rx.cancel(dead), "a second time changes nothing")
+                with self.assertRaisesRegex(ezsdr.Error, "EA-17: this request was cancelled, so its handle is no longer usable"):
+                    sdr.rx.result(dead)
+            filled = sdr.rx.request(1_000)
+            sdr.sleep(0.01)
+            whole = sdr.rx.cancel(filled)
+            self.assertFalse(whole["partial"])
+            self.assertEqual(sdr.rx.result(filled).size, 1_000)
+            late = sdr.rx.request(100_000)
+            with self.assertRaises(ezsdr.CaptureTimeout):
+                sdr.rx.result(late, timeout=0.01)
+            self.assertIsNone(sdr.rx.cancel(late), "its timeout cancelled it")
+            with self.assertRaisesRegex(ezsdr.Error, "EA-17: this request timed out after 0.01 s and was cancelled"):
+                sdr.rx.result(late)
+            by_output = sdr.output("rec").request(100_000)
+            sdr.sleep(0.01)
+            self.assertTrue(sdr.output("rec").cancel(by_output)["partial"], "the same through the output")
+            discarded = sdr.rx.request(10, at=sdr.after(0.1))
+            sdr.stop(ezsdr.Target.output("rec"))
+            for call in (sdr.rx.cancel, sdr.output("rec").cancel):
+                with self.assertRaisesRegex(ezsdr.Rejected, "discarded|stop"):  # the recorder's own refusal, not a cancellation
+                    call(discarded)
+            mine = sdr.rx.request(10)
+            for handle in (mine, long):  # whose it is comes first, also of one cancelled before
+                with self.assertRaisesRegex(ezsdr.Error, "another Session; use it there"):
+                    other.rx.cancel(handle)
+                with self.assertRaisesRegex(ezsdr.Error, "of output rec, not rec1; use it on that output"):
+                    sdr.rx_streams[1].cancel(handle)
+            other.rx.stop()
+            for wrong, said in ((other.rx.start(samples=10, wait=False), r"not the entry of a start, which stop\(b\) ends"), (kept, "not dict"), (None, "not NoneType")):
+                for call in (sdr.rx.cancel, sdr.rx.result, sdr.rx.pieces):
+                    with self.assertRaisesRegex(ezsdr.Error, r"EA-17: this takes what request\(\) returned, " + said):
+                        call(wrong)
+            with self.assertRaisesRegex(ezsdr.Error, "EA-16: cancel acts at the call"), sdr.aligned(sdr.after(0.1)):
+                sdr.rx.cancel(mine)
+            self.assertEqual(sdr.rx.result(mine).size, 10, "a refused cancel leaves it")
+
+    def test_ea_17k_requests_with_at_keep_a_stopped_segment_out_of_the_next(self) -> None:
+        # What b had begun to receive comes before c: on a Replay radio after the cancel, so only `at` keeps it out of c's capture.
+        replay = self.replay_profile(10)
+        for profile, rate, n in ((None, 1e6, 10_000), (replay, 200e6, 2_000_000)):
+            for begun in (False, True):
+                with self.subTest(rate=rate, begun=begun), self.connect(profile, rx={0: ezsdr.Stream(0, sample_rate=rate)}) as sdr:
+                    if profile is None:
+                        sdr.rx.stop()
+                    t = sdr.after(0.05)
+                    starts = [sdr.rx.start(at, samples=n, wait=False) for at in (t, t + 0.1)]
+                    requests = [sdr.rx.request(n, at=at) for at in (t, t + 0.1)]
+                    if begun:
+                        sdr.wait_until(t + 0.0043)
+                    sdr.rx.stop(starts[0])
+                    sdr.rx.cancel(requests[0])
+                    self.assertEqual(sdr.rx.result(requests[1]).shape, (n,))
+
     def test_ea_16_rx_stop_then_start(self) -> None:
         # EA-16, RM-12, RM-21 (spec 22, VH-1, VH-6): after rx.stop() nothing starts the stream;
         # rx.start() starts it again on a new SampleClock at the configuration in force, and

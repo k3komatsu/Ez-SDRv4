@@ -104,6 +104,8 @@ pub enum Kind {
     /// A `Stop` of the stream or its device: receive turns off; transmit ends bursts, not
     /// its clock (RM-16).
     Stop,
+    /// RM-46: a `stop_rx` that cut the segment of the start with this `seq`: to the plan a `Stop`, but not the end of another start's configuration (UR-42).
+    StopStart(u64),
     /// `start_rx`: receive turns on (RM-21); a bounded segment ends at sample `bound`.
     Start {
         /// The sample the segment it begins is to end at (RM-16, RM-25): `None` for no bound.
@@ -135,7 +137,7 @@ pub struct Item {
     /// takes effect when it is handled — a `Stop`, an abort, a loss — so that the index is
     /// of the segment the item cuts; a change booked ahead may cut a later segment.
     pub delivered: Option<i64>,
-    /// Refused at its instant: the device did not apply the configuration (RM-25).
+    /// Refused at its instant: the device did not apply the configuration (RM-25); or stopped before it took effect (RM-46).
     pub refused: bool,
     /// What it does.
     pub kind: Kind,
@@ -233,6 +235,34 @@ impl Line {
         let Some(index) = self.items.iter().position(|item| item.seq == seq) else { return Ok(false) };
         let mut items = self.items.clone();
         items[index].refused = true;
+        self.plan = self.replan(&items, None)?;
+        self.items = items;
+        Ok(true)
+    }
+
+    /// RM-46: ends the segment of the start `seq` alone, at `stop`'s instant (its receipt): one that has taken effect is cut as by that `Stop`; one that has not begins nothing. Its instant and that of the
+    /// segment behind it stay, whatever is stopped before them later, and a start booked after this one begins behind it. False, with the line unchanged, when it has run to its own bound.
+    pub fn stop_start(&mut self, seq: u64, stop: Item) -> Result<bool, TimeError> {
+        let Some(at) = self.plan.iter().position(|segment| segment.by == Some(seq)) else { return Ok(true) };
+        let segment = self.plan[at];
+        match segment.bound {
+            Some(bound) if segment.instant(bound)? <= stop.e => return Ok(false),
+            // An earlier `Stop` cut it: another one would cut the start behind it.
+            None if segment.cut.is_some() => return Ok(true),
+            _ => {}
+        }
+        let mut items = self.items.clone();
+        // An origin is its item's ready instant plus the lead where nothing else holds it later (RM-25).
+        for kept in &self.plan[at..self.plan.len().min(at + 2)] {
+            if let Some(item) = items.iter_mut().find(|item| Some(item.seq) == kept.by) {
+                item.ready = kept.origin - self.stream.lead;
+            }
+        }
+        match items.iter_mut().find(|item| item.seq == seq && item.e > stop.e) {
+            // A start of no sample that is never planned, as a refused one: `bound_end` keeps later starts behind its instant.
+            Some(booked) => (booked.kind, booked.refused) = (Kind::Start { bound: Some(0) }, true),
+            None => items.push(Item { kind: Kind::StopStart(seq), ..stop }),
+        }
         self.plan = self.replan(&items, None)?;
         self.items = items;
         Ok(true)
@@ -368,6 +398,11 @@ impl Lines {
     /// Panics when the instance holds no line for `stream`.
     pub fn refuse(&mut self, stream: StreamKey, seq: u64) -> Result<bool, TimeError> {
         self.line_mut(stream).refuse(seq)
+    }
+
+    /// RM-46: [`Line::stop_start`] on `stream`'s line; an instance that holds none for it has nothing to end.
+    pub fn stop_start(&mut self, stream: StreamKey, seq: u64, stop: Item) -> Result<bool, TimeError> {
+        self.lines.iter_mut().find(|(key, _)| *key == stream).map_or(Ok(true), |(_, line)| line.stop_start(seq, stop))
     }
 
     /// RM-25: prunes `stream`'s line before `before` and hands back the segments it ended (#63,
@@ -528,7 +563,7 @@ impl State {
                     self.over = true;
                 }
                 Kind::End { .. } => self.ended = self.ended.or(Some(item.e)),
-                Kind::Stop if receive && self.on => {
+                Kind::Stop | Kind::StopStart(_) if receive && self.on => {
                     self.on = false;
                     self.cut(stream, item, false)?;
                 }
@@ -539,7 +574,7 @@ impl State {
                         self.refused_running = item.refused;
                     }
                 }
-                Kind::Stop | Kind::Start { .. } => {}
+                Kind::Stop | Kind::StopStart(_) | Kind::Start { .. } => {}
             }
         }
         Ok(())

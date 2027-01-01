@@ -241,6 +241,13 @@ impl Rx {
         self.follow();
     }
 
+    /// Reads the plan as the owner does before each receive call; whether it still holds a stream.
+    #[cfg(test)]
+    pub(super) fn poll_for_test(&mut self) -> bool {
+        self.poll();
+        self.stream.is_some()
+    }
+
     /// The chain lock orders plan intent with receive completion.
     fn follow(&mut self) {
         let Some(stream) = self.stream.as_ref() else { return };

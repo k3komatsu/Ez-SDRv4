@@ -51,6 +51,11 @@ pub enum Op {
         /// `radio.rx.samples`: the finite segment's bound; `None` for no bound. Only `bounded` sets it.
         samples: Option<i64>,
     },
+    /// `stop_rx` of the start_rx the stream was sent `back` starts ago, 0 the last (RM-46). Only `replay_stopping_one` draws it.
+    StopStart {
+        /// How many of the stream's starts were sent after the one it names.
+        back: u8,
+    },
     /// An `UpdateParameter` of receive channel 0's `leaf`, with value `v` (RM-21).
     Set {
         /// Which key.
@@ -261,6 +266,7 @@ impl Sequence {
                     line.start(seq, receipt, receipt, at, *samples).e
                 }
                 Op::Set { .. } => receipt,
+                Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
             };
             effective.push(e);
         }
@@ -353,6 +359,7 @@ impl Sequence {
                             out.refused_starts.push(index);
                         }
                     }
+                    Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 }
             }
             return out;
@@ -382,7 +389,7 @@ impl Sequence {
                 Op::Set { leaf: Leaf::Gain, v } => current.1 = Some(*v),
                 Op::StartRx { .. } if on => out.refused_starts.push(index),
                 Op::StartRx { .. } => out.starts.push((index, current)),
-                Op::Stop { .. } => {}
+                Op::Stop { .. } | Op::StopStart { .. } => {}
             }
         }
         out
@@ -632,7 +639,7 @@ fn replay_layout(rounds: &[(i64, Vec<(u8, Op)>)], linked: &[bool], terms: &Repla
                         next_seq += 1;
                     }
                 }
-                Op::Set { .. } => {}
+                Op::StopStart { .. } | Op::Set { .. } => {}
             }
         }
     }
@@ -911,6 +918,32 @@ pub fn replay_at(seed: u64, terms: &ReplayTerms) -> ReplaySequence {
         _ => last_window.saturating_add(rng.below(200_000_000) as i64),
     };
     ReplaySequence { rounds, faults, end: (end_at, end_mode), linked }
+}
+
+/// `replay_at(seed, terms)`'s sequence with half of its one-stream `Stop`s made a `stop_rx` of one of the stream's last three starts, and a `stop_rx` put behind half of its starts: at the start's receipt, in the 4 000 samples from
+/// where it would begin by itself, or within 100 ms; so before it begins, while it records, in its readout or after that. Its own salt: the sequences of `replay_at` stay.
+pub fn replay_stopping_one(seed: u64, terms: &ReplayTerms) -> ReplaySequence {
+    let mut sequence = replay_at(seed, terms);
+    let mut rng = Rng(seed ^ 0xB0_46);
+    let (lead, tenth) = (terms.stream.lead, model::instant(0, terms.stream.config.ratio, 1) / 10);
+    let mut later: Vec<(i64, u8)> = Vec::new();
+    for (at, ops) in &mut sequence.rounds {
+        for (stream, op) in ops.iter_mut() {
+            match *op {
+                Op::Stop { device: false } if rng.below(2) == 0 => *op = Op::StopStart { back: rng.below(3) as u8 },
+                Op::StartRx { at: ahead, .. } if rng.below(2) == 0 => {
+                    let begins = lead.max(ahead.unwrap_or(0));
+                    later.push((*at + [0, begins + tenth * rng.below(40_000) as i64, 100_000 * rng.below(1_000) as i64][rng.below(3) as usize], *stream));
+                }
+                _ => {}
+            }
+        }
+    }
+    for (at, stream) in later {
+        let pos = sequence.rounds.iter().position(|(round, _)| *round > at).unwrap_or(sequence.rounds.len());
+        sequence.rounds.insert(pos, (at, vec![(stream, Op::StopStart { back: 0 })]));
+    }
+    sequence
 }
 
 fn replay_start(rng: &mut Rng) -> Op {

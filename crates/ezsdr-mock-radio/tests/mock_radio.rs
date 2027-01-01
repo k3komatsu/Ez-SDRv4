@@ -4033,7 +4033,7 @@ fn mr_25_a_stop_cuts_at_its_instant() {
 }
 
 #[test]
-fn mr_29_start_rx_is_the_one_command() {
+fn mr_29_start_rx_and_stop_rx_are_the_commands() {
     // MR-29, RM-12: after a `Stop` of `mock/rx`, `start_rx` on `mock/tx`, on `mock` or with a
     // param is refused; on `mock/rx` it starts the stream again on a new clock, at its instant
     // on `ideal`, and a second one on a streaming stream is refused and changes nothing (RM-21, RM-25).
@@ -4075,6 +4075,33 @@ fn mr_29_start_rx_is_the_one_command() {
     assert_eq!(clocks, [(0, Some(1_000_000)), (3_000_000, None)]);
     let first_new = received(&h).into_iter().find(|header| header.first_sample_time.domain() != h.clocks.sample_clock_records()[0].domain).unwrap();
     assert_eq!((first_new.first_sample_time.ticks_in(first_new.first_sample_time.domain()).unwrap(), first_new.flags), (0, BlockFlags::NONE));
+}
+
+#[test]
+fn rm_46_a_planning_error_refuses_the_stop_and_the_run_goes_on() {
+    // At the end of the time range the cut's sample lands past it, at 1 000 ticks a sample. A stream without a link records nothing, so the Run steps there at once.
+    let mut h = Harness::new("x3xx", &[], &[], &[], None);
+    h.arm_start(2_000_000_000).unwrap();
+    h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    h.actions.push(start_rx("mock/rx/s0", None));
+    h.step(2_000_000_000).unwrap();
+    let stop_rx = |start: i64| Action::Command {
+        target: tgt("mock/rx/s0"),
+        ns: Namespace::parse("radio").unwrap(),
+        verb: Ident::parse(ezsdr_radio::STOP_RX).unwrap(),
+        params: BTreeMap::from([(key(ezsdr_radio::RX_START_ACTION), Value::from(start))]),
+        at: None,
+    };
+    h.step(i64::MAX - 2).unwrap();
+    h.actions.push(stop_rx(2));
+    h.step(i64::MAX - 1).unwrap();
+    // The Run goes on: a further stop that names no start is taken in silence.
+    h.actions.push(stop_rx(99));
+    h.step(i64::MAX - 1).unwrap();
+    let refused: Vec<_> = h.events.drain(TimePoint::new(ClockDomainId::HOST_MONOTONIC, 0)).into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].payload["action"], 3);
+    assert!(refused[0].payload["reason"].as_str().unwrap().starts_with("MR-29: RM-25: "), "{refused:?}");
 }
 
 #[test]

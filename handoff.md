@@ -22,7 +22,7 @@
 | 12-30 | v3 の実験を v4 で書き直して見つけた直しと，[MIGRATING_FROM_V3.md](MIGRATING_FROM_V3.md)（`5081cd96`） | [port](plan/maintenance/reviews/port-dispositions.md) |
 | 12-30 | サイト https://k3komatsu.github.io/Ez-SDRv4/ を作り直して公開（`gh-pages` の `9ca397c0`） | `gh-pages` の `AGENTS.md`（誰に何を伝えるか，書き方） |
 
-- **open issue**：**#130** 回線の上限を装置ごとに（2 台の実機で測ってから），**#133** `raw=True`（需要が出たら）．**#168〜#179** は公開を待たせない（#168 予約した受信の取り消し，#169 未確認の USRP・盤，#170 XG の 10 GbE 2 本，#171 LO の位相の再現，#172 DC 除去の設定，#174 大きな Replay の警告，#175 回線の速さの読み取り，#176 受信を止めずに gain を変える．#173・#174・#177〜#181 は 2027-01-01 に着地．#174 は始める前の警告ではなく，遅れの長さを文に入れて片付けた．実機なしで進めているのは #168（設計と試験の計画は済み．実装から．草案は `~/.cache/ezsdr-fixes/2027-01-01-issue-168/`））．
+- **open issue**：**#130** 回線の上限を装置ごとに（2 台の実機で測ってから），**#133** `raw=True`（需要が出たら）．**#169〜#182** は公開を待たせない（#169 未確認の USRP・盤，#170 XG の 10 GbE 2 本，#171 LO の位相の再現，#172 DC 除去の設定，#174 大きな Replay の警告，#175 回線の速さの読み取り，#176 受信を止めずに gain を変える．#168・#173・#174・#177〜#181 は 2027-01-01 に着地．#182 誰も読まない受信 stream で模擬の方が厳しい．#174 は始める前の警告ではなく，遅れの長さを文に入れて片付けた．実機なしで次にできるのは #182（小さい））．
 
 ## 2. 次にすること
 
@@ -47,7 +47,7 @@
 | [計画32](plan/maintenance/32-test-line-sweep.md) の実機必須 4 件（A1・A2 は済み） | 試験のない条件 |
 | `MIGRATING_FROM_V3.md` の X310 の設定例，Basic/LF と混在の基板（あれば） | 書式の確認まで．混在（BP4b）と XG（BP4c）は公開の条件ではない |
 
-**試験を流すときの注意**：sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちるので，先に負荷を見る．負荷のときまれに落ちる試験：`q10d_07_two_devices_each_stream_closes_once`，`kc_36_a_disconnect_signal_does_nothing_for_an_ended_run`．gate の変異試験で残る 1 行は `phase7/G09`（前から検出できないと分かっている）．
+**試験を流すときの注意**：sim02・sim03 が別の計算で埋まっていると，実時間の試験が 6〜14 件落ちるので，先に負荷を見る．負荷のときまれに落ちる試験：`q10d_07_two_devices_each_stream_closes_once`．gate の変異試験で残る 1 行は `phase7/G09`（前から検出できないと分かっている）．
 
 ## 3. 未解決と owner の判断待ち（一覧はここだけ）
 
@@ -72,6 +72,7 @@
 - [ ] 実機の確認（§2 の表）．
 - [x] 配る道具（12-30）：[dist.py](plan/maintenance/tools/dist.py)（`wheel`，`image --uhd`，`check`．公開はしない），[docker/server/Dockerfile](docker/server/Dockerfile)，起動用の command `ezsdr-server-usrp`（[_usrp.py](python/ezsdr/_usrp.py)）．image は模擬の radio と，装置が無いときの UHD の返事までしか試していない．
 - [ ] bench で `ezsdr-server-usrp` から実機の送受信を 1 回通す．
+- [ ] **#168 の実機確認（bench の 1 日目．通るまで v4.0 を公開しない，owner 2027-01-01）**：予約した受信を取り消し，その開始時刻が来る前に次の開始を送る．次の受信が，取り消した時刻の 15 ms 後でも 100 ms 後でも，指定した時刻どおりに始まること（受信だけなので減衰器は要らない）．通らなければ，公開の前に直す．
 - [ ] 公開の日にすること：README に `pip install ezsdr` と image の入れ方（FPGA を 4.10 に合わせると，ほかの版の UHD からは戻すまで使えないこと，WSL2 の案内）を書く．下書き：`~/.cache/ezsdr-fixes/2026-12-30-distribution/readme-draft.md`．PyPI の project の説明文も．
 - [x] PyPI の登録（trusted publisher：`release.yml`，environment `pypi`）は owner が 12-31 に済ませた（画面の値を確認：`ezsdr`・`k3komatsu/Ez-SDRv4`・`release.yml`・`pypi`）．GitHub の environment `pypi` は owner の承認を待つ．登録は名前の予約ではない：公開まで `ezsdr` を他人に取られうる．
 - [ ] 公開：版を上げて gate を通し，GitHub で release `v<版>` を作る．[release.yml](.github/workflows/release.yml) が wheel と image を作って試し，image を ghcr に，wheel を release と（承認の後）PyPI に出す．初回は，ghcr の package を公開に切り替えてから PyPI を承認する（先に承認すると，USRP の人が image を引けない）．先に `v4.0.0rc1` で公開の段を予行できる．公開の段だけはまだ一度も動いていない（ほかは 12-30 に `trial/release` で通った）

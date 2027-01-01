@@ -206,7 +206,7 @@ fn rm_10_the_kinds_are_registered_under_radio_with_their_defaults() {
 #[test]
 fn rm_12_the_verbs_compile_as_declared() {
     let descriptor = ezsdr_radio::vocabulary();
-    assert_eq!(descriptor.verbs.len(), 3);
+    assert_eq!(descriptor.verbs.len(), 4);
     assert_eq!(descriptor.verbs[0].verb.as_str(), "start_repeat");
     assert!(matches!(descriptor.verbs[0].compiles_to, CompileRule::TxBurst { repeat: true, late_policy: LatePolicy::SendAsapAndFlag }));
     assert_eq!(descriptor.verbs[1].verb.as_str(), "send");
@@ -214,10 +214,32 @@ fn rm_12_the_verbs_compile_as_declared() {
     // RM-12, RM-21: `start_rx` turns a receive stream on again after a `Stop`.
     assert_eq!(descriptor.verbs[2].verb.as_str(), "start_rx");
     assert_eq!(descriptor.verbs[2].compiles_to, CompileRule::Command {});
+    assert_eq!(descriptor.verbs[3].verb.as_str(), "stop_rx");
+    assert_eq!(descriptor.verbs[3].compiles_to, CompileRule::Command {});
 
     let mut registry = ModuleRegistry::new();
     registry.register_vocabulary(descriptor).unwrap();
-    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().verbs.len(), 3);
+    assert_eq!(registry.vocabulary(&Namespace::parse("radio").unwrap()).unwrap().verbs.len(), 4);
+}
+
+/// RM-46: `stop_rx` takes the Action id of a start, and neither an instant of its own nor another param.
+#[test]
+fn rm_46_what_a_stop_rx_takes() {
+    let params =
+        |entries: &[(&str, serde_json::Value)]| entries.iter().map(|(key, value)| (Key::parse(key).unwrap(), serde_json::from_value(value.clone()).unwrap())).collect::<BTreeMap<Key, Value>>();
+    let action = (ezsdr_radio::RX_START_ACTION, json!(7));
+    assert_eq!(ezsdr_radio::stop_rx_start(&params(std::slice::from_ref(&action)), false), Ok(ezsdr_kernel::event::ActionId(7)));
+    assert!(ezsdr_radio::stop_rx_start(&params(std::slice::from_ref(&action)), true).unwrap_err().ends_with("without an `at` (RM-46)"));
+    for wrong in [
+        vec![],
+        vec![(ezsdr_radio::RX_START_ACTION, json!(-1))],
+        vec![(ezsdr_radio::RX_START_ACTION, json!(1.5))],
+        vec![(ezsdr_radio::RX_SAMPLES, json!(7))],
+        vec![action.clone(), (ezsdr_radio::RX_SAMPLES, json!(7))],
+        vec![action, ("radio.tx.start", json!(7))], // behind it in the map's order, the one above before it
+    ] {
+        assert!(ezsdr_radio::stop_rx_start(&params(&wrong), false).unwrap_err().contains("takes one param, radio.rx.start_action"), "{wrong:?}");
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@ use ezsdr_kernel::id::ResourceId;
 use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use ezsdr_radio::replay::{Readout, guaranteed_end, overrun_words, readout_ns, readout_schedule, rx_ready};
-use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Line, Lines, Segment, Stream, decided_at, lattice, plan};
+use ezsdr_radio::timeline::{Channels, Config, Item, Kind, Line, Lines, Segment, Stream, command_instant, decided_at, lattice, plan};
 use ezsdr_radio::{Addressed, addressed, stream_target};
 use generator::{CLASSES, Terms};
 
@@ -416,7 +416,7 @@ fn expected_handed(full: &Line, before: i64) -> Vec<Option<u64>> {
                 ended.extend(running.take());
                 over = true;
             }
-            Kind::Stop if on => {
+            Kind::Stop | Kind::StopStart(_) if on => {
                 on = false;
                 ended.extend(running.take());
             }
@@ -424,7 +424,7 @@ fn expected_handed(full: &Line, before: i64) -> Vec<Option<u64>> {
                 on = true;
                 running = (!full.stream.config.channels.is_empty()).then_some((Some(item.seq), item.refused));
             }
-            Kind::Stop | Kind::Start { .. } => {}
+            Kind::Stop | Kind::StopStart(_) | Kind::Start { .. } => {}
         }
     }
     // Segments cut with no sample are absent from the unpruned plan, whose cut ones carry the ids.
@@ -1061,6 +1061,7 @@ fn rm_26_the_staging_oracle_agrees_with_staging() {
         for (index, op) in ops.iter().enumerate() {
             let entry = schedule.iter().find(|entry| entry.event == generator::Event::Op(index)).unwrap();
             match op {
+                Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 Op::Stop { .. } => {
                     line.book(item(entry.e, entry.seq, entry.receipt, Kind::Stop)).unwrap();
                 }
@@ -1321,6 +1322,7 @@ fn rx1_bounded_sequences_end_before_the_horizon() {
             let receipt = terms.t0 + terms.ticks(round);
             let seq = (sequence.faults.len() + index) as u64;
             match *op {
+                generator::Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 generator::Op::Stop { .. } => line.stop(seq, receipt, receipt, None),
                 generator::Op::StartRx { at, samples } => {
                     let at = at.map(|ns| receipt + terms.ticks(ns));
@@ -1380,6 +1382,7 @@ fn rx1_sequence_is_unchanged_by_bounds() {
                 mix(&mut hash, item.ready);
                 let (kind, abort) = match item.kind {
                     Kind::Stop => (0, 0),
+                    Kind::StopStart(_) => unreachable!("sequence(seed) never stops one start"),
                     Kind::Start { bound } => {
                         assert_eq!(bound, None, "sequence(seed) never bounds a start");
                         (1, 0)
@@ -1462,6 +1465,7 @@ fn bounded_test_model(sequence: &generator::Sequence, terms: &Terms) -> generato
         }
         let seq = (sequence.faults.len() + index) as u64;
         match *op {
+            generator::Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
             generator::Op::Stop { .. } => line.stop(seq, receipt, receipt, None),
             generator::Op::StartRx { at, samples } => {
                 let at = at.map(|ns| receipt + terms.ticks(ns));
@@ -1500,6 +1504,7 @@ fn rx1_the_staging_oracle_agrees_with_staging_when_bounded() {
         for (index, op) in ops.iter().enumerate() {
             let entry = schedule.iter().find(|entry| entry.event == generator::Event::Op(index)).unwrap();
             match op {
+                Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 Op::Stop { .. } => {
                     line.book(item(entry.e, entry.seq, entry.receipt, Kind::Stop)).unwrap();
                 }
@@ -1651,6 +1656,7 @@ fn rx1_case(terms: &Terms, sequence: &generator::Sequence, rng: &mut generator::
             continue;
         }
         match op {
+            generator::Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
             generator::Op::Stop { .. } => events.push(BookingEvent::Stop { now: receipt }),
             generator::Op::StartRx { at, samples } => {
                 events.push(BookingEvent::Start { now: receipt, at: at.map(|ns| receipt + terms.ticks(ns)), bound: *samples });
@@ -1999,6 +2005,7 @@ fn replay_clean_case(seed: u64, sequence: &generator::ReplaySequence, cov: &mut 
                 continue;
             }
             match op {
+                Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 Op::Stop { .. } => {
                     let seq = next_seq;
                     next_seq += 1;
@@ -2191,6 +2198,7 @@ fn replay_stress_case(seed: u64, sequence: &generator::ReplaySequence, rate: u64
                 continue;
             }
             match op {
+                Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 Op::Stop { .. } => {
                     let seq = next_seq;
                     next_seq += 1;
@@ -2316,4 +2324,158 @@ fn rm_25_late_start_is_an_origin_past_the_first_lattice_instant_of_the_asked_one
     assert_eq!(late(Some(2_000), 3_000, ratio), Some(2_000));
     assert_eq!(late(Some(-5_000), 0, ratio), Some(-5_000), "an instant in the past");
     assert_eq!(late(None, 9_000, ratio), None, "an untimed start is never late");
+}
+
+/// RM-46: a 1 MS/s line of bounded starts of 10 ms, each untimed, with 1 ms between two segments; `stop_start` is called at the given instants.
+#[test]
+fn rm_46_one_start_is_ended_alone() {
+    let stream = Stream { direction: Direction::Rx, origin: 0, config: config(1, 1_000_000), lead: MS, call: 0, allowance: 0 };
+    let start = |line: &mut Line, seq: u64, at: Option<i64>, now: i64, bound: Option<i64>| {
+        line.book(item(command_instant(Some(line), at, now), seq, now, Kind::Start { bound })).unwrap();
+    };
+    let stop = |line: &mut Line, seq: u64, now: i64, start: u64| line.stop_start(start, item(now, seq, now, Kind::Stop)).unwrap();
+    let mut queue = Line::off(stream);
+    for seq in 1..=3 {
+        start(&mut queue, seq, None, 0, Some(10_000));
+    }
+    assert_eq!(planned(&queue), [(MS, Some(11 * MS)), (12 * MS, Some(22 * MS)), (23 * MS, Some(33 * MS))]);
+
+    // Not begun: nothing of it is left, and the one behind it stays. A second stop changes nothing.
+    let mut line = queue.clone();
+    assert!(stop(&mut line, 4, 5 * MS, 2));
+    assert_eq!(planned(&line), [(MS, Some(11 * MS)), (23 * MS, Some(33 * MS))]);
+    let once = line.clone();
+    assert!(stop(&mut line, 5, 6 * MS, 2) && line == once);
+    // Running: cut at the stop, and the one behind it stays, where a `Stop` would move it up. A second stop, or one after a `Stop`, changes nothing.
+    let mut line = queue.clone();
+    assert!(stop(&mut line, 4, 15 * MS, 2));
+    assert_eq!(planned(&line), [(MS, Some(11 * MS)), (12 * MS, Some(15 * MS)), (23 * MS, Some(33 * MS))]);
+    let once = line.clone();
+    assert!(stop(&mut line, 5, 16 * MS, 2) && line == once);
+    // At its own end it has run to it.
+    let mut line = queue.clone();
+    assert!(!stop(&mut line, 4, 22 * MS, 2) && line == queue);
+
+    // The last one, not begun: a start at its instant, before it or with none begins 1 ms after that instant; a later one at its own.
+    for (at, origin) in [(Some(23 * MS), 24 * MS), (Some(7 * MS), 24 * MS), (None, 24 * MS), (Some(40 * MS), 40 * MS)] {
+        let mut line = queue.clone();
+        assert!(stop(&mut line, 4, 5 * MS, 3));
+        start(&mut line, 5, at, 6 * MS, Some(1_000));
+        assert_eq!(planned(&line)[2..], [(origin, Some(origin + MS))], "{at:?}");
+    }
+    // Behind one the device refused, which a `Stop` then ends: a start is held behind the stopped one's instant still, not the place that `Stop` would move it to.
+    let mut line = Line::off(stream);
+    for seq in 1..=2 {
+        start(&mut line, seq, None, 0, Some(10_000));
+    }
+    assert!(line.refuse(1).unwrap() && stop(&mut line, 3, 5 * MS, 2));
+    line.book(item(6 * MS, 4, 6 * MS, Kind::Stop)).unwrap();
+    start(&mut line, 5, None, 6 * MS, Some(1_000));
+    assert_eq!(planned(&line), [(13 * MS, Some(14 * MS))]);
+    // A start with no bound is the line's last: once it is stopped, before it begins or while it runs, another is taken.
+    for (now, left) in [(5 * MS, vec![]), (45 * MS, vec![(40 * MS, Some(45 * MS))])] {
+        let mut line = Line::off(stream);
+        start(&mut line, 1, Some(40 * MS), 0, None);
+        assert!(line.streaming());
+        assert!(stop(&mut line, 2, now, 1) && !line.streaming());
+        assert_eq!(planned(&line), left);
+    }
+}
+
+/// RM-46: a plan that cannot be made leaves the line as it was, and the start can still be ended. It takes more than one sample a tick, which no Provider offers, and a receipt of 2^61 ticks or more.
+#[test]
+fn rm_46_a_planning_error_changes_nothing() {
+    let quarter = Config { channels: Channels::first(1), ratio: Rational::new(1, 4).unwrap() };
+    let mut line = Line::off(Stream { direction: Direction::Rx, origin: 0, config: quarter, lead: 0, call: 0, allowance: 0 });
+    line.book(item(8, 1, 8, Kind::Start { bound: None })).unwrap();
+    let was = line.clone();
+    let late = 1 << 62;
+    assert!(line.stop_start(1, item(late, 2, late, Kind::Stop)).is_err() && line == was);
+    assert!(line.stop_start(1, item(18, 3, 18, Kind::Stop)).unwrap());
+    assert_eq!((line.plan[0].origin, line.plan[0].cut), (8, Some(40)));
+}
+
+/// RM-46 over random lines: after every command the line says what the reference model says (the plan, whether it streams, where its bound ends), pruned or not; and, apart from the model, `stop_start` leaves every other
+/// segment as it is, for good: no later `Stop` moves the instant of the one stopped nor of the one behind, and a start booked behind a stopped one begins behind its instant.
+#[test]
+fn rm_46_random_lines() {
+    let (mut before_it, mut running, mut ran_out, mut silent, mut behind, mut rebooked, mut refused, mut moved) = (0, 0, 0, 0, 0, 0, 0, 0);
+    for seed in 1..=20_000u64 {
+        let mut rng = generator::Rng(seed);
+        let mut pick = |n: usize| rng.below(n as u64) as usize;
+        let ratio = [Rational::new(200, 1), Rational::new(1, 1), Rational::new(3, 2), Rational::new(1016, 1)][pick(4)].unwrap();
+        let lead = [0, 2 * MS][pick(2)];
+        let (call, allowance) = [(0, 0), (2_000, 600_000)][pick(2)];
+        let stream = Stream { direction: Direction::Rx, origin: 0, config: Config { channels: Channels::first(1), ratio }, lead, call, allowance };
+        let (mut line, mut model) = if pick(2) == 0 { (Line::new(stream), generator::model::RefLine::new(stream)) } else { (Line::off(stream), generator::model::RefLine::off(stream)) };
+        let (mut now, mut seq) = (0, 0);
+        // The starts booked, the segments the prunes have handed back, and the instant of the last prune.
+        let (mut starts, mut gone, mut pruned): (Vec<u64>, Vec<Segment>, i64) = (Vec::new(), Vec::new(), i64::MIN);
+        // The instants of the starts stopped before they began, and the origins fixed behind them.
+        let (mut held, mut kept): (Vec<i64>, Vec<(u64, i64)>) = (Vec::new(), Vec::new());
+        for _ in 0..pick(25) + 3 {
+            now += [0, 1, 1_000, 400_000, 2_500_000, 6_000_000][pick(6)];
+            seq += 1;
+            let was = line.plan.clone();
+            match pick(10) {
+                0..=4 if !line.streaming() => {
+                    let at = [None, held.last().copied(), Some(now + pick(12_000_000) as i64)][pick(3)];
+                    let bound = (pick(8) != 0).then(|| 1 + pick(20_000) as i64);
+                    line.book(item(command_instant(Some(&line), at, now), seq, now, Kind::Start { bound })).unwrap();
+                    assert!(model.start(seq, now, now, at, bound).booked, "seed {seed}");
+                    let origin = line.plan.last().filter(|segment| segment.by == Some(seq)).unwrap().origin;
+                    assert!(held.iter().all(|last| origin >= last + lead), "seed {seed}: a start behind a stopped one begins the lead behind its instant");
+                    rebooked += i32::from(!held.is_empty());
+                    starts.push(seq);
+                }
+                5 => {
+                    line.book(item(now, seq, now, Kind::Stop)).unwrap();
+                    model.stop(seq, now, now, None);
+                    moved += i32::from(line.plan.iter().any(|segment| was.iter().any(|old| old.by == segment.by && old.origin > segment.origin)));
+                    assert!(kept.iter().all(|(by, origin)| line.plan.iter().all(|segment| segment.by != Some(*by) || segment.origin == *origin)), "seed {seed}: no `Stop` moves the one behind");
+                }
+                6..=8 if !starts.is_empty() => {
+                    let target = starts[pick(starts.len())];
+                    // By the model's own prefix: the line's is under test.
+                    let handed = model.handed(pruned).iter().any(|segment| segment.by == Some(target));
+                    let ended = line.stop_start(target, item(now, seq, now, Kind::Stop)).unwrap();
+                    let at = was.iter().position(|segment| segment.by == Some(target));
+                    // A pruned line no longer knows how a segment it handed back ended: its Provider does.
+                    assert_eq!(ended, model.stop_start(target, seq, now) || handed, "seed {seed}: whether anything was left to end");
+                    let others = |plan: &[Segment]| plan.iter().filter(|segment| segment.by != Some(target)).copied().collect::<Vec<_>>();
+                    assert_eq!(others(&line.plan), others(&was), "seed {seed}: every other segment stays");
+                    let left = line.plan.iter().find(|segment| segment.by == Some(target));
+                    if let Some((at, old)) = at.map(|at| (at, was[at])).filter(|(_, old)| left != Some(old)) {
+                        *(if left.is_some() { &mut running } else { &mut before_it }) += 1;
+                        behind += i32::from(at + 1 < was.len());
+                        held.extend(left.is_none().then_some(old.origin));
+                        kept.extend(was.get(at + 1).and_then(|next| Some((next.by?, next.origin))));
+                    } else {
+                        *(if ended { &mut silent } else { &mut ran_out }) += 1;
+                    }
+                }
+                9 if pick(3) == 0 => {
+                    // The device refuses the next segment to begin, as its owner would.
+                    let next = line.plan.iter().find(|s| s.origin > now).and_then(|s| s.by).filter(|by| line.items.iter().any(|item| item.seq == *by));
+                    if let Some(by) = next {
+                        assert!(line.refuse(by).unwrap() && model.refuse(by), "seed {seed}");
+                        refused += 1;
+                    }
+                }
+                _ => {
+                    gone.extend(line.prune(now));
+                    pruned = now;
+                    let handed: Vec<Segment> = model.handed(now).iter().map(|segment| segment.segment()).collect();
+                    assert_eq!(gone, handed, "seed {seed}: what the prunes hand back");
+                }
+            }
+            let expected: Vec<Segment> = model.plan().iter().map(|segment| segment.segment()).collect();
+            assert_eq!([&gone[..], &line.plan].concat(), expected, "seed {seed}: what was handed back and the plan");
+            assert_eq!((line.streaming(), line.bound_end()), (model.streaming(), model.bound_end()), "seed {seed}");
+        }
+    }
+    eprintln!(
+        "RM-46: stopped before it began {before_it}, while it ran {running}, after its end {ran_out}, again {silent}, with a segment behind {behind}, a start behind a stopped one {rebooked}, refused {refused}, moved by a `Stop` {moved}"
+    );
+    assert!([before_it, running, ran_out, silent, behind, rebooked, refused, moved].iter().all(|n| *n > 500), "each case is met");
 }

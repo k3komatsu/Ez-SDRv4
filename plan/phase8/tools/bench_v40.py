@@ -4,12 +4,13 @@
     retune  a receive restart at another frequency N times: how long the call takes, and that no start was late (transmits nothing)
     clip    a tone at transmit gain 0 dB and a high --rx-gain: a capture that reaches full scale warns
     late    `ezsdr.run` with a burst after the Run's planned end: Rejected
+    cancel  `rx.stop(b)` of a start 1 s ahead and a start 100 ms behind its instant N times, with `at` and without: the next capture is whole (transmits nothing; #168)
     two     two USRPs, a code each at one instant, both receivers: the receive offset and the transmit offset, one connect a row
 
     EZSDR_SERVER=plan/phase8/tools/server-in-image.sh EZSDR_BENCH_DIR=<abs dir> PYTHONPATH=<tree>/python \
         python3 plan/phase8/tools/bench_v40.py stop --device addr=192.168.40.36:obx
 
-`--mock` runs the same step on the simulated radio (EZSDR_SERVER: a local ezsdr-server). Every step but `retune` transmits: only after the owner's
+`--mock` runs the same step on the simulated radio (EZSDR_SERVER: a local ezsdr-server). Every step but `retune` and `cancel` transmits: only after the owner's
 attenuator confirmation for the day's wiring. One JSON row a trial and one `VERDICT <step> PASS|FAIL|INCONCLUSIVE` line; exit 1 unless PASS.
 INCONCLUSIVE: what the step is about did not happen (no signal, no full scale, a gap in the capture), so it says nothing about the radio.
 """
@@ -240,9 +241,41 @@ def cmd_two(a):
     return failed
 
 
+def cmd_cancel(a):
+    n, failed = int(10e-3 * a.rate), a.failed
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")
+        with connect(a, tx=False) as sdr:
+            sdr.rx.stop()
+            opened = len(told)  # what `connect` said of a coerced setting
+            for trial in range(a.trials):
+                for timed in (True, False):
+                    before = len(told)
+                    at = sdr.after(1.0)
+                    b = sdr.rx.start(at, samples=n, wait=False)
+                    withdrawn = sdr.rx.request(n, at=at)
+                    sdr.rx.stop(b)
+                    sdr.rx.cancel(withdrawn)
+                    then = at + 0.1 if timed else None
+                    sdr.rx.start(then, samples=n, wait=False)
+                    try:
+                        # without `at` the request waits out the hole `b` left, which is longer than the default timeout
+                        got, why = len(sdr.rx.result(sdr.rx.request(n, at=then), timeout=5.0)), None
+                    except ezsdr.Error as error:
+                        got, why = 0, str(error)[:300]
+                    texts = [str(w.message) for w in told[before:]]
+                    ok = got == n and (not texts if timed else len(texts) == 1 and "(KL-75)" in texts[0])
+                    row(a, trial=trial, timed=timed, captured=got, error=why, warnings=[text[:200] for text in texts], ok=ok)
+                    if not ok:
+                        failed.append(f"trial {trial}{'' if timed else ' without at'}")
+            late = sum(event["kind"] == "radio.LATE_COMMAND" for event in sdr.events())
+    row(a, late_commands=late, warnings=[str(w.message)[:200] for w in told[opened:] if "(KL-75)" not in str(w.message)])
+    return failed + ([f"{late} late command(s)"] if late else [])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["stop", "retune", "clip", "late", "two"])
+    p.add_argument("cmd", choices=["stop", "retune", "clip", "late", "cancel", "two"])
     p.add_argument("--device", action="append", default=[], help="<UHD args>:<obx|ubx|cbx>, slot A; two for `two`")
     p.add_argument("--mock", action="store_true")
     p.add_argument("--mock-gain-db", type=float, default=-20.0)
@@ -256,8 +289,8 @@ def main():
     p.add_argument("--tx-replay", action="store_true")
     p.add_argument("--rx-replay", action="store_true")
     a = p.parse_args()
-    if (a.tx_replay or a.rx_replay) and a.cmd != "two":
-        p.error("--tx-replay and --rx-replay are for `two`: a Replay Stop has another bound")
+    if (a.tx_replay and a.cmd != "two") or (a.rx_replay and a.cmd not in ("two", "cancel")):
+        p.error("--tx-replay is for `two`, --rx-replay for `two` and `cancel`: a Replay Stop has another bound")
     if a.cmd == "retune" and a.freq == a.freq2:
         p.error("--freq and --freq2 are the same: nothing would retune")
     a.trials = a.trials or (10 if a.cmd == "two" else 20)
@@ -265,7 +298,7 @@ def main():
     os.makedirs(os.path.join(a.dir, "capture"), exist_ok=True)
     a.failed = []  # what failed before a gap ends the step still counts
     try:
-        failed = {"stop": cmd_stop, "retune": cmd_retune, "clip": cmd_clip, "late": cmd_late, "two": cmd_two}[a.cmd](a)
+        failed = {"stop": cmd_stop, "retune": cmd_retune, "clip": cmd_clip, "late": cmd_late, "cancel": cmd_cancel, "two": cmd_two}[a.cmd](a)
     except ezsdr.CaptureGap as gap:
         failed = a.failed + [f"{VAGUE}a capture has a gap: {gap}"]
     word = "PASS" if not failed else "INCONCLUSIVE " if all(why.startswith(VAGUE) for why in failed) else "FAIL "

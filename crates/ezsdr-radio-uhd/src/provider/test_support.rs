@@ -178,6 +178,11 @@ pub(super) fn rig_on_bundle_inputs(
     rig_on_bundle_description(bundle, links, Vec::new(), inputs, description, RESUME_MARGIN_NS, checked)
 }
 
+thread_local! {
+    /// The pacing of the next rig's time authority on this thread. Under `Device` `host.monotonic` does not follow the root, so the root can be set at the end of the time range (RM-46's planning error).
+    pub(super) static PACING: std::cell::Cell<Pacing> = const { std::cell::Cell::new(Pacing::FreeRunning) };
+}
+
 fn rig_on_bundle_description(
     bundle: Arc<Bundle>,
     links: Vec<Vec<Arc<dyn ezsdr_kernel::stream::DataLink>>>,
@@ -190,7 +195,7 @@ fn rig_on_bundle_description(
     let clocks = Arc::new(ClockRegistry::new());
     let root = clocks.allocate_id().unwrap();
     clocks.register(ClockDomain::root(root, Rational::new(200_000_000, 1).unwrap(), EpochRef::Arbitrary { set_by: "uhd.test".to_owned() })).unwrap();
-    let time = Arc::new(ManualTimeAuthority::new(clocks.clone(), root, &[], Pacing::FreeRunning).unwrap());
+    let time = Arc::new(ManualTimeAuthority::new(clocks.clone(), root, &[], PACING.replace(Pacing::FreeRunning)).unwrap());
     let mut kinds = EventKindRegistry::with_kernel_kinds();
     ezsdr_radio::register(&mut ModuleRegistry::new(), &mut ezsdr_kernel::binding::AdmissionCheckRegistry::new(), &mut kinds).unwrap();
     // The instance's own nodes, under either key set (RM-29): a layout's events come from

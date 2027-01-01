@@ -363,11 +363,16 @@ impl ReplayRx {
                 return Ok(State::Idle);
             }
         }
-        // The plan's segment has no bound once a `Stop` cut it: the record is as long as its `start_rx` asked.
-        let samples = lock(&core.streams).line(key).and_then(|line| line.items.iter().find(|item| item.seq == by)).and_then(|item| match item.kind {
-            Kind::Start { bound } => bound,
-            _ => None,
-        });
+        let planned = |streams: &Streams| !streams.ended && streams.line(key).is_some_and(|line| line.plan.iter().any(|segment| segment.by == Some(by) && segment.origin == origin));
+        // The plan's segment has no bound once a `Stop` cut it: the record is as long as its `start_rx` asked, which one stopped meanwhile (RM-46) no longer says.
+        let samples = {
+            let streams = lock(&core.streams);
+            let item = streams.line(key).filter(|_| planned(&streams)).and_then(|line| line.items.iter().find(|item| item.seq == by));
+            item.and_then(|item| match item.kind {
+                Kind::Start { bound } => bound,
+                _ => None,
+            })
+        };
         let Some(samples) = samples else { return Ok(State::Idle) };
         let call = ReplayCall::new(&core, self.device);
         let dram = lock(core.replay_block(self.device)).dram.clone();
@@ -405,7 +410,6 @@ impl ReplayRx {
         }
         // The configure and the records took time: the segment, the Run and the device are looked at again before a radio is commanded.
         core.probe("rx_replay_before_first_command", None);
-        let planned = |streams: &Streams| !streams.ended && streams.line(key).is_some_and(|line| line.plan.iter().any(|segment| segment.by == Some(by) && segment.origin == origin));
         if !planned(&lock(&core.streams)) || core.is_lost() {
             return Ok(State::Idle);
         }

@@ -92,6 +92,8 @@ fn perform_with_deadline(ops: &Arc<dyn CleanupOps>, step: CleanupStep, fragment:
     let ops = Arc::clone(ops);
     std::thread::spawn(move || {
         let r = ops.perform(step, fragment.as_ref(), mode);
+        // Before the answer: a Run that has ended is then held by nobody here.
+        drop(ops);
         let _ = tx.send(r);
     });
     match rx.recv_timeout(std::time::Duration::from_millis(deadline_ms)) {

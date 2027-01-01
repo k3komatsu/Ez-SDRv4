@@ -11773,6 +11773,27 @@ fn iii_n67_cancel_probe_rehearses_on_the_fake() {
     }
 }
 
+#[test]
+fn iii_n168_start_behind_a_cancelled_one_rehearses_on_the_fake() {
+    // #168's probe trial (`common::iii::behind_cancelled_trial`, the bench's `hw_168_start_behind_a_cancelled_one`) on a manual-clock FakeDevice: one trial of every offset at its three rates, with one and two channels.
+    use common::iii::{BEHIND_OFFSETS_MS, BehindTrial, behind_cancelled_trial, behind_cancelled_verdict};
+    use common::tone::Verdict;
+    let late = BehindTrial { cancelled: 0, asked: 200, first: Some(201), errors: Vec::new() };
+    assert!(matches!(behind_cancelled_verdict(&late), Verdict::Fail(_)), "one tick late is no pass");
+    let (device, _driver) = common::iii::driven_fake(ezsdr_radio_uhd::FakeConfig::default());
+    device.set_time_now(0).unwrap();
+    for channels in [&[0][..], &[0, 1][..]] {
+        for rate in [1e6, 10e6, 100e6] {
+            device.close_streams();
+            common::raw::raw_rx_on(&*device, channels, rate, 1e9);
+            for (part, offset_ms) in BEHIND_OFFSETS_MS {
+                let outcome = behind_cancelled_verdict(&behind_cancelled_trial(&*device, rate, offset_ms * common::raw::TICKS_PER_MS));
+                assert!(matches!(outcome, Verdict::Pass(_)), "{part} {offset_ms} ms, {} channel(s), {rate} S/s: {outcome:?}", channels.len());
+            }
+        }
+    }
+}
+
 /// Note 47 stage 5's Module sequences (T2's front, T4, T5) on `FakeDevice`: the functions `hardware.rs` runs on the USRP, from
 /// `common::n47s5`, so the rehearsal runs the code the bench runs. The fake cannot show the tones: before a transmit its receive samples
 /// are a ramp (`device.rs` `sample_at`), above the tone's power, so every tone verdict is INCONCLUSIVE there, and at 2 MS/s it loops back

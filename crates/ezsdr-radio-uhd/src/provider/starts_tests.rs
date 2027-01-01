@@ -236,6 +236,19 @@ impl Booker {
         let node = self.core.rx_id.clone();
         self.book(id, Action::Stop { target: Some(target_of(&node)) }, node);
     }
+
+    fn gain(&self, id: u64, db: f64) {
+        let node = self.core.id.clone();
+        let key = Key::parse("radio.rx.c0.gain_db").unwrap();
+        self.book(id, Action::UpdateParameter { target: target_of(&node), key, value: Value::num(db).unwrap(), class: ezsdr_kernel::module_api::UpdateClass::Cold, at: None }, node);
+    }
+
+    /// A `stop_rx` of `start` that asks, as Python's does.
+    fn stop_one(&self, id: u64, start: u64) {
+        let node = self.core.rx_id.clone();
+        let params = map(&[(ezsdr_radio::RX_START_ACTION, Value::from(start as i64)), asks()]);
+        self.book(id, Action::Command { target: target_of(&node), ns: Namespace::parse("radio").unwrap(), verb: Ident::parse(ezsdr_radio::STOP_RX).unwrap(), params, at: None }, node);
+    }
 }
 
 fn tx_burst(rig: &Rig, id: u64, metadata: &[(&str, Value)]) {
@@ -1244,7 +1257,7 @@ fn rm_44_each_receive_stream_sweeps_its_own_starts() {
 }
 
 /// Runs `f` before the `n`th taking of the streams' lock from here.
-fn before_lock(core: Arc<Core>, n: usize, f: Box<dyn FnOnce()>) {
+pub(super) fn before_lock(core: Arc<Core>, n: usize, f: Box<dyn FnOnce()>) {
     let streams = core.clone();
     test_support::on_next_lock(&streams.streams, move || if n == 0 { f() } else { before_lock(core, n - 1, f) });
 }
@@ -1322,5 +1335,221 @@ fn rm_44_a_loss_or_a_stop_before_every_lock() {
                 assert!(lock(&rig.core.streams).asked.is_empty(), "{what}");
             }
         }
+    }
+}
+
+/// RM-46, UR-26: a start that has not begun is stopped and another booked at once, before every taking of the streams' lock from the booking on, whatever the owner has done for the first by
+/// then: the first is never heard of, or had begun; the second receives from its own origin, behind the first's instant; nothing else is refused. With a finite segment before it, one that runs
+/// or one the device refused (whose bound the plan keeps while uhd-rx already holds the next start), a plain `Stop` cuts that one in between: what was stopped keeps its instant all the same.
+#[test]
+fn rm_46_one_stopped_and_another_booked_before_every_lock() {
+    let bounded: &[(&str, Value)] = &[asks(), (ezsdr_radio::RX_SAMPLES, Value::from(40_000))];
+    let (mut cases, mut begun) = (0, 0);
+    let mut failures = Vec::new();
+    for slow in [false, true] {
+        for behind in ["nothing", "one that runs", "one the device refused"] {
+            for (what, before) in [("its instant", Some(0)), ("20 ms before it", Some(20 * MS)), ("no instant", None)] {
+                for n in 0.. {
+                    let case = format!("slow {slow}, behind {behind}, {what}, lock {n}");
+                    let mut rig = Rig::off(if slow { vec![slow_lo(4)] } else { vec![] });
+                    rig.turn();
+                    rig.control().gain(601, 5.0);
+                    if behind != "nothing" {
+                        if behind == "one the device refused" {
+                            *rig.spy.rx_apply_error.lock().unwrap() = Some(refusal());
+                        }
+                        rig.start(9, bounded, None);
+                        rig.turn();
+                        if behind == "one that runs" {
+                            let origin = rig.origin_of(9);
+                            rig.at(origin + 2_000 * N);
+                            rig.feed(samples(origin, 0, 2_000));
+                        }
+                    }
+                    rig.control().gain(602, 10.0);
+                    rig.start(1, &[asks()], (behind == "nothing").then(|| rig.now() + 100 * MS));
+                    let t = rig.origin_of(1);
+                    let hit = Arc::new(AtomicBool::new(false));
+                    let (flag, booker) = (hit.clone(), rig.control());
+                    let act = move || {
+                        flag.store(true, Ordering::SeqCst);
+                        booker.stop_one(500, 1);
+                        if behind != "nothing" {
+                            booker.stop(501);
+                        }
+                        booker.gain(603, 20.0);
+                        booker.start(2, &[asks()], before.map(|before| t - before));
+                    };
+                    before_lock(rig.core.clone(), n, Box::new(act));
+                    let key = stream_key(Dir::Rx, 0);
+                    let next = |rig: &Rig| lock(&rig.core.streams).first_undelivered(key);
+                    let drive = |rig: &mut Rig, turns: usize| {
+                        for _ in 0..turns {
+                            match next(rig) {
+                                Some((origin, _, k)) => {
+                                    // A start issued after its instant (the owner slept through it): the device's first samples come later, behind a gap.
+                                    let k = if rig.now() >= origin + (k + 2_000) * N { (rig.now() + 3 * MS - origin) / N } else { k };
+                                    rig.at(origin + (k + 2_000) * N);
+                                    if rig.rx.poll_for_test() && next(rig).is_some_and(|(now, ..)| now == origin) {
+                                        rig.feed(samples(origin, k, 2_000));
+                                    }
+                                }
+                                None => rig.turn(),
+                            }
+                        }
+                    };
+                    drive(&mut rig, if behind == "nothing" { 8 } else { 28 });
+                    if !hit.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    drive(&mut rig, 14);
+                    cases += 1;
+                    let story = rig.story();
+                    let of = |id: u64| story.iter().filter(|line| line.ends_with(&format!(":{id}"))).cloned().collect::<Vec<_>>();
+                    begun += usize::from(of(1) == ["started:1"]);
+                    let origin = lock(&rig.core.streams).first_undelivered(key).map(|(origin, ..)| origin);
+                    let gain = rig.spy.log().iter().rfind(|call| call.starts_with("apply rx 0")).is_some_and(|call| call.contains("gain=20"));
+                    let refused: Vec<u64> = rig.reasons().iter().map(|(id, _)| *id).filter(|id| *id != 9).collect();
+                    let first = of(1) == ["not_started:1"] && origin.is_some_and(|origin| origin > t) || of(1) == ["started:1"];
+                    if !first || of(2) != ["started:2"] || of(500) != ["planned:500"] || !gain || !refused.is_empty() {
+                        failures.push(format!("{case}: {story:?}; refused {refused:?}; second origin {origin:?}, the first's {t}; its gain {gain}"));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("RM-46: {cases} interleavings; the first had begun in {begun}; {} failures", failures.len());
+    for failure in failures.iter().take(12) {
+        eprintln!("  {failure}");
+    }
+    assert!(failures.is_empty() && begun > 0);
+}
+
+/// RM-46, UR-26 (design review, 2027-01-01): the case of the above the plan alone cannot show. The device refused the finite start 9, whose bound still holds start 1 back in the plan, and uhd-rx, which holds no other, has
+/// given start 1 to the device. A plain `Stop` cuts start 9. Start 1's instant stays, so start 2 is a segment of its own: start 1 is stopped on the device, start 2 configured with its own gain, each Action answered as itself.
+#[test]
+fn rm_46_a_stopped_start_keeps_its_instant_behind_a_refused_one() {
+    let mut rig = Rig::off(vec![]);
+    *rig.spy.rx_apply_error.lock().unwrap() = Some(refusal());
+    rig.start(9, &[asks(), (ezsdr_radio::RX_SAMPLES, Value::from(40_000))], None);
+    rig.turn();
+    rig.control().gain(602, 10.0);
+    rig.start(1, &[asks()], None);
+    let first = rig.origin_of(1);
+    rig.turn();
+    assert!(rig.rx.poll_for_test(), "uhd-rx holds start 1");
+    rig.control().stop_one(500, 1);
+    rig.stop(501);
+    rig.control().gain(603, 20.0);
+    rig.start(2, &[asks()], None);
+    let second = rig.origin_of(2);
+    for _ in 0..3 {
+        if rig.rx.poll_for_test() {
+            break;
+        }
+        rig.turn();
+    }
+    rig.at(second + 1_000 * N);
+    rig.feed(samples(second, 0, 1_000));
+    let device: Vec<String> = rig.spy.log().into_iter().filter(|call| ["apply rx 0", "rx_start", "rx_stop"].iter().any(|name| call.starts_with(name))).collect();
+    eprintln!("start 1 at {first}, start 2 at {second}; answers {:?}; device {device:#?}", rig.story());
+    assert!(second > first, "start 2 begins behind start 1's instant");
+    assert_eq!(rig.story(), ["planned:9", "refusal:9", "planned:500", "not_started:1", "started:2"]);
+    assert!(device.iter().rfind(|call| call.starts_with("apply")).unwrap().contains("gain=20"), "start 2's own gain");
+    rig.judge(&[(9, Facts { planned: true, ..asked() }), (500, Facts { planned: true, ..asked() }), (1, stopped()), (2, taken())], &[(500, first), (2, second)], "behind a refused start");
+}
+
+/// RM-46, UR-26: taken before a loss, a `stop_rx` leaves what a plain `Stop` leaves; behind one it is refused by the loss's name, where a `Stop` is dropped, and no start is answered again. It asks, and is answered once.
+#[test]
+fn rm_46_a_loss_before_and_after_it() {
+    for begun in [false, true] {
+        for lost_first in [false, true] {
+            let told = [false, true].map(|one| {
+                let mut rig = Rig::off(vec![]);
+                rig.start(1, &[asks()], None);
+                if begun {
+                    deliver_first(&mut rig, 1, 0);
+                }
+                if lost_first {
+                    rig.core.device_lost(Some(0), "scripted");
+                }
+                if one {
+                    rig.control().stop_one(500, 1)
+                } else {
+                    rig.stop(500)
+                }
+                if !lost_first {
+                    rig.core.device_lost(Some(0), "scripted");
+                }
+                rig.turn();
+                rig.turn();
+                let refused: Vec<(u64, String)> = if lost_first && one { vec![(500, "UR-29: the device is lost".to_owned())] } else { vec![] };
+                assert_eq!(rig.reasons(), refused, "begun {begun}, lost first {lost_first}");
+                let (own, others): (Vec<String>, Vec<String>) = rig.story().into_iter().partition(|line| line.ends_with(":500"));
+                let answer: &[&str] = if !one {
+                    &[]
+                } else if lost_first {
+                    &["refusal:500", "refused:500"]
+                } else {
+                    &["planned:500"]
+                };
+                assert_eq!(own, answer, "begun {begun}, lost first {lost_first}");
+                others
+            });
+            let expected: &[&str] = if begun { &["started:1", "lost"] } else { &["lost", "uncertain:1"] };
+            assert_eq!(told, [expected, expected], "begun {begun}, lost first {lost_first}");
+        }
+    }
+}
+
+/// RM-46, UR-26: a stop whose plan cannot be made, at the end of the time range with more than one tick a sample, is refused by name, and the Run goes on.
+#[test]
+fn rm_46_a_planning_error_refuses_the_stop_and_the_run_goes_on() {
+    test_support::PACING.set(ezsdr_kernel::module_api::Pacing::Device);
+    let mut rig = Rig::off(vec![]);
+    rig.start(1, &[], None);
+    rig.at(i64::MAX - 1);
+    rig.control().stop_one(500, 1);
+    rig.control().stop_one(501, 99);
+    let reasons = rig.reasons();
+    assert!(matches!(&reasons[..], [(500, why)] if why.starts_with("UR-26: RM-25: ")), "{reasons:?}");
+    assert_eq!(rig.story(), ["refusal:500", "refused:500", "planned:501"]);
+}
+
+/// RM-46, UR-42 (code review, 2027-01-01): start 1's LO locks after the start's bound. A `stop_rx` of start 2 behind it, before that bound, once start 2 has taken effect or once it would have begun, leaves start 1 all it
+/// gets without it: the device's calls up to its end, every event and its row. One of start 1, past its origin, ends the wait as a plain `Stop` does, which ends it after the bound too.
+#[test]
+fn rm_46_a_stop_rx_ends_the_lo_wait_of_its_own_start_alone() {
+    let waiting = |samples: i64, after: i64, act: fn(&Booker)| {
+        let mut rig = Rig::off(vec![slow_lo(40)]);
+        rig.start(1, &[asks(), (ezsdr_radio::RX_SAMPLES, Value::from(samples))], None);
+        rig.start(2, &[], None);
+        let first = rig.origin_of(1);
+        let (booker, time, core, spy) = (rig.control(), rig.time.clone(), rig.core.clone(), rig.spy.clone());
+        let reached = once(&rig.core, "apply", move || {
+            time.advance_to(core.at(first + after)).unwrap();
+            spy.set_time(first + after);
+            act(&booker);
+        });
+        // Start 1's own turns: the one that configures and starts it, and the one that reads its late start.
+        rig.turn();
+        rig.turn();
+        assert!(reached.load(Ordering::SeqCst));
+        let events: Vec<_> = rig.events().iter().filter(|event| event.payload["action"] != 500).map(|event| format!("{} {}", event.kind.as_str(), event.payload)).collect();
+        let device = rig.spy.log();
+        rig.turn();
+        lock(&rig.core.streams).record(&rig.core);
+        let rows = lock(&rig.core.rec).written().into_iter().find(|(name, _)| *name == "segments").map_or_else(Vec::new, |(_, rows)| rows.as_array().unwrap().clone());
+        (device.contains(&format!("rx_start 0 {first}")), device, events, rows.into_iter().filter(|row| row["origin"]["ticks"] == first).collect::<Vec<_>>())
+    };
+    for (samples, after, act) in [(20_000, MS, (|booker| booker.stop_one(500, 1)) as fn(&Booker)), (20_000, MS, |booker| booker.stop(500)), (2_000, 5 * MS, |booker| booker.stop(500))] {
+        let (started, device, events, _) = waiting(samples, after, act);
+        assert!(!started, "the wait ended: {device:?}");
+        assert!(!events.iter().any(|event| event.starts_with(kinds::COMMAND_REJECTED)), "{events:?}");
+    }
+    for after in [MS, 2 * MS, 30 * MS] {
+        let alone = waiting(2_000, after, |_| {});
+        assert!(alone.0 && alone.2.iter().any(|event| event.starts_with(kinds::LATE_COMMAND)) && alone.3.len() == 1, "{alone:?}");
+        assert_eq!(waiting(2_000, after, |booker| booker.stop_one(500, 2)), alone, "start 2 stopped {after} ticks after start 1's origin");
     }
 }

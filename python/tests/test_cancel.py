@@ -10,6 +10,7 @@ import json
 import sys
 import unittest
 import unittest.mock
+import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -124,6 +125,57 @@ def session(script: Callable[[dict], dict], fill: Optional[bytes] = None, **kwar
     spec_ports = kwargs.pop("spec_ports", None)
     sdr = ezsdr.Session(Fake(script, fill), connected(**kwargs), bare=[("radio", "rx", 0)], **({} if spec_ports is None else {"session_spec": {"version": 1, "graph": {"components": {"sq": {"ports": spec_ports}}}}}))
     return sdr
+
+
+class StopReadsItsAnswer(unittest.TestCase):
+    """RM-46: ``stop(b)`` reads the radio's one answer out of what came with the ``submit`` and waits for nothing (RM-44, KC-21a)."""
+
+    @staticmethod
+    def told(action: int, outcome: str = "planned", ticks: Optional[int] = 50_000_000) -> dict:
+        return {"kind": ezsdr.session.START_RESULT, "payload": {"action": action, "outcome": outcome, **({} if ticks is None else {"at": at(ticks)})}}
+
+    @staticmethod
+    def radio(*events: dict, ends: Optional[Exception] = None) -> ezsdr.Session:
+        """A Session whose ``start()`` is Action 5 and whose ``stop(b)`` is Action 6, with ``events`` after it or ending the Run."""
+
+        def handler(request: dict) -> dict:
+            if request["op"] == "events":
+                return {"events": list(events)}
+            if request["op"] != "submit":
+                return Script()(request)
+            stop = request["action"]["verb"] == "stop_rx"
+            if stop and ends is not None:
+                raise ends
+            return {"entry": {"action": request["action"], "outcome": {"kind": "admitted", "dispatched": [6 if stop else 5], "at": at(0)}}, "refused": [], "now": at(0)}
+
+        return session(handler)
+
+    def test_rm_46_the_one_answer_among_others_is_read_without_a_wait(self) -> None:
+        for ticks, said in ((50_000_000, ["0.050000 s"]), (None, [])):
+            sdr = self.radio(self.told(4), self.told(6, ticks=ticks), self.told(5, "not_started", None))
+            self.assertEqual(sdr.rx.stop(sdr.rx.start(wait=False))["outcome"]["dispatched"], [6])
+            self.assertEqual(sdr._connection.ops(), ["submit", "submit", "events"])
+            with warnings.catch_warnings(record=True) as told:
+                warnings.simplefilter("always")
+                sdr.rx.start(wait=False)
+            self.assertEqual([said for w in told for said in str(w.message).split(" after ")[1].split(":")[:1]], said, "the instant the radio gave, or none")
+
+    def test_rm_46_a_missing_or_second_answer_is_an_error_and_nothing_is_waited_for(self) -> None:
+        for what, events, said in (("none", [], "nothing"), ("another's", [self.told(4), self.told(5, "started")], "nothing"), ("no such outcome", [self.told(6, "uncertain")], "uncertain"),
+                                    ("two", [self.told(6), self.told(6)], "planned and planned"), ("two that differ", [self.told(6), self.told(6, "refused", None)], "planned and refused")):
+            with self.subTest(what):
+                sdr = self.radio(*events)
+                b = sdr.rx.start(wait=False)
+                with self.assertRaisesRegex(ezsdr.Error, rf"^the stop was sent, but the radio answered {said}, not planned once: .*\(RM-46\)$"):
+                    sdr.rx.stop(b)
+                self.assertEqual(sdr._connection.ops(), ["submit", "submit", "events"])
+
+    def test_rm_46_a_run_that_ends_in_the_stop_says_so(self) -> None:
+        sdr = self.radio(ends=ezsdr.RunEnded("ended", "the Run is ending", {}))
+        b = sdr.rx.start(wait=False)
+        with self.assertRaisesRegex(ezsdr.RunEnded, "the Run is ending"):
+            sdr.rx.stop(b)
+        self.assertEqual(sdr._connection.ops(), ["submit", "submit"])
 
 
 def cancel_action(request: int = 5, output: str = "rec") -> dict:
@@ -292,7 +344,7 @@ class CancelMissed(unittest.TestCase):
         with self.assertRaises(ezsdr.CaptureGap) as raised:
             sdr.rx.result(handle, 0.001)
         self.assertEqual(raised.exception.artifact, partial)
-        self.assertIsNone(handle._timed_out, "the cancel did not end it")
+        self.assertIsNone(handle._ended, "the cancel did not end it")
         self.assertNotIn("read", sdr._connection.ops())
 
     def test_ea_17_the_cancels_own_answer_may_come_before_the_requests(self) -> None:
@@ -305,7 +357,7 @@ class CancelMissed(unittest.TestCase):
         handle = sdr.rx.request(100)
         with self.assertRaises(ezsdr.Rejected):
             sdr.rx.result(handle, 0.001)
-        self.assertIsNone(handle._timed_out)
+        self.assertIsNone(handle._ended)
         out = session(Script([rejected(5, "HD-11: cancelled by action 99"), rejected(6, NOT_QUEUED)])).output("rec")
         with self.assertRaises(ezsdr.Rejected):
             out.pieces(out.request(100), 0.001)
@@ -322,7 +374,7 @@ class CancelMissed(unittest.TestCase):
         handle = sdr.rx.request(100)
         with self.assertRaises(ezsdr.Rejected):
             sdr.rx.result(handle, 0.001)
-        self.assertIsNone(handle._timed_out)
+        self.assertIsNone(handle._ended)
 
 
 class Pieces(unittest.TestCase):

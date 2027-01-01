@@ -553,6 +553,38 @@ fn hw_67_stop_before_origin() {
 
 #[test]
 #[ignore = "needs a USRP: see plan/phase7/bench.md"]
+fn hw_168_start_behind_a_cancelled_one() {
+    // #168 (RM-46), bench row 13: does a receive start sent while a cancelled one's instant is still ahead begin exactly where it should? Receive only (no attenuator is needed), 1 GHz, 1, 10 and 100 MS/s,
+    // one and (with a board in slot B) two channels in one streamer, ten trials of each offset of `iii::BEHIND_OFFSETS_MS`: 300 trials, about 8 minutes a board (INFERRED). A trial of part (i) that does not pass fails
+    // the test and blocks the release of v4.0; one of part (ii) only keeps KL-75, and is counted in the summary line.
+    const TRIALS: usize = 10;
+    bounded(Wall::from_secs(1200), "hw_168_start_behind_a_cancelled_one", || {
+        let device = raw();
+        let two = device.set_subdev_spec(Dir::Rx, "A:0 B:0").is_ok() && device.channels(Dir::Rx).unwrap() >= 2;
+        if !two {
+            println!("N168: no second receive channel: the two-channel cells are not run");
+        }
+        let mut failed = std::collections::BTreeMap::from([("(i)", 0), ("(ii)", 0)]);
+        for channels in [&[0][..], &[0, 1][..]].into_iter().take(if two { 2 } else { 1 }) {
+            for rate in [1e6, 10e6, 100e6] {
+                device.close_streams();
+                common::raw::raw_rx_on(&*device, channels, rate, 1e9);
+                for trial in 0..TRIALS {
+                    for (part, offset_ms) in iii::BEHIND_OFFSETS_MS {
+                        let outcome = iii::behind_cancelled_verdict(&iii::behind_cancelled_trial(&*device, rate, offset_ms * common::raw::TICKS_PER_MS));
+                        print_verdict(&format!("n168 {part} {} channel(s) {} MS/s {offset_ms} ms trial {trial}", channels.len(), rate / 1e6), &outcome);
+                        *failed.get_mut(part).unwrap() += usize::from(!matches!(outcome, Verdict::Pass(_)));
+                    }
+                }
+            }
+        }
+        println!("N168 part (i): {} trial(s) did not pass; part (ii): {} did not pass (0: ask the owner whether to lift KL-75)", failed["(i)"], failed["(ii)"]);
+        assert_eq!(failed["(i)"], 0, "n168 part (i): repair before the release (their VERDICT lines say how)");
+    });
+}
+
+#[test]
+#[ignore = "needs a USRP: see plan/phase7/bench.md"]
 fn hw_b8_raw_timed_tune_phase() {
     // The boards can do better than the declared `random` (RM-9, KL-32): after the LOs have been
     // elsewhere, is the loop's phase the same when both return by a timed tune, and random

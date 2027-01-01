@@ -97,6 +97,12 @@ pub struct Counts {
     pub refused: u64,
     /// Starts refused because the stream was streaming.
     pub streaming: u64,
+    /// `stop_rx`s refused because the segment had reached its scheduled end, and those that ended one: before its first sample, and after.
+    pub ran_out: u64,
+    /// As above, before its first sample.
+    pub stopped_before: u64,
+    /// As above, after its first sample.
+    pub stopped_running: u64,
     /// Overruns at the instant a segment began (it records at `f`: `o <= f < c`, MR-21).
     pub begin_at_fault: u64,
     /// Overruns at the instant a segment was cut (it does not record at `f`).
@@ -178,6 +184,8 @@ struct Run<'a> {
     channels: i64,
     linked: &'a [bool],
     lines: Vec<RefLine>,
+    /// Each stream's `start_rx`s as sent, `None` for one the radio refused.
+    starts: Vec<Vec<Option<u64>>>,
     segs: BTreeMap<u64, Seg>,
     seq: u64,
     counts: Counts,
@@ -326,7 +334,7 @@ impl Run<'_> {
 
     fn book(&mut self, t: i64, ops: &[(u8, Op)]) {
         let streams = self.lines.len();
-        let stops = ops.iter().any(|(_, op)| matches!(op, Op::Stop { .. }));
+        let stops = ops.iter().any(|(_, op)| matches!(op, Op::Stop { .. } | Op::StopStart { .. }));
         if stops {
             self.release(t);
         }
@@ -340,7 +348,19 @@ impl Run<'_> {
                         self.seq += 1;
                     }
                 }
+                // RM-46: the one it names, a start the radio refused or never had being no reason to refuse; a stream that is not read records nothing.
+                Op::StopStart { back } => {
+                    let Some(by) = self.starts[k].iter().rev().nth(back as usize).copied().flatten() else { continue };
+                    let was = self.lines[k].plan();
+                    if !self.lines[k].stop_start(by, self.seq, t) {
+                        self.counts.ran_out += u64::from(self.linked[k]);
+                    } else if was != self.lines[k].plan() {
+                        *(if was.iter().any(|segment| segment.by == Some(by) && segment.origin >= t) { &mut self.counts.stopped_before } else { &mut self.counts.stopped_running }) += 1;
+                    }
+                    self.seq += 1;
+                }
                 Op::StartRx { at, samples } => {
+                    self.starts[k].push(None);
                     // The start's parameters: `samples` is required and a multiple of the record's alignment (2).
                     let Some(n) = samples.filter(|n| *n >= 1 && n % 2 == 0) else {
                         self.counts.refused += 1;
@@ -353,6 +373,7 @@ impl Run<'_> {
                     let ready = if self.linked[k] { self.ready(k, t) } else { t };
                     let outcome = self.lines[k].start(self.seq, ready, t, at.map(|offset| t + offset), Some(n));
                     if outcome.booked {
+                        *self.starts[k].last_mut().expect("sent") = Some(self.seq);
                         if self.linked[k] {
                             self.segs.insert(self.seq, Seg { stream: k, n, kf: None });
                         } else {
@@ -435,6 +456,7 @@ pub fn expect(sequence: &ReplaySequence, terms: &ReplayTerms, channels: i64, ste
         channels,
         linked: &sequence.linked,
         lines: (0..streams).map(|_| RefLine::off(terms.stream)).collect(),
+        starts: vec![Vec::new(); streams],
         segs: BTreeMap::new(),
         seq: faults.len() as u64,
         counts: Counts::default(),

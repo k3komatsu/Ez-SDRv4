@@ -437,12 +437,12 @@ impl Control {
         }
     }
 
-    /// Books one Action; a start that asked and is still only received after its arm was refused (RM-44).
+    /// Books one Action; a start or a `stop_rx` that asked and is still only received after its arm was refused (RM-44, RM-46).
     pub(super) fn book(&mut self, mut dispatched: Dispatched) {
         let id = dispatched.id;
         let (params, kind) = match &mut dispatched.action {
             Action::TxBurst { metadata, .. } => (Some(metadata), "tx_burst"),
-            Action::Command { ns, verb, params, .. } if ezsdr_radio::is_start_rx(ns, verb) => (Some(params), "command"),
+            Action::Command { ns, verb, params, .. } if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => (Some(params), "command"),
             _ => (None, ""),
         };
         let mut asks = false;
@@ -638,6 +638,30 @@ impl Control {
                 self.core.release_streams(streams);
                 if let Some((outcome, at)) = planned {
                     self.core.tell(None, id, outcome, at);
+                }
+            }
+            // RM-46: `stop_rx` ends the segment of one `start_rx` at its receipt, and no other.
+            Action::Command { ns, verb, params, at, .. } if ezsdr_radio::is_stop_rx(&ns, &verb) && matches!(addressed, Addressed::Stream { direction: Direction::Rx, .. }) => {
+                let Addressed::Stream { k, .. } = addressed else { unreachable!("the guard names a receive stream") };
+                let start = match ezsdr_radio::stop_rx_start(&params, at.is_some() && !untimed) {
+                    Ok(start) => start,
+                    Err(why) => return self.core.command_rejected(Some(id), "command", &format!("UR-26: {why}")),
+                };
+                let mut streams = lock(&self.core.streams);
+                if streams.lost_at.is_some() {
+                    drop(streams);
+                    return self.core.command_rejected(Some(id), "command", LOST);
+                }
+                let now = self.core.now();
+                super::replay::rx::release(&self.core, &mut streams, now);
+                let stop = Item { e: now, seq: streams.next_seq(), ready: now, delivered: None, refused: false, kind: Kind::Stop };
+                let ended = streams.stop_start(&self.core, stream_key(Dir::Rx, k), start, stop);
+                let outcome = if matches!(ended, Ok((true, _))) { streams.asked.plan(id) } else { None };
+                self.core.release_streams(streams);
+                match ended {
+                    Ok((true, at)) => self.core.tell(None, id, outcome, at),
+                    Ok((false, _)) => self.core.command_rejected(Some(id), "command", &format!("UR-26: {}", ezsdr_radio::RAN_TO_ITS_END)),
+                    Err(error) => self.core.command_rejected(Some(id), "command", &format!("UR-26: RM-25: {error}")),
                 }
             }
             Action::Command { .. } => self.core.command_rejected(Some(id), "command", "UR-26: not supported by this Provider"),

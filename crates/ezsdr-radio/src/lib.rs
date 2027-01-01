@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use ezsdr_kernel::binding::{AdmissionCheck, AdmissionCheckRegistry, CheckStage, Violation};
-use ezsdr_kernel::event::{EventKind, Severity};
+use ezsdr_kernel::event::{ActionId, EventKind, Severity};
 use ezsdr_kernel::module_api::{CompileRule, ModuleError, ModuleRegistry, UpdateClass, VerbDecl, Version, VocabularyDescriptor};
 use ezsdr_kernel::policy::{EventKindDecl, EventKindRegistry, Reaction};
 use ezsdr_kernel::spec::{CoercionPolicy, Ident, Key, KeyDecl, Namespace, Scalar, Value, ValueKind, close};
@@ -47,6 +47,28 @@ pub fn is_start_rx(ns: &Namespace, verb: &Ident) -> bool {
 /// The one parameter a `start_rx` may carry: the sample a finite receive segment it
 /// begins ends at (RM-12, RM-16).
 pub const RX_SAMPLES: &str = "radio.rx.samples";
+
+/// The verb that ends the segment of one `start_rx` and no other: a `Command` on the same `<device>/rx/s<k>` with only `radio.rx.start_action` (RM-46).
+pub const STOP_RX: &str = "stop_rx";
+/// Whether a `Command` is `radio.stop_rx` (RM-46).
+pub fn is_stop_rx(ns: &Namespace, verb: &Ident) -> bool {
+    ns == radio_namespace() && verb.as_str() == STOP_RX
+}
+/// The one parameter of a `stop_rx`: the Action id of the `start_rx` whose segment it ends (RM-46).
+pub const RX_START_ACTION: &str = "radio.rx.start_action";
+/// RM-46: the refusal of a `stop_rx` whose segment reached its scheduled end.
+pub const RAN_TO_ITS_END: &str = "nothing of this start is left to stop: its segment reached its scheduled end (RM-46)";
+
+/// RM-46: the `start_rx` a `stop_rx` names. `timed` says it carries an `at` of its own (RS-19).
+pub fn stop_rx_start(params: &BTreeMap<Key, Value>, timed: bool) -> Result<ActionId, String> {
+    if timed {
+        return Err("stop_rx acts when it is received: send it without an `at` (RM-46)".to_owned());
+    }
+    match params.iter().next() {
+        Some((key, Value::Scalar(Scalar::Int(n)))) if params.len() == 1 && key.as_str() == RX_START_ACTION && *n >= 0 => Ok(ActionId(*n as u64)),
+        _ => Err(format!("stop_rx takes one param, {RX_START_ACTION}, the Action id of the start_rx to stop (RM-46)")),
+    }
+}
 
 /// The member of a receive clock's `radio` annotation that lists its channels' frequencies (RM-45).
 const FREQUENCY_HZ: &str = "frequency_hz";
@@ -318,6 +340,7 @@ pub fn vocabulary() -> VocabularyDescriptor {
         VerbDecl::new(Ident::parse("start_repeat").expect("a valid Session verb"), CompileRule::TxBurst { repeat: true, late_policy: LatePolicy::SendAsapAndFlag }),
         VerbDecl::new(Ident::parse("send").expect("a valid Session verb"), CompileRule::TxBurst { repeat: false, late_policy: LatePolicy::DropAndFlag }),
         VerbDecl::new(Ident::parse(START_RX).expect("a valid Session verb"), CompileRule::Command {}),
+        VerbDecl::new(Ident::parse(STOP_RX).expect("a valid Session verb"), CompileRule::Command {}),
     ];
     vocabulary.checks = vec![rf_envelope_namespace().clone()];
     vocabulary

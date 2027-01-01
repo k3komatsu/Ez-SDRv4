@@ -3175,3 +3175,234 @@ fn rm_40_the_record_behind_one_that_never_began_is_whole() {
     }
     assert!(wrong.is_empty());
 }
+
+impl Own {
+    fn stop_one_fn(&self, k: usize, start: u64) -> impl Fn() + Send + Sync + 'static {
+        let (control, node) = (self.control.clone(), self.core.stream_node(Dir::Rx, k));
+        let params = BTreeMap::from([(Key::parse(ezsdr_radio::RX_START_ACTION).unwrap(), Value::from(start as i64)), (Key::parse("radio.report_start").unwrap(), Value::from(true))]);
+        let action = Action::Command { target: target_of(&node), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse(ezsdr_radio::STOP_RX).unwrap(), params, at: None };
+        move || control.lock().unwrap().book(Dispatched::new(ActionId(700), action.clone(), Some(node.clone())))
+    }
+
+    fn stop_one(&mut self, k: usize, start: u64) {
+        self.stop_one_fn(k, start)();
+    }
+}
+
+/// RM-46, UR-17 (design review, 2027-01-01): a record is stopped before every taking of the streams' lock of the turn that configures it, sizes its ports' records and commands their radios, whether its start has taken
+/// effect (untimed) or not (100 ms ahead), with one channel or two: nothing is refused, no record of no sample is asked of a port, the stop is answered once, and the record booked next is whole.
+#[test]
+fn rm_46_a_record_stopped_before_every_lock_of_the_turn_that_begins_it() {
+    let (mut failures, mut cases, mut commanded) = (Vec::new(), 0, 0);
+    for (channels, ahead) in [(1, None), (1, Some(100 * MS)), (2, None), (2, Some(100 * MS))] {
+        for n in 0.. {
+            let mut o = own(channels, 1, 0, vec![]);
+            let first = o.start(0, 20_000, ahead);
+            let (stop, hit) = (o.stop_one_fn(0, first), Arc::new(AtomicBool::new(false)));
+            let flag = hit.clone();
+            let act = move || {
+                flag.store(true, Ordering::SeqCst);
+                stop();
+            };
+            super::super::starts_tests::before_lock(o.core.clone(), n, Box::new(act));
+            o.pass();
+            if !hit.load(Ordering::SeqCst) {
+                break;
+            }
+            cases += 1;
+            commanded += o.count("replay_rx_start");
+            o.start(0, 10_000, None);
+            let origin = o.origin(0);
+            let until = o.dev() + 1_000 * MS;
+            while o.dev() < until && !(o.states()[0] == "idle" && o.stat("rx_record_samples") > 0) {
+                o.pass();
+                o.at(o.dev() + MS / 10);
+            }
+            let last = o.of("replay_rx_start").last().map(|line| field(line, "at="));
+            let empty = o.of("replay_record").iter().filter(|line| line.ends_with("bytes=0")).count();
+            let answers = o.events(kinds::START_RESULT).len();
+            if !o.refusals().is_empty() || empty > 0 || answers != 1 || o.stat("rx_record_samples") != 10_000 || last != Some(origin) {
+                failures.push(format!(
+                    "{channels} channel(s), {ahead:?} ahead, lock {n}: refusals {:?}; records of 0 bytes {empty}; answers {answers}; recorded {} of 10000",
+                    o.refusals(),
+                    o.stat("rx_record_samples")
+                ));
+            }
+        }
+    }
+    eprintln!("RM-46: {cases} stops inside the turn that begins the record, {commanded} after its radio's command; {} wrong", failures.len());
+    for failure in &failures {
+        eprintln!("  {failure}");
+    }
+    assert!(failures.is_empty() && cases > 10 && commanded > 0);
+}
+
+/// RM-46, RM-40: a booked record is stopped and another booked at once, at many instants of what the owner does for the first, at the highest and the lowest rate and at two where the sweep is about as long as the
+/// lead: the second begins one packet, 3 ms and the lead behind the first's instant, is recorded whole, and nothing else is.
+#[test]
+fn rm_46_a_record_stopped_and_another_booked() {
+    let mut failures = Vec::new();
+    let mut cases = 0;
+    for n in [200, 700, 800, 2_040] {
+        for (what, ahead) in [("its instant", Some(0)), ("20 ms before it", Some(-20 * MS)), ("no instant", None)] {
+            for passes in [0usize, 1, 2, 3, 5, 10, 50, 300, 700, 800, 850, 900, 950, 980, 995, 999] {
+                let len = if n == 200 { 20_000 } else { 4_000 };
+                let mut o = own_rate(1, 1, 0, vec![], n);
+                let first = o.start(0, len, Some(100 * MS));
+                let t = o.origin(0);
+                for _ in 0..passes {
+                    o.pass();
+                    o.at(o.dev() + MS / 10);
+                }
+                let (state, left) = (o.states()[0], t - o.core.now());
+                o.stop_one(0, first);
+                let asked = ahead.map(|ahead| t + ahead - o.core.now());
+                o.start(0, len / 2, asked);
+                let origin = o.origin(0);
+                let until = o.dev() + 3_000 * MS;
+                while o.dev() < until && !(o.states()[0] == "idle" && o.stat("rx_record_samples") > 0) {
+                    o.pass();
+                    o.at(o.dev() + MS / 10);
+                }
+                cases += 1;
+                let last = o.of("replay_rx_start").last().map(|line| field(line, "at="));
+                let behind = (o.w() + 10 * MS + n - 1) / n * n;
+                if !(o.stat("rx_record_samples") == (len / 2) as i64 && last == Some(origin) && o.refusals().is_empty() && origin == t + behind) {
+                    failures.push(format!(
+                        "{n} ticks a sample, {what}, stopped {:.1} ms before the first's instant ({state}): the second at {:+.1} ms from it; recorded {} of {}; late {}; refusals {:?}",
+                        left as f64 / MS as f64,
+                        (origin - t) as f64 / MS as f64,
+                        o.stat("rx_record_samples"),
+                        len / 2,
+                        o.events(kinds::LATE_COMMAND).len(),
+                        o.refusals()
+                    ));
+                }
+            }
+        }
+    }
+    eprintln!("RM-46: {cases} records stopped and replaced; {} not whole", failures.len());
+    for failure in &failures {
+        eprintln!("  {failure}");
+    }
+    assert!(failures.is_empty());
+}
+
+/// RM-46, RM-40: of three records booked one behind the other, the second is stopped at many instants: the first is whole, the third is whole at the origin it had, and of the second there is what
+/// it had recorded by then; once it is recorded to its end it is refused.
+#[test]
+fn rm_46_the_record_behind_a_stopped_one_keeps_its_origin() {
+    let (mut before_it, mut running, mut ran_out) = (0, 0, 0);
+    for passes in (0..1_200).step_by(40) {
+        let mut o = own_rate(1, 1, 0, vec![], 200);
+        let ids: Vec<u64> = (0..3).map(|_| o.start(0, 20_000, None)).collect();
+        let origins: Vec<i64> = lock(&o.core.streams).line(stream_key(Dir::Rx, 0)).unwrap().plan.iter().map(|segment| segment.origin).collect();
+        for _ in 0..passes {
+            o.pass();
+            o.at(o.dev() + MS / 10);
+        }
+        let (at, origin) = (o.core.now(), origins[1]);
+        o.stop_one(0, ids[1]);
+        let until = o.dev() + 3_000 * MS;
+        while o.dev() < until && !(o.states()[0] == "idle" && o.core.now() > origins[2] + 20_000 * 200) {
+            o.pass();
+            o.at(o.dev() + MS / 10);
+        }
+        let end = origin + 20_000 * 200;
+        let recorded: i64 = if at <= origin {
+            0
+        } else if at < end {
+            (at - origin + 199) / 200
+        } else {
+            20_000
+        };
+        *(if at <= origin {
+            &mut before_it
+        } else if at < end {
+            &mut running
+        } else {
+            &mut ran_out
+        }) += 1;
+        let begun: Vec<i64> = o.of("replay_rx_start").iter().map(|line| field(line, "at=")).collect();
+        let armed = begun.contains(&origins[0]) && begun.contains(&origins[2]);
+        let refused = o.refusals().iter().any(|(_, reason)| reason.contains(ezsdr_radio::RAN_TO_ITS_END));
+        let what = format!("stopped after {passes} passes, {} ticks from the second's origin: {begun:?} {:?}", at - origin, o.refusals());
+        assert!(armed && refused == (at >= end) && o.refusals().len() == usize::from(refused), "{what}");
+        // A cut keeps whole DRAM words (two samples).
+        assert!((o.stat("rx_record_samples") - 40_000 - recorded).abs() <= 2, "{what}: recorded {} of {}", o.stat("rx_record_samples"), 40_000 + recorded);
+    }
+    assert!(before_it > 3 && running > 3 && ran_out > 3, "{before_it} {running} {ran_out}");
+}
+
+/// RM-46, RM-25: of two records booked one behind the other, the second is stopped, a plain `Stop` cuts the first and a third is booked at once: the third is recorded whole, no earlier than the
+/// second's instant, and of the other two there is what they had recorded by then.
+#[test]
+fn rm_46_a_record_stopped_then_a_plain_stop_and_a_start() {
+    let (mut before_it, mut begun) = (0, 0);
+    for passes in (0..1_000).step_by(20) {
+        let mut o = own_rate(1, 1, 0, vec![], 200);
+        o.start(0, 20_000, None);
+        let second = o.start(0, 20_000, None);
+        let planned = |o: &Own| lock(&o.core.streams).line(stream_key(Dir::Rx, 0)).unwrap().plan.iter().map(|segment| segment.origin).collect::<Vec<i64>>();
+        let old = planned(&o);
+        for _ in 0..passes {
+            o.pass();
+            o.at(o.dev() + MS / 10);
+        }
+        let at = o.core.now();
+        o.stop_one(0, second);
+        o.stop_fn(0)();
+        o.start(0, 10_000, None);
+        let origin = *planned(&o).last().unwrap();
+        while o.dev() < at + 3_000 * MS && !(o.states()[0] == "idle" && o.core.now() > origin + 10_000 * 200) {
+            o.pass();
+            o.at(o.dev() + MS / 10);
+        }
+        let recorded: i64 = old.iter().map(|from| ((at - from + 199) / 200).clamp(0, 20_000)).sum();
+        *(if at <= old[1] { &mut before_it } else { &mut begun }) += 1;
+        let last = o.of("replay_rx_start").last().map(|line| field(line, "at="));
+        let what = format!("stopped after {passes} passes, {} ticks from the second's origin; the third {} from it; recorded {}", at - old[1], origin - old[1], o.stat("rx_record_samples"));
+        assert!(origin >= old[1] && last == Some(origin) && (o.stat("rx_record_samples") - 10_000 - recorded).abs() <= 4, "{what}, not {}", 10_000 + recorded);
+        assert!(o.refusals().iter().all(|(_, reason)| reason.contains(ezsdr_radio::RAN_TO_ITS_END)) && o.refusals().len() == usize::from(at >= old[1] + 20_000 * 200), "{what}: {:?}", o.refusals());
+    }
+    assert!(before_it > 5 && begun > 5, "{before_it} {begun}");
+}
+
+/// RM-46, UR-42 (code review, 2027-01-01): `rm_46_a_stop_rx_ends_the_lo_wait_of_its_own_start_alone` on a Replay radio: the LO of the first of two records locks after the record's bound. A `stop_rx` of the second leaves
+/// the first all it gets without it; one of the first, past its origin, ends the wait as a plain `Stop` does.
+#[test]
+fn rm_46_a_stop_rx_ends_the_lo_wait_of_its_own_record_alone() {
+    let defaults = own(1, 1, 0, vec![]).core.description.defaults();
+    let Some(Value::Scalar(ezsdr_kernel::spec::Scalar::Num(hz))) = defaults.get(&Key::parse("radio.rx.c0.frequency_hz").unwrap()) else { panic!("a frequency") };
+    // `stop`: nothing, a plain `Stop`, or the record a `stop_rx` names.
+    let waiting = |samples: u64, after: i64, stop: Option<Option<usize>>| {
+        let mut o = own(1, 1, 0, vec![FakeFault::LoUnlocked { dir: Dir::Rx, chan: 0, hz: hz.get(), reads: 40 }]);
+        let ids = [o.start(0, samples, None), o.start(0, 10_000, None)];
+        let act: Box<dyn Fn() + Send> = match stop {
+            None => Box::new(|| {}),
+            Some(None) => Box::new(o.stop_fn(0)),
+            Some(Some(k)) => Box::new(o.stop_one_fn(0, ids[k])),
+        };
+        let (origin, core, time, fake) = (o.origin(0), o.core.clone(), o.rig._time.clone(), o.fake.clone());
+        o.spy.on_call_after("apply", 0, move || {
+            go(&core, &time, &fake, origin + after);
+            act();
+        });
+        // Until the port is swept behind the first record: the second has not begun.
+        o.finish();
+        o.events(kinds::LATE_COMMAND);
+        let events: Vec<_> = o.seen.borrow().iter().filter(|event| event.payload["action"] != 700).map(|event| format!("{} {}", event.kind.as_str(), event.payload)).collect();
+        let rows: Vec<_> = segment_ends(&o).into_iter().filter(|(_, end)| *end == origin + samples as i64 * 200).collect();
+        (o.lines(), events, rows)
+    };
+    for (samples, after, stop) in [(20_000, MS, Some(0)), (20_000, MS, None), (2_000, 5 * MS, None)] {
+        let (lines, events, _) = waiting(samples, after, Some(stop));
+        assert!(!lines.iter().any(|line| line.ends_with(&format!("bytes={}", 4 * samples))), "the wait ended: {lines:?}");
+        assert!(!events.iter().any(|event| event.starts_with(kinds::COMMAND_REJECTED)), "{events:?}");
+    }
+    for after in [MS, 2 * MS, 5 * MS] {
+        let alone = waiting(2_000, after, None);
+        assert!(alone.1.iter().any(|event| event.starts_with(kinds::LATE_COMMAND)) && alone.2.len() == 1, "{alone:?}");
+        assert_eq!(waiting(2_000, after, Some(Some(1))), alone, "the second stopped {after} ticks after the first's origin");
+    }
+}

@@ -5304,6 +5304,296 @@ fn rp_c1_parity_every_booking_adds_the_preparation_term_alike() {
     }
 }
 
+// ---------------------------------------------------------------- RM-46: one start stopped by its Action id
+
+/// `stop_rx` of `rx/s0`, naming the start with Action id `start` (these rigs count the Actions they push from 1).
+fn stop_rx(start: i64) -> Action {
+    Action::Command {
+        target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() },
+        ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+        verb: Ident::parse("stop_rx").unwrap(),
+        params: BTreeMap::from([(key(ezsdr_radio::RX_START_ACTION), Value::from(start))]),
+        at: None,
+    }
+}
+
+/// The same, asking where that start stood with `question` (RM-44).
+fn asking_stop_rx(start: i64, question: Value) -> Action {
+    let Action::Command { target, ns, verb, mut params, at } = stop_rx(start) else { unreachable!() };
+    params.insert(key("radio.report_start"), question);
+    Action::Command { target, ns, verb, params, at }
+}
+
+/// Each refusal and each answer of `events` with the Action it names; an answer with its instant in ticks from `t0`.
+fn told_by_action(events: &[Event], t0: i64) -> Vec<(u64, String, Option<i64>)> {
+    let told = |event: &Event| match event.kind.as_str() {
+        ezsdr_radio::kinds::COMMAND_REJECTED => Some("refusal".to_owned()),
+        ezsdr_radio::kinds::START_RESULT => event.payload["outcome"].as_str().map(str::to_owned),
+        _ => None,
+    };
+    events.iter().filter_map(|event| Some((event.payload["action"].as_u64()?, told(event)?, event.payload["at"]["ticks"].as_i64().map(|at| at - t0)))).collect()
+}
+
+#[test]
+fn rm_46_a_stop_that_asks_is_told_where_its_start_stood() {
+    // Action 2 receives 20 000 samples from 26 ms; Action 3, without `samples`, stands behind them at 61 ms, which nobody was told. A `stop_rx` that asks is answered `planned` with that instant; a second one, and one that names
+    // no start, with none. Of a start that runs it is its first sample's. One that is refused is answered `refused`; a question that is no Bool is refused and not answered. Action 12, without `samples`, is stopped while it runs.
+    let yes = || Value::from(true);
+    let mut pair = rx_stopped_pair();
+    rx_submit(&mut pair, 12, vec![start_rx_samples(Some(20_000)), start_rx_samples(None)]);
+    rx_submit(&mut pair, 20, vec![asking_stop_rx(3, yes()), asking_stop_rx(3, yes()), asking_stop_rx(77, yes()), start_rx_samples(Some(10_000))]);
+    rx_submit(&mut pair, 30, vec![asking_stop_rx(2, yes()), asking_stop_rx(2, Value::from(1i64))]);
+    rx_submit(&mut pair, 90, vec![asking_stop_rx(7, yes()), stop_rx(7)]);
+    rx_submit(&mut pair, 99, vec![start_rx_samples(None)]);
+    rx_submit(&mut pair, 130, vec![asking_stop_rx(12, yes())]);
+    let (mock, uhd) = rx_run_out(pair, 160);
+    let answer = |action, outcome: &str, at: Option<i64>| (action, outcome.to_owned(), at.map(ms));
+    let expected = [
+        answer(4, "planned", Some(61)),
+        answer(5, "planned", None),
+        answer(6, "planned", None),
+        answer(8, "planned", Some(26)),
+        answer(9, "refusal", None),
+        answer(10, "refusal", None),
+        answer(10, "refused", None),
+        answer(11, "refusal", None),
+        answer(13, "planned", Some(110)),
+    ];
+    for run in [&mock, &uhd] {
+        assert_eq!(told_by_action(&run.events, run.t0), expected, "{}", run.namespace);
+        assert_eq!(run.segments(0), [(0, Some(ms(11))), (ms(26), Some(ms(31))), (ms(76), Some(ms(86))), (ms(110), Some(ms(131)))], "{}", run.namespace);
+    }
+}
+
+#[test]
+fn rm_46_a_stopped_start_is_alike_on_both_providers() {
+    // Three starts of 20 000 samples queued behind a Stop received at 11 ms (Action 1): origins 26, 61 and 96 ms. The second (Action 3) is stopped before it begins, while it runs and after its end, twice, and once
+    // more when all is over and no line holds it; a fourth is booked. Host path: the origins and ends, the samples and the refusals are equal. (The UHD rig takes an Action up to half a microsecond before the Mock's, so none falls on the end, 81 ms.)
+    for at in [20, 40, 59, 60, 70, 79, 81, 85] {
+        let mut pair = rx_stopped_pair();
+        rx_submit(&mut pair, 12, vec![start_rx_samples(Some(20_000)), start_rx_samples(Some(20_000)), start_rx_samples(Some(20_000))]);
+        rx_submit(&mut pair, at, vec![stop_rx(3)]);
+        rx_submit(&mut pair, at + 2, vec![stop_rx(3), start_rx_samples(Some(1_000))]);
+        rx_submit(&mut pair, 150, vec![stop_rx(3)]);
+        let (mock, uhd) = rx_run_out(pair, 200);
+        let rows = mock.segments(0);
+        assert_eq!(rows, uhd.segments(0), "stopped at {at} ms");
+        let cut = ms(at + 1);
+        let second = if cut <= ms(61) { vec![] } else { vec![(ms(61), Some(cut.min(ms(81))))] };
+        let expected: Vec<_> = [(0, Some(ms(11))), (ms(26), Some(ms(46)))].into_iter().chain(second).chain([(ms(96), Some(ms(116))), (ms(131), Some(ms(132)))]).collect();
+        assert_eq!(rows, expected, "stopped at {at} ms");
+        let refused = if cut < ms(81) { vec![] } else { vec![ezsdr_radio::RAN_TO_ITS_END; 3] };
+        for run in [&mock, &uhd] {
+            let told: Vec<String> = rejected_reasons(&run.events).iter().map(|reason| reason.split_once(": ").expect("a prefix").1.to_owned()).collect();
+            assert_eq!(told, refused, "stopped at {at} ms: {}", run.namespace);
+        }
+        let samples = |run: &RxRun| shape(&run.blocks).iter().map(|block| i64::from(block.1)).sum::<i64>();
+        assert_eq!(samples(&mock), samples(&uhd), "stopped at {at} ms");
+    }
+}
+
+#[test]
+fn rm_46_a_stop_leaves_the_other_host_stream_alone() {
+    // Two receive streams of one radio, each stopped at 11 ms and given two starts of 20 000 samples, origins 26 and 61 ms. The second of `rx/s0` (Action 4) is stopped before it begins or while it runs; named on `rx/s1`, whose
+    // start it is not, it ends nothing. The other stream's segments and blocks are whole, and equal on both Providers.
+    for at in [30, 70] {
+        let selector = selector(&["0:A:ubx:0", "0:B:ubx:0"], &[]);
+        let streams = [("radio.rx.c0.stream", eq(Scalar::from(0i64))), ("radio.rx.c1.stream", eq(Scalar::from(1i64)))];
+        let mut pair = Started::build(selector, &streams, &["rx0", "rx1"], FakeConfig { rx_packet: Some(1_996), ..FakeConfig::default() }, BTreeMap::new(), BTreeMap::new(), None, false);
+        let on = |k: usize, action: Action| {
+            let Action::Command { ns, verb, params, at, .. } = action else { unreachable!() };
+            Action::Command { target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: format!("rx/s{k}") }, ns, verb, params, at }
+        };
+        rx_submit(&mut pair, 10, [0, 1].map(|k| Action::Stop { target: Some(Target::Resource { resource: Ident::parse("radio").unwrap(), path: format!("rx/s{k}") }) }).to_vec());
+        rx_submit(&mut pair, 12, vec![start_rx_samples(Some(20_000)), start_rx_samples(Some(20_000)), on(1, start_rx_samples(Some(20_000))), on(1, start_rx_samples(Some(20_000)))]);
+        rx_submit(&mut pair, at, vec![on(1, asking_stop_rx(4, Value::from(true))), asking_stop_rx(4, Value::from(true))]);
+        pair.to(120);
+        pair.uhd.settle(Wall::from_millis(20));
+        let blocks =
+            [&pair.mock.rx_links, &pair.uhd.rx_links].map(|links| links.iter().map(|link| link.take_blocks().iter().map(|block| i64::from(block.header().len)).sum::<i64>()).collect::<Vec<_>>());
+        let told = [told_by_action(&pair.mock.events(), pair.t0), told_by_action(&pair.uhd.events(), pair.uhd_t0)];
+        let (mock, uhd) = (pair.mock.finish_in_place(), pair.uhd.finish_in_place());
+        let ran = if at == 30 { vec![] } else { vec![(ms(61), Some(ms(71)))] };
+        let expected = [[(0, Some(ms(11))), (ms(26), Some(ms(46)))].into_iter().chain(ran).collect::<Vec<_>>(), vec![(0, Some(ms(11))), (ms(26), Some(ms(46))), (ms(61), Some(ms(81)))]];
+        for (side, (instance, namespace, t0)) in [(&mock, "ezsdr.radio.mock.segments", pair.t0), (&uhd, "ezsdr.radio.uhd.segments", pair.uhd_t0)].into_iter().enumerate() {
+            let rows = [0, 1].map(|stream| {
+                segment_rows(instance, namespace, t0).iter().filter(|row| row.0 == "rx" && row.1 == stream).map(|row| (row.3, segment_end(instance, namespace, t0, stream, row.3))).collect::<Vec<_>>()
+            });
+            assert_eq!(rows, expected, "{namespace}, stopped at {at} ms");
+            assert_eq!(told[side], [(7, "planned".to_owned(), None), (8, "planned".to_owned(), Some(ms(61)))], "{namespace}, stopped at {at} ms");
+        }
+        assert_eq!(blocks[0], blocks[1], "the samples of each stream, stopped at {at} ms");
+        assert_eq!(blocks[0][1], 51_000, "all of the other stream's, stopped at {at} ms");
+    }
+}
+
+#[test]
+fn rm_46_the_refusals_are_alike() {
+    // A `stop_rx` with another param set, an id that is none, or an `at` is refused with one text on both Providers, one on the device's node or a transmit stream by name; one that names no start of the stream is taken and says
+    // nothing. None changes the start booked meanwhile (Action 2, 10 000 samples from 26 ms).
+    let command = |path: &str, params: &[(&str, Value)], at: Option<i64>| {
+        let (path, params) = (path.to_owned(), params.iter().map(|(name, value)| (key(name), value.clone())).collect::<BTreeMap<_, _>>());
+        move |root: ClockDomainId, t0: i64| Action::Command {
+            target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: path.clone() },
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+            verb: Ident::parse("stop_rx").unwrap(),
+            params: params.clone(),
+            at: at.map(|at| ezsdr_kernel::time::AbsoluteDeadline::new(TimePoint::new(root, t0 + ms(at)))),
+        }
+    };
+    let (id, two) = (ezsdr_radio::RX_START_ACTION, (ezsdr_radio::RX_SAMPLES, Value::from(1i64)));
+    let named = (id, Value::from(2i64));
+    let takes = "stop_rx takes one param, radio.rx.start_action, the Action id of the start_rx to stop (RM-46)";
+    let cases = [
+        (command("rx/s0", &[], None), Some(takes)),
+        (command("rx/s0", &[named.clone(), two], None), Some(takes)),
+        (command("rx/s0", &[(id, Value::from(-1i64))], None), Some(takes)),
+        (command("rx/s0", &[(id, Value::num(2.0).unwrap())], None), Some(takes)),
+        (command("rx/s0", std::slice::from_ref(&named), Some(40)), Some("stop_rx acts when it is received: send it without an `at` (RM-46)")),
+        (command("tx/s0", std::slice::from_ref(&named), None), None),
+        (command("", std::slice::from_ref(&named), None), None),
+        (command("rx/s0", &[(id, Value::from(1i64))], None), Some("")),
+        (command("rx/s0", &[(id, Value::from(77i64))], None), Some("")),
+    ];
+    let mut pair = rx_stopped_pair();
+    rx_submit(&mut pair, 12, vec![start_rx_samples(Some(10_000))]);
+    for (index, (action, _)) in cases.iter().enumerate() {
+        pair.to(13 + index as i64);
+        pair.mock.push(action(pair.mock.root, pair.t0));
+        pair.uhd.push(action(pair.uhd.root, pair.uhd_t0));
+        pair.mock.step(pair.t0 + ms(14 + index as i64));
+        pair.take_uhd_actions();
+    }
+    let (mock, uhd) = rx_run_out(pair, 60);
+    let expected: Vec<Option<&str>> = cases.iter().map(|(_, why)| *why).filter(|why| *why != Some("")).collect();
+    for (run, prefix) in [(&mock, "MR-29: "), (&uhd, "UR-26: ")] {
+        let told = rejected_reasons(&run.events);
+        assert_eq!(told.len(), expected.len(), "{told:?}");
+        for (said, why) in told.iter().zip(&expected) {
+            assert!(said.strip_prefix(prefix).is_some_and(|said| why.map_or(said.contains("not supported by"), |why| said == why)), "{said}, not {why:?}");
+        }
+        assert_eq!(run.segments(0), [(0, Some(ms(11))), (ms(26), Some(ms(36)))], "{}", run.namespace);
+    }
+}
+
+#[test]
+fn rm_46_a_stream_nothing_reads_is_stopped_alike() {
+    // A receive stream without a link: a start without `samples` is stopped by its id and another taken, which is stopped before, after and long after its end. Nothing is recorded, so neither Provider refuses. Nor of
+    // Action 8, whose 9 500 samples from 221 ms run out at 230.5 ms: stopped half a millisecond later, before any step has dropped it from the line, and long after.
+    let mut pair = rx_fault_pair_ports(&[], vec![], BTreeMap::new(), 1e6, &[]);
+    rx_submit(&mut pair, 10, vec![Action::Stop { target: Some(Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() }) }]);
+    rx_submit(&mut pair, 12, vec![start_rx_samples(None)]);
+    rx_submit(&mut pair, 20, vec![asking_stop_rx(2, Value::from(true)), start_rx_samples(Some(10_000))]);
+    for at in [25, 50, 200] {
+        rx_submit(&mut pair, at, vec![stop_rx(4)]);
+    }
+    rx_submit(&mut pair, 210, vec![start_rx_samples(Some(9_500))]);
+    for at in [230, 300] {
+        rx_submit(&mut pair, at, vec![stop_rx(8)]);
+    }
+    for events in [pair.mock.events(), pair.uhd.events()] {
+        assert_eq!(told_by_action(&events, 0), [(3, "planned".to_owned(), None)], "no refusal, and no instant where nothing begins");
+    }
+}
+
+#[test]
+fn rm_46_a_stopped_record_is_alike_on_both_providers() {
+    // The same on a receive Replay radio at 1 MS/s, of three records of 10 000 samples at 50, 150 and 250 ms, the second stopped in its wait, its lead, its record and its readout: every block, clock, event,
+    // `segments` row and counter is equal (`alike`).
+    for at in [30, 122, 138, 142, 148, 151, 155, 158, 160, 163, 170, 190] {
+        let mut pair = RxPair::new(RxCase::default());
+        for (k, from) in [50, 150, 250].into_iter().enumerate() {
+            pair.start(10 + k as i64, 0, 10_000, Some(from));
+        }
+        pair.push_at(at, |_, _| stop_rx(2));
+        pair.push_at(at + 1, |_, _| stop_rx(2));
+        pair.start(at + 2, 0, 1_000, None);
+        let side = alike(pair.end(400, false));
+        let origins: Vec<i64> = side.segments.iter().map(|row| row.3).collect();
+        let recorded = (at + 1 - 150).clamp(0, 10);
+        let planned: Vec<i64> = [50, 150, 250].into_iter().filter(|from| *from != 150 || recorded > 0).map(ms).collect();
+        assert_eq!((&origins[..planned.len()], origins.len()), (&planned[..], planned.len() + 1), "stopped at {at} ms: the two others where they were, and the fourth behind them");
+        assert_eq!(side.refused_at.len(), if recorded == 10 { 2 } else { 0 }, "stopped at {at} ms");
+        assert!((side.stats["rx_record_samples"] - 21_000 - recorded * 1_000).abs() <= 2, "stopped at {at} ms: {:?}", side.stats);
+    }
+}
+
+#[test]
+fn rm_46_a_stopped_record_in_front_of_another_streams_is_alike() {
+    // Two receive Replay streams share the link's readouts: s0 records 10 000 samples from 50 ms and s1 from 55 ms, whose readout waits for s0's. s0's start is stopped before it begins, while both record, before
+    // its readout, in it and after it, and a third record is asked on s0: every block, clock, event, row and counter is equal, so s1's readout begins where the queue then lets it (RM-40).
+    for at in [30, 49, 52, 54, 57, 62, 68, 75, 90] {
+        let mut pair = RxPair::new(RxCase { channels: 2, streams: 2, ..RxCase::default() });
+        pair.start(10, 0, 10_000, Some(50));
+        pair.start(11, 1, 10_000, Some(55));
+        pair.push_at(at, |_, _| stop_rx(1));
+        pair.start(at + 1, 0, 1_000, None);
+        let side = alike(pair.end(300, false));
+        let recorded = (at + 1 - 50).clamp(0, 10) * 1_000;
+        assert!((side.samples(0) - recorded - 1_000).abs() <= 2 && side.samples(1) == 10_000, "stopped at {at} ms: {} and {}", side.samples(0), side.samples(1));
+        assert_eq!(side.refused_at.len(), usize::from(recorded == 10_000), "stopped at {at} ms");
+    }
+    // s0 is booked first and for later, so s1's finished record waits for its readout; the stop of s0 frees that readout at once, and not in the past.
+    for at in [75, 85] {
+        let mut pair = RxPair::new(RxCase { channels: 2, streams: 2, ..RxCase::default() });
+        pair.start(10, 0, 10_000, Some(100));
+        pair.start(11, 1, 10_000, Some(50));
+        pair.push_at(at, |_, _| stop_rx(1));
+        pair.start(at + 1, 1, 1_000, None);
+        let side = alike(pair.end(300, false));
+        assert_eq!((side.samples(0), side.samples(1)), (0, 11_000), "stopped at {at} ms");
+    }
+}
+
+#[test]
+fn rm_46_the_run_ends_right_after_a_stopped_start() {
+    // The Run ends, orderly or aborted, a millisecond after a start was stopped: one that had not begun leaves nothing on either Provider, one that had is cut where the Stop was received and not again. Host path: the second
+    // of two starts, origins 26 and 61 ms, each of 20 000 samples. An abort cuts the first where its last block ended, so its own end is compared only once it is over. The `stop_rx` asks, and is answered before the Run ends.
+    let segments = |instance: &ProviderInstance, namespace: &str, t0: i64| -> Vec<(i64, Option<i64>)> {
+        let rows = segment_rows(instance, namespace, t0);
+        rows.iter().filter(|row| row.0 == "rx").map(|row| (row.3, segment_end(instance, namespace, t0, 0, row.3))).collect()
+    };
+    for abort in [false, true] {
+        for (at, expected) in [(14, vec![]), (30, vec![(26, None)]), (70, vec![(26, Some(46)), (61, Some(71))])] {
+            let mut pair = rx_stopped_pair();
+            rx_submit(&mut pair, 12, vec![start_rx_samples(Some(20_000)), start_rx_samples(Some(20_000))]);
+            rx_submit(&mut pair, at, vec![asking_stop_rx(3, Value::from(true))]);
+            let told = [told_by_action(&pair.mock.events(), pair.t0), told_by_action(&pair.uhd.events(), pair.uhd_t0)];
+            assert!(told.iter().all(|told| *told == [(4, "planned".to_owned(), Some(ms(61)))]), "abort {abort}, stopped at {at} ms: {told:?}");
+            let (mock, uhd) = if abort { (pair.mock.finish_abort_in_place(), pair.uhd.finish_abort_in_place()) } else { (pair.mock.finish_in_place(), pair.uhd.finish_in_place()) };
+            for rows in [segments(&mock, "ezsdr.radio.mock.segments", pair.t0), segments(&uhd, "ezsdr.radio.uhd.segments", pair.uhd_t0)] {
+                let rows: Vec<_> = rows.into_iter().skip(1).map(|(origin, end)| (origin, end.filter(|_| at != 30))).collect();
+                assert_eq!(rows, expected.iter().map(|(from, to): &(i64, Option<i64>)| (ms(*from), to.map(ms))).collect::<Vec<_>>(), "abort {abort}, stopped at {at} ms");
+            }
+        }
+        // A receive Replay radio, one record of 10 000 samples at 50 ms.
+        for at in [45, 55] {
+            let mut pair = RxPair::new(RxCase::default());
+            pair.start(10, 0, 10_000, Some(50));
+            pair.push_at(at, |_, _| asking_stop_rx(1, Value::from(true)));
+            let mut sides = pair.end(at + 1, abort);
+            let recorded = (at + 1 - 50).max(0);
+            for side in &mut sides {
+                // The answer's instant is on each rig's own root, so it is compared here and not by `alike`.
+                let answers = side.events.remove(&("radio".to_owned(), ezsdr_radio::kinds::START_RESULT.to_owned())).unwrap_or_default();
+                let told: Vec<(serde_json::Value, _)> = answers
+                    .iter()
+                    .map(|text| serde_json::from_str::<serde_json::Value>(&text[text.find('{').unwrap()..]).unwrap())
+                    .map(|p| (p["outcome"].clone(), p["at"]["ticks"].as_i64().map(|t| t - side.t0)))
+                    .collect();
+                assert_eq!(told, [("planned".into(), Some(ms(50)))], "abort {abort}, stopped at {at} ms");
+                let ends: Vec<_> = side.segments.iter().map(|row| row.3).zip(side.ends.clone()).collect();
+                assert_eq!(ends, if recorded == 0 { vec![] } else { vec![(ms(50), Some(ms(at + 1)))] }, "abort {abort}, stopped at {at} ms");
+                assert!(side.refused_at.is_empty() && side.samples(0) == 0, "abort {abort}, stopped at {at} ms: {side:?}");
+            }
+            // An abort reads no more of a record that runs, which each Provider counts its own way.
+            if !abort || recorded == 0 {
+                alike(sides);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- RX-1: a receive segment's bound (`radio.rx.samples`)
 
 /// `start_rx` of `rx/s0` with `radio.rx.samples = samples` and no `at` (RM-12).

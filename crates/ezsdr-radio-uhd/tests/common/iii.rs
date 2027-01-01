@@ -1292,6 +1292,55 @@ pub fn cancel_trial(device: &dyn Device, cancel: Cancel, rate: f64) -> CancelTri
     CancelTrial { cancel, rate, origin, cancel_entered, cancel_returned, before: before.blocks.len(), after: after.blocks, observed_to, new_origin, next, errors }
 }
 
+/// One trial of `hw_168_start_behind_a_cancelled_one` (#168, RM-46; bench row 13).
+#[derive(Debug)]
+pub struct BehindTrial {
+    pub cancelled: i64,
+    pub asked: i64,
+    /// The first block's first tick after the second start.
+    pub first: Option<i64>,
+    /// A block before the stop, a call that failed, or a read that gave anything but samples and timeouts.
+    pub errors: Vec<String>,
+}
+
+/// A start 1 s ahead, an untimed stop 100 ms later, and at once a second start `offset` ticks from the cancelled instant, on the same streamer; read until its first block. Receive only.
+pub fn behind_cancelled_trial(device: &dyn Device, rate: f64, offset: i64) -> BehindTrial {
+    let (per, n) = ((200e6 / rate) as i64, (rate / 200.0) as usize);
+    let mut errors = Vec::new();
+    let bad =
+        |errors: &mut Vec<String>, phase: &str, got: &Read| errors.extend(got.other.iter().filter(|(_, outcome)| outcome != "Timeout").map(|(at, outcome)| format!("{phase}: {outcome} at {at}")));
+    let now = device.time_now().unwrap();
+    let cancelled = align_to(now + 1_000 * TICKS_PER_MS, per);
+    let asked = align_to(cancelled + offset, per);
+    let mut note = |what: &str, result: Result<(), ezsdr_radio_uhd::DeviceError>| errors.extend(result.err().map(|error| format!("{what}: {error:?}")));
+    note("rx_start", device.rx_start(0, cancelled));
+    let before = read_with(device, 0, n, Wall::from_secs(3), None, |_| device.time_now().map_or(true, |t| t >= now + 100 * TICKS_PER_MS));
+    note("rx_stop", device.rx_stop(0));
+    note("rx_start (second)", device.rx_start(0, asked));
+    let got = read_with(device, 0, n, Wall::from_secs(3), None, |r| !r.blocks.is_empty() || r.other.iter().any(|(_, outcome)| outcome != "Timeout"));
+    note("rx_stop (cleanup)", device.rx_stop(0));
+    if !before.blocks.is_empty() {
+        errors.push("a block came before the stop".to_owned());
+    }
+    bad(&mut errors, "before the stop", &before);
+    bad(&mut errors, "second start", &got);
+    let drained = read_with(device, 0, n, Wall::from_secs(3), None, |r| n47::drain_quiet(&r.events));
+    bad(&mut errors, "cleanup", &drained);
+    if !n47::drain_quiet(&drained.events) {
+        errors.push("cleanup: the stream did not go quiet within 3 s".to_owned());
+    }
+    BehindTrial { cancelled, asked, first: got.blocks.first().map(|(first, _)| *first), errors }
+}
+
+/// PASS: the first sample is at the asked instant to the tick, and nothing failed.
+pub fn behind_cancelled_verdict(trial: &BehindTrial) -> Verdict {
+    let what = format!("cancelled {}, asked {}, first {:?}, errors {:?}", trial.cancelled, trial.asked, trial.first, trial.errors);
+    if trial.first == Some(trial.asked) && trial.errors.is_empty() { Verdict::Pass(what) } else { Verdict::Fail(what) }
+}
+
+/// The offsets of bench row 13, in milliseconds from the cancelled instant, with the part each belongs to: (i) blocks the release, (ii) decides KL-75.
+pub const BEHIND_OFFSETS_MS: [(&str, i64); 5] = [("(i)", 15), ("(i)", 100), ("(ii)", 0), ("(ii)", -20), ("(ii)", -500)];
+
 #[cfg(test)]
 mod tests {
     use super::super::tone::PER_1MSPS;

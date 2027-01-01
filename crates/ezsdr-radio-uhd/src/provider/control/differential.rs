@@ -215,6 +215,7 @@ fn run(sequence: &Sequence) -> Record {
                 if !core.is_lost() {
                     // The node each Action is resolved to (KC-23); its target only names it.
                     let (action, node) = match *op {
+                        Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                         Op::Stop { device } => {
                             let node = if device { core.id.clone() } else { core.rx_id.clone() };
                             (Action::Stop { target: Some(target_of(&node)) }, node)

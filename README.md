@@ -34,8 +34,10 @@ A call returns when what you asked for has happened and, on a short cable, has r
 | `sdr.rx.start()` | when the stream receives. A running one must be stopped first |
 | `sdr.rx.start(samples=n)` | just before the first of its `n` samples, of which the first 24 at most are zeros while the filters settle (KL-47). Then the stream stops by itself |
 | `sdr.rx.stop()` | at once. Nothing is received until the next start; one booked for later stays booked |
+| `sdr.rx.stop(b)` | at once. Only the start that returned `b` ends, or never begins |
 | `sdr.rx.capture(n)` | with the next `n` samples, counted from the call. `CaptureTimeout` if the stream is stopped or stops too early |
 | `sdr.rx.request(n)` | at once. It takes the same samples; `sdr.rx.result(r)` waits for them |
+| `sdr.rx.cancel(r)` | at once. That request is withdrawn; returns what it had recorded, or `None` |
 
 So `repeat` and then `capture` hears the signal, and `stop` and then `capture` hears silence. No `sleep` is needed. Stopping an idle stream does nothing. The `tx` calls, `rx.start` and `aligned` return at once with `wait=False`.
 

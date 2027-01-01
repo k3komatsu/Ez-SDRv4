@@ -1059,3 +1059,31 @@ fn kc_27_both_radios_keep_the_value_the_next_start_uses() {
     }
     let _ = run.finish();
 }
+
+/// RM-46, KC-21a: the answer to a `stop_rx` that asks is among the delivered events when its `submit` returns, from a Provider with threads of its own too: a client reads it and waits for none (EA-16).
+#[test]
+fn rm_46_the_answer_to_a_stop_rx_is_there_when_its_submit_returns() {
+    let temp = rig::TempDir::new("rm-46-answer");
+    let mut run = uhd_session(&temp);
+    let command = |verb: &str, params: Vec<(&str, Value)>| SessionAction::Vocabulary {
+        ns: Namespace::parse("radio").unwrap(),
+        verb: Ident::parse(verb).unwrap(),
+        target: resource("radio/rx/s0"),
+        at: None,
+        params: params.into_iter().map(|(key, value)| (Key::parse(key).unwrap(), value)).collect(),
+    };
+    let dispatched = |run: &mut Run, action: SessionAction| match run.submit(action, None).unwrap().outcome {
+        Outcome::Admitted { dispatched, .. } => dispatched[0],
+        other => panic!("{other:?}"),
+    };
+    admitted(&mut run, SessionAction::Stop { target: Some(resource("radio/rx/s0")) }, None);
+    for round in 0..50 {
+        let start = dispatched(&mut run, command("start_rx", vec![("radio.rx.samples", Value::from(2_000i64))]));
+        let from = run.events(0).len();
+        let stop = dispatched(&mut run, command("stop_rx", vec![("radio.rx.start_action", Value::from(start.0 as i64)), ("radio.report_start", Value::from(true))]));
+        let answers: Vec<Json> =
+            run.events(from).into_iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::START_RESULT && event.payload["action"] == stop.0).map(|event| event.payload).collect();
+        assert!(answers.len() == 1 && answers[0]["outcome"] == "planned" && answers[0]["at"].is_object(), "round {round}: {answers:?}");
+    }
+    let _ = run.finish();
+}

@@ -16,8 +16,17 @@ fn fault_name(fault: Fault) -> &'static str {
     }
 }
 
-fn action(stream: u8, op: Op, round: i64) -> Action {
+/// `op`'s Action; `starts` holds the Action ids of the stream's `start_rx`s, in order.
+fn action(stream: u8, op: Op, round: i64, starts: &[i64]) -> Action {
     match op {
+        Op::StopStart { back } => Action::Command {
+            target: tgt(&format!("mock/rx/s{stream}")),
+            ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(),
+            verb: Ident::parse("stop_rx").unwrap(),
+            // One sent before the stream's first start names an Action that is no start.
+            params: BTreeMap::from([(key(ezsdr_radio::RX_START_ACTION), Value::from(starts.iter().rev().nth(back as usize).copied().unwrap_or(1_000_000)))]),
+            at: None,
+        },
         Op::Stop { device: true } => Action::Stop { target: Some(tgt("mock")) },
         Op::Stop { device: false } => Action::Stop { target: Some(tgt(&format!("mock/rx/s{stream}"))) },
         Op::StartRx { at, samples } => Action::Command {
@@ -74,7 +83,8 @@ fn run_seed(seed: u64, sequence: ReplaySequence, terms: &ReplayTerms) -> Counts 
     let stepped = step_at_end || sequence.end.1 == EndMode::Loss;
     let mut logs: Vec<Log> = Vec::new();
     let mut failed = false;
-    let mut index = 0;
+    // The Action ids count what is pushed, from 1.
+    let (mut index, mut id, mut starts) = (0, 0, vec![Vec::new(); streams]);
     while !failed && index < sequence.rounds.len() && sequence.rounds[index].0 < t_end {
         let round = sequence.rounds[index].0;
         failed = step_dues(&mut h, &mut logs, T0 + round, false);
@@ -83,7 +93,11 @@ fn run_seed(seed: u64, sequence: ReplaySequence, terms: &ReplayTerms) -> Counts 
         }
         while index < sequence.rounds.len() && sequence.rounds[index].0 == round {
             for &(stream, op) in &sequence.rounds[index].1 {
-                h.push(action(stream, op, round));
+                h.push(action(stream, op, round, &starts[stream as usize]));
+                id += 1;
+                if matches!(op, Op::StartRx { .. }) {
+                    starts[stream as usize].push(id);
+                }
             }
             index += 1;
         }
@@ -188,7 +202,7 @@ fn run_seed(seed: u64, sequence: ReplaySequence, terms: &ReplayTerms) -> Counts 
     want.sort();
     assert_eq!(tails, want, "{context}: the events");
     let rejected = logs.iter().flat_map(|log| log.events.iter()).filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).count() as u64;
-    assert_eq!(rejected, expected.counts.refused + expected.counts.streaming, "{context}: the refused starts");
+    assert_eq!(rejected, expected.counts.refused + expected.counts.streaming + expected.counts.ran_out, "{context}: the refused starts and `stop_rx`s");
     assert_eq!(stat(&h, "rx_readout_retries").as_u64().expect("the counter is a number"), 0, "{context}: no readout is retried");
     let stats = ["rx_record_samples", "rx_unread_samples", "rx_blocks", "rx_samples"].map(|name| num(stat(&h, name)));
     let published = (expected.blocks.len() as u64, expected.blocks.iter().map(|block| block.len as u64).sum::<u64>());
@@ -259,4 +273,24 @@ fn mr_46_receive_replay_at_a_low_rate_against_the_model() {
     }
     eprintln!("100 kS/s: {total:?}");
     assert!(total.by_bound >= 1_000 && total.by_stop >= 300 && total.waited >= 200 && total.overruns >= 500 && total.freed >= 50 && total.in_sweep >= 10, "{total:?}");
+}
+
+/// RM-46: the same with `stop_rx` among the operations: the rows, blocks, tails, counters and refusals of a start ended by itself, one or two streams on one link, at 1 MS/s and at 100 kS/s.
+#[test]
+fn rm_46_receive_replay_with_one_start_stopped_against_the_model() {
+    for sample in [1_000, 10_000] {
+        let (terms, mut total) = (ReplayTerms::at(sample), Counts::default());
+        for seed in SEEDS {
+            let c = run_seed(seed, generator::replay_stopping_one(seed, &terms), &terms);
+            total.ran_out += c.ran_out;
+            total.stopped_before += c.stopped_before;
+            total.stopped_running += c.stopped_running;
+            total.freed += c.freed;
+        }
+        eprintln!(
+            "RM-46, {sample} ticks a sample, over {SEEDS:?}: {} stopped before they began, {} while they recorded, {} refused after their end; {} readouts freed",
+            total.stopped_before, total.stopped_running, total.ran_out, total.freed
+        );
+        assert!(total.stopped_before >= 500 && total.stopped_running >= 40 && total.ran_out >= 40 && total.freed >= 100, "{total:?}");
+    }
 }

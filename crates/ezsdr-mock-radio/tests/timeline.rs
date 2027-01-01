@@ -86,6 +86,7 @@ fn layout_sequence(sequence: &Sequence) -> LayoutSequence {
         for op in ops {
             let before = layout_ops.len();
             match *op {
+                Op::StopStart { .. } => unreachable!("only receive Replay sequences draw it"),
                 Op::Stop { device: true } => layout_ops.push(LayoutOp::Stop { device: true, stream: None }),
                 Op::Stop { device: false } => {
                     for stream in 0..2 {

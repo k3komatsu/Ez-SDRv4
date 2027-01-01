@@ -7163,8 +7163,8 @@
    "id": "P543",
    "name": "Stop targets its receive stream node (EA-16, RM-29)",
    "file": "python/ezsdr/session.py",
-   "old": "        return self._session.stop(Target.resource(self._radio, f\"{self._direction}/s{self._number}\"))",
-   "new": "        return self._session.stop(Target.resource(self._radio, self._direction))",
+   "old": "session, target = self._session, Target.resource(self._radio, f\"{self._direction}/s{self._number}\")",
+   "new": "session, target = self._session, Target.resource(self._radio, self._direction)",
    "python": "test_easy_api.EasyApi.test_ea_16_stream_one_actions_target_their_nodes"
   },
   {
@@ -47294,8 +47294,8 @@
   "id": "P10F4-1",
   "name": "EA-17f: a timed-out request is not cancelled",
   "file": "python/ezsdr/session.py",
-  "old": "            if result.get(\"index\") is None:\n                return self._cancel(handle, start, timeout)",
-  "new": "            if result.get(\"index\") is None:\n                handle._timed_out = timeout\n                return None, True",
+  "old": "return self._cancel(handle, start, f\"timed out after {timeout} s and was cancelled\")",
+  "new": "handle._ended = \"timed out\"\n                return None, True",
   "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_never_started_is_cancelled_and_has_no_artifact"
  },
  {
@@ -47318,8 +47318,8 @@
   "id": "P10F4-4",
   "name": "EA-17f: a request cut short by the cancel leaves its handle usable",
   "file": "python/ezsdr/session.py",
-  "old": "if not missed and artifact.get(\"partial\"):\n                    handle._timed_out = timeout",
-  "new": "if False:\n                    handle._timed_out = timeout",
+  "old": "if not missed and artifact.get(\"partial\"):\n                    handle._ended = ended",
+  "new": "if False:\n                    handle._ended = ended",
   "python": "test_cancel.TimeoutCancels.test_ea_17_a_timed_out_request_that_had_started_returns_the_partial_in_the_exception"
  },
  {
@@ -47358,7 +47358,7 @@
   "id": "P10F4-9",
   "name": "EA-17f: a handle that timed out is used again",
   "file": "python/ezsdr/session.py",
-  "old": "        if handle._timed_out is not None:",
+  "old": "        if handle._ended is not None and not ended:",
   "new": "        if False:",
   "python": "test_cancel.TimeoutCancels.test_ea_17_a_handle_is_dead_after_its_timeout"
  },
@@ -63983,8 +63983,8 @@
   "id": "RX4-49",
   "name": "RX-4 4b: a receive Stop releases nothing on the readout queue",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "super::replay::rx::release(&self.core, &mut streams, now);",
-  "new": "",
+  "old": "super::replay::rx::release(&self.core, &mut streams, now);\n                        for k in rx {",
+  "new": "for k in rx {",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rx4_b17"
@@ -69518,8 +69518,8 @@
   "id": "N44-2c-24",
   "name": "RM-44: a lost radio drops a start_rx without a word",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "if ezsdr_radio::is_start_rx(ns, verb) => self.refuse_start_rx(id, reason, at),",
-  "new": "if ezsdr_radio::is_start_rx(ns, verb) => { self.record_rejected_action(name, reason, at); Ok(()) }",
+  "old": "if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => self.refuse_start_rx(id, reason, at),",
+  "new": "if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => { self.record_rejected_action(name, reason, at); Ok(()) }",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_44_a_start_that_reaches_a_lost_radio_is_refused"
@@ -70078,8 +70078,8 @@
   "id": "N44-3a-3",
   "name": "RM-44: no look at the loss where a start_rx is booked",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "let mut streams = lock(&self.core.streams);\n                if streams.lost_at.is_some() {\n                    drop(streams);",
-  "new": "let mut streams = lock(&self.core.streams);\n                if false {\n                    drop(streams);",
+  "old": "let mut streams = lock(&self.core.streams);\n                if streams.lost_at.is_some() {\n                    drop(streams);\n                    return self.core.command_rejected(Some(id), \"command\", LOST);\n                }\n                let stream = stream_key(Dir::Rx, k);",
+  "new": "let mut streams = lock(&self.core.streams);\n                if false {\n                    drop(streams);\n                    return self.core.command_rejected(Some(id), \"command\", LOST);\n                }\n                let stream = stream_key(Dir::Rx, k);",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "ur_26_a_start_and_a_loss_in_every_order"
@@ -72552,5 +72552,337 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_40_the_record_behind_one_that_never_began_is_whole"
+ },
+ {
+  "id": "S168-01",
+  "name": "RM-46: a segment that ends at the stop's instant has not run to its end",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "if segment.instant(bound)? <= stop.e =>",
+  "new": "if segment.instant(bound)? < stop.e =>",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_one_start_is_ended_alone"
+ },
+ {
+  "id": "S168-02",
+  "name": "RM-46: a second stop of a cut start cuts the one behind",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "None if segment.cut.is_some() => return Ok(true),",
+  "new": "None if false => return Ok(true),",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_one_start_is_ended_alone"
+ },
+ {
+  "id": "S168-03",
+  "name": "RM-46: the segment behind the stopped start is not pinned",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "&self.plan[at..self.plan.len().min(at + 2)]",
+  "new": "&self.plan[at..at + 1]",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_one_start_is_ended_alone"
+ },
+ {
+  "id": "S168-04",
+  "name": "RM-46: the stopped start itself is not pinned",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "&self.plan[at..self.plan.len().min(at + 2)]",
+  "new": "&self.plan[at + 1..self.plan.len().min(at + 2)]",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_one_start_is_ended_alone"
+ },
+ {
+  "id": "S168-05",
+  "name": "RM-46: a start that takes effect at the stop is taken back, not cut",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "item.seq == seq && item.e > stop.e",
+  "new": "item.seq == seq && item.e >= stop.e",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_random_lines"
+ },
+ {
+  "id": "S168-06",
+  "name": "RM-46: a start taken back holds an unbounded segment",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "(Kind::Start { bound: Some(0) }, true)",
+  "new": "(Kind::Start { bound: None }, true)",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_one_start_is_ended_alone"
+ },
+ {
+  "id": "S168-07",
+  "name": "RM-46: a stop_rx with an at is taken",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if timed {",
+  "new": "if false {",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_46_what_a_stop_rx_takes"
+ },
+ {
+  "id": "S168-08",
+  "name": "RM-46: a stop_rx with a second param is taken",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "if params.len() == 1 && key.as_str() == RX_START_ACTION",
+  "new": "if key.as_str() == RX_START_ACTION",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_46_what_a_stop_rx_takes"
+ },
+ {
+  "id": "S168-09",
+  "name": "RM-46: a stop_rx of a negative Action id is taken",
+  "file": "crates/ezsdr-radio/src/lib.rs",
+  "old": "key.as_str() == RX_START_ACTION && *n >= 0",
+  "new": "key.as_str() == RX_START_ACTION",
+  "crate": "ezsdr-radio",
+  "test_bin": "radio_model",
+  "filter": "rm_46_what_a_stop_rx_takes"
+ },
+ {
+  "id": "S168-10",
+  "name": "RM-46: the Mock stops a record with its readout queue unreleased",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.rx_replay_release(now)?;\n        let stop = Item",
+  "new": "let stop = Item",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "rm_46_receive_replay_with_one_start_stopped_against_the_model"
+ },
+ {
+  "id": "S168-11",
+  "name": "RM-46: the Mock forgets a start that ran out",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.rx[k].ran_out.extend(action);",
+  "new": "let _ = action;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "rm_46_receive_replay_with_one_start_stopped_against_the_model"
+ },
+ {
+  "id": "S168-12",
+  "name": "RM-46: the Mock refuses a start that ran out on a stream nothing reads",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "Ok(ended) if ended || !linked =>",
+  "new": "Ok(ended) if ended =>",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stream_nothing_reads_is_stopped_alike"
+ },
+ {
+  "id": "S168-13",
+  "name": "RM-46: the Mock keeps no Action for a start on a stream nothing reads",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.rx[k].actions.insert(seq, id);",
+  "new": "if self.rx[k].linked() { self.rx[k].actions.insert(seq, id); }",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stream_nothing_reads_is_stopped_alike"
+ },
+ {
+  "id": "S168-14",
+  "name": "UR-29: no look at the loss where a stop_rx is booked",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if streams.lost_at.is_some() {\n                    drop(streams);\n                    return self.core.command_rejected(Some(id), \"command\", LOST);\n                }\n                let now = self.core.now();",
+  "new": "if false {\n                    drop(streams);\n                    return self.core.command_rejected(Some(id), \"command\", LOST);\n                }\n                let now = self.core.now();",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_46_a_loss_before_and_after_it"
+ },
+ {
+  "id": "S168-15",
+  "name": "RM-46: a stop_rx releases nothing on the readout queue",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "super::replay::rx::release(&self.core, &mut streams, now);\n                let stop = Item",
+  "new": "let stop = Item",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stopped_record_in_front_of_another_streams_is_alike"
+ },
+ {
+  "id": "S168-16",
+  "name": "RM-46: the UHD Module forgets a start that ran out",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "state.ran_out.extend(ran_out);",
+  "new": "drop(ran_out);",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stopped_start_is_alike_on_both_providers"
+ },
+ {
+  "id": "S168-17",
+  "name": "RM-46: a record stopped while it is configured is sized all the same",
+  "file": "crates/ezsdr-radio-uhd/src/provider/replay/rx.rs",
+  "old": ".filter(|_| planned(&streams))",
+  "new": "",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_46_a_record_stopped_before_every_lock_of_the_turn_that_begins_it"
+ },
+ {
+  "id": "S168-18",
+  "name": "RM-46: a dict copy of an entry is taken for a start",
+  "file": "python/ezsdr/session.py",
+  "old": "if not isinstance(start, StartEntry):",
+  "new": "if not isinstance(start, dict):",
+  "python": "test_easy_api.EasyApi.test_rm_46_what_is_no_start_of_this_stream_is_refused_before_anything_is_sent"
+ },
+ {
+  "id": "S168-19",
+  "name": "RM-46: a start of another Session is stopped",
+  "file": "python/ezsdr/session.py",
+  "old": "if start._run != session.run_id:",
+  "new": "if False:",
+  "python": "test_easy_api.EasyApi.test_rm_46_what_is_no_start_of_this_stream_is_refused_before_anything_is_sent"
+ },
+ {
+  "id": "S168-20",
+  "name": "KL-75: a timed start gets the untimed start's warning",
+  "file": "python/ezsdr/session.py",
+  "old": "if at is None:\n            self._tell_held(",
+  "new": "if True:\n            self._tell_held(",
+  "python": "test_easy_api.EasyApi.test_rm_46_no_start_begins_before_the_instant_of_a_stopped_one"
+ },
+ {
+  "id": "S168-21",
+  "name": "KL-75: the warning is told although another start is booked behind",
+  "file": "python/ezsdr/session.py",
+  "old": "if max([*stopped, *(action for action, of in session._starts.items() if of == (call, \"rx\") and action != ours)]) in stopped:",
+  "new": "if max([*stopped, *(action for action, of in session._starts.items() if of == (call, \"rx\") and action != ours)]):",
+  "python": "test_easy_api.EasyApi.test_kl_75_only_a_start_that_waits_for_a_stopped_one_warns"
+ },
+ {
+  "id": "S168-22",
+  "name": "EA-17k: a request already ended is cancelled again",
+  "file": "python/ezsdr/session.py",
+  "old": "return None if handle._ended is not None else self._session._cancel(",
+  "new": "return self._session._cancel(",
+  "python": "test_easy_api.EasyApi.test_ea_17k_cancel_withdraws_one_request"
+ },
+ {
+  "id": "S168-23",
+  "name": "RM-46: the Mock does not take a stop_rx's question",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => params,",
+  "new": "if ezsdr_radio::is_start_rx(ns, verb) => params,",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stop_that_asks_is_told_where_its_start_stood"
+ },
+ {
+  "id": "S168-24",
+  "name": "RM-46: a lost radio or a failed stage drops a stop_rx without a word",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => self.refuse_start_rx(id, reason, at),",
+  "new": "if ezsdr_radio::is_start_rx(ns, verb) => self.refuse_start_rx(id, reason, at),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "start_results",
+  "filter": "mr_20_a_start_in_and_after_the_losing_step"
+ },
+ {
+  "id": "S168-25",
+  "name": "RM-46: the Mock tells an instant for a stream nothing reads",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "self.lines.line(Self::rx_key(k)).filter(|_| linked);",
+  "new": "self.lines.line(Self::rx_key(k));",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stream_nothing_reads_is_stopped_alike"
+ },
+ {
+  "id": "S168-26",
+  "name": "RM-46: the Mock tells another start's instant for an id it does not hold",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "booked.is_some() && segment.by == booked",
+  "new": "segment.by.is_some()",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stop_that_asks_is_told_where_its_start_stood"
+ },
+ {
+  "id": "S168-27",
+  "name": "RM-46: the UHD Module does not take a stop_rx's question",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "if ezsdr_radio::is_start_rx(ns, verb) || ezsdr_radio::is_stop_rx(ns, verb) => (Some(params), \"command\"),",
+  "new": "if ezsdr_radio::is_start_rx(ns, verb) => (Some(params), \"command\"),",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stop_that_asks_is_told_where_its_start_stood"
+ },
+ {
+  "id": "S168-28",
+  "name": "RM-46: a refused stop_rx is answered planned too",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "let outcome = if matches!(ended, Ok((true, _))) { streams.asked.plan(id) } else { None };",
+  "new": "let outcome = streams.asked.plan(id);",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stop_that_asks_is_told_where_its_start_stood"
+ },
+ {
+  "id": "S168-29",
+  "name": "RM-46: the UHD Module tells another segment's instant",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "let origin = self.line(stream).and_then(|line| line.plan.iter().find(|segment| segment.by == Some(seq)))",
+  "new": "let origin = self.line(stream).and_then(|line| line.plan.iter().find(|segment| segment.by.is_some()))",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_46_a_stop_that_asks_is_told_where_its_start_stood"
+ },
+ {
+  "id": "S168-30",
+  "name": "KL-75: the instant the radio answered is not kept",
+  "file": "python/ezsdr/session.py",
+  "old": "self._number), {})[action] = at[\"ticks\"]",
+  "new": "self._number), {})[action] = 0",
+  "python": "test_easy_api.EasyApi.test_rm_46_no_start_begins_before_the_instant_of_a_stopped_one"
+ },
+ {
+  "id": "S168-31",
+  "name": "RM-46: a second answer is taken",
+  "file": "python/ezsdr/session.py",
+  "old": "if said != [\"planned\"]:",
+  "new": "if \"planned\" not in said:",
+  "python": "test_cancel.StopReadsItsAnswer.test_rm_46_a_missing_or_second_answer_is_an_error_and_nothing_is_waited_for"
+ },
+ {
+  "id": "S168-32",
+  "name": "RM-46: another Action's answer is taken for the stop's",
+  "file": "python/ezsdr/session.py",
+  "old": "if e[\"kind\"] == START_RESULT and e[\"payload\"][\"action\"] == ours]",
+  "new": "if e[\"kind\"] == START_RESULT]",
+  "python": "test_cancel.StopReadsItsAnswer.test_rm_46_the_one_answer_among_others_is_read_without_a_wait"
+ },
+ {
+  "id": "S168-33",
+  "name": "KL-75: the start being told counts as one booked behind",
+  "file": "python/ezsdr/session.py",
+  "old": "if of == (call, \"rx\") and action != ours)]",
+  "new": "if of == (call, \"rx\"))]",
+  "python": "test_easy_api.EasyApi.test_kl_75_only_a_start_that_waits_for_a_stopped_one_warns"
+ },
+ {
+  "id": "S168-34",
+  "name": "RM-46: the line keeps the commands of a plan that cannot be made",
+  "file": "crates/ezsdr-radio/src/timeline.rs",
+  "old": "None => items.push(Item { kind: Kind::StopStart(seq), ..stop }),\n        }\n        self.plan = self.replan(&items, None)?;",
+  "new": "None => items.push(Item { kind: Kind::StopStart(seq), ..stop }),\n        }\n        self.items = items.clone();\n        self.plan = self.replan(&items, None)?;",
+  "crate": "ezsdr-radio",
+  "test_bin": "timeline",
+  "filter": "rm_46_a_planning_error_changes_nothing"
+ },
+ {
+  "id": "S168-35",
+  "name": "UR-42: a stop_rx ends the LO wait of a start it does not name",
+  "file": "crates/ezsdr-radio-uhd/src/provider/core.rs",
+  "old": "[Kind::Stop, Kind::StopStart(by)].contains(&item.kind)",
+  "new": "matches!(item.kind, Kind::Stop | Kind::StopStart(_))",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_46_a_stop_rx_ends_the_lo_wait_of_its_own_start_alone"
  }
 ]
