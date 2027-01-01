@@ -279,17 +279,20 @@ def _event_warnings(events: Iterable[dict], when: _When, raised: set, bound: int
             outcome, resumes, target = payload.get("outcome"), payload.get("resumes_at"), payload["target"]
             if outcome == "refused":
                 continue
+            behind = payload.get("late_by_ns") if payload.get("cause") == "late" else None
+            # Rounded up to a microsecond: a booking later by what the text says is not late again by the rounding.
+            late = f"it was {-(-behind // 1000) / 1e6:.6f} s late; " if behind is not None and behind > 0 else ""
             if outcome == "send_asap":
                 at = payload.get("starts_at")
                 start = "as soon as it can" if at is None else f"at {when.seconds(at)}"
-                made = (TransmitWarning, f"{source} was asked to start at {when.seconds(target)} and starts {start}: ask further ahead", outcome)
+                made = (TransmitWarning, f"{source} was asked to start at {when.seconds(target)} and starts {start}: {late}ask further ahead", outcome)
             elif outcome == "late_at_device":
                 plan = "" if resumes is None else f", and is to resume at {when.seconds(resumes)}"
                 made = (TransmitWarning, f"the device reported a burst on {source} for {when.seconds(target)} as late: it may not have been sent, or not on every channel{plan}; ask further ahead", (outcome, resumes is None))
             elif outcome == "late_radiated":
                 made = (TransmitWarning, f"a repeat on {source} for {when.seconds(target)} started late: samples went out, and the radio stopped it. Ask further ahead", outcome)
             else:
-                made = (TransmitWarning, f"a burst on {source} for {when.seconds(target)} was not sent as asked ({payload.get('cause')}, {outcome}): ask further ahead and send it again", (payload.get("cause"), outcome))
+                made = (TransmitWarning, f"a burst on {source} for {when.seconds(target)} was not sent as asked ({payload.get('cause')}, {outcome}): {late}ask {'at least that much later' if late else 'further ahead'} and send it again", (payload.get("cause"), outcome))
         elif kind == "radio.LATE_COMMAND" and re.fullmatch(r".+/rx/s\d+", source):
             radio, number = source.rsplit("/rx/s", 1)
             requested, applied = payload["requested"], payload.get("applied")

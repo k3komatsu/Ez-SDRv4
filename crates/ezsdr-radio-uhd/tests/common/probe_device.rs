@@ -238,7 +238,9 @@ impl ProbeDevice {
     }
 
     /// Turns the recording of `rx_recv` and `tx_send` rows off (`true`) or on; every other call keeps recording, and `tx_eob_count` counts either way.
+    /// Set under the rows' lock, where `record_with` reads it again: no such row appears once this has returned.
     pub fn quiet(&self, on: bool) {
+        let _rows = self.rows.lock().unwrap();
         self.quiet.store(on, Ordering::Release);
     }
 
@@ -248,6 +250,7 @@ impl ProbeDevice {
 
     /// Turns the `rx_recv` rows off (`true`) while `tx_send` keeps its rows (TX2 at 100 MS/s).
     pub fn rx_rows_off(&self, on: bool) {
+        let _rows = self.rows.lock().unwrap();
         self.rx_rows_off.store(on, Ordering::Release);
     }
 
@@ -518,7 +521,10 @@ impl ProbeDevice {
         let eob = row["call"] == "tx_send" && row["eob"].as_bool().unwrap_or(false);
         let mut rows = self.rows.lock().unwrap();
         finish(&mut row);
-        if rows.len() < PROBE_ROW_LIMIT {
+        let off = (row["call"] == "tx_send" && !self.recording()) || (row["call"] == "rx_recv" && !self.recording_rx());
+        if off {
+            // Its call began before the switch.
+        } else if rows.len() < PROBE_ROW_LIMIT {
             rows.push(row);
         } else {
             self.dropped_rows.fetch_add(1, Ordering::Release);
@@ -835,6 +841,23 @@ mod tests {
         probe.record(json!({"call":"tx_send","eob":true}));
         assert_eq!(probe.tx_eob_count(), 1);
         assert_eq!(probe.rows().len(), 3);
+    }
+
+    #[test]
+    fn a_call_that_began_before_the_switch_keeps_no_row_after_it() {
+        let inner = Arc::new(ezsdr_radio_uhd::FakeDevice::new(ezsdr_radio_uhd::FakeConfig { clock: ezsdr_radio_uhd::ClockMode::Manual, ..ezsdr_radio_uhd::FakeConfig::default() }));
+        let probe = ProbeDevice::new(inner);
+        probe.quiet(true);
+        for call in ["tx_send", "rx_recv", "rx_stop"] {
+            probe.record(json!({"call":call,"eob":true}));
+        }
+        assert_eq!((probe.rows().len(), probe.count("rx_stop"), probe.tx_eob_count()), (1, 1, 1));
+        probe.quiet(false);
+        probe.rx_rows_off(true);
+        for call in ["tx_send", "rx_recv"] {
+            probe.record(json!({"call":call}));
+        }
+        assert_eq!((probe.count("tx_send"), probe.count("rx_recv")), (1, 0));
     }
 
     #[test]

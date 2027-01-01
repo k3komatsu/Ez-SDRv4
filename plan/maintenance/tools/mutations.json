@@ -72408,5 +72408,21 @@
   "crate": "ezsdr-exec-native",
   "test_bin": "apply",
   "filter": "nx_11_a_value_the_component"
+ },
+ {
+  "id": "LB-1",
+  "name": "EA-16f: the lateness is rounded down",
+  "file": "python/ezsdr/session.py",
+  "old": "{-(-behind // 1000) / 1e6:.6f}",
+  "new": "{behind // 1000 / 1e6:.6f}",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
+ },
+ {
+  "id": "LB-2",
+  "name": "EA-16f: a late burst is told without its lateness",
+  "file": "python/ezsdr/session.py",
+  "old": "if behind is not None and behind > 0 else \"\"",
+  "new": "if False else \"\"",
+  "python": "test_telling.Texts.test_ea_16c_each_row_of_the_table"
  }
 ]
