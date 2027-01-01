@@ -148,7 +148,7 @@ impl MockRadio {
                     booked.push((k, self.rx_replay_booking(&terms, rx.origin, rx.ratio, rx.channels.count(), rx.by, cut)?));
                 }
             }
-            if let (true, Some(line)) = (stream.linked(), self.lines.line(Self::rx_key(k))) {
+            if let Some(line) = self.lines.line(Self::rx_key(k)) {
                 for segment in line.plan.iter().filter(|segment| segment.origin >= stream.from) {
                     if let Some(cut) = segment.cut.filter(|cut| *cut > 0) {
                         booked.push((k, self.rx_replay_booking(&terms, segment.origin, segment.config.ratio, segment.config.channels.count(), segment.by, cut)?));

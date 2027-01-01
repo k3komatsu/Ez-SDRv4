@@ -12550,16 +12550,6 @@
       "filter": "ur_29_an_owner_does_not_configure_a_segment_a_stop_dropped_from_the_plan"
     },
     {
-      "id": "P153",
-      "name": "a receive stream without a link still publishes a block after start_rx",
-      "file": "crates/ezsdr-mock-radio/src/lib.rs",
-      "old": "if !self.rx[k].linked() { return None; }",
-      "new": "        // linkless streams have no receive output",
-      "crate": "ezsdr-mock-radio",
-      "test_bin": "mock_layout",
-      "filter": "mr_34_a_layout_unlinked_receive_stream_takes_no_untimed_tune"
-    },
-    {
       "id": "P154",
       "name": "a layout segment records its logical channels in reverse block order",
       "file": "crates/ezsdr-mock-radio/src/lib.rs",
@@ -40993,31 +40983,11 @@
   "filter": "n74_s2_a_view_linked_alone_delivers_and_the_other_publishes_nothing"
  },
  {
-  "id": "N74S2-MOCK-TUNE",
-  "name": "#74 S2: the untimed tune reads the cf32 links only",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "if !self.rx[k].linked() { return; }",
-  "new": "if self.rx[k].links.is_empty() { return; }",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_layout",
-  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment"
- },
- {
-  "id": "N74S2-MOCK-NEXT",
-  "name": "#74 S2: the next segment reads the cf32 links only",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "if !self.rx[k].linked() { return None; }",
-  "new": "if self.rx[k].links.is_empty() { return None; }",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_layout",
-  "filter": "n74_s2_a_stream_linked_by_its_sc16_view_alone_restarts_with_its_segment"
- },
- {
   "id": "N74S2-MOCK-START",
-  "name": "#74 S2: start books a Stop for a stream linked only on its sc16 view",
+  "name": "#74 S2: a stream linked only on its sc16 view keeps no line",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "if !self.rx[k].linked() { let line = self.line(Direction::Rx, k, target, &self.config)?;",
-  "new": "if self.rx[k].links.is_empty() { let line = self.line(Direction::Rx, k, target, &self.config)?;",
+  "old": "if !self.rx[k].linked() { continue; }",
+  "new": "if self.rx[k].links.is_empty() { continue; }",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
   "filter": "n74_s2_a_view_linked_alone_delivers_and_the_other_publishes_nothing"
@@ -61088,16 +61058,6 @@
   "filter": "mr_46_the_next_ready_survives_the_prune"
  },
  {
-  "id": "RX2-39",
-  "name": "RX-2 (MR-46): the queue takes a stream with no link",
-  "file": "crates/ezsdr-mock-radio/src/rx_replay.rs",
-  "old": "if let (true, Some(line)) = (stream.linked(), self.lines.line(Self::rx_key(k))) {",
-  "new": "if let (true, Some(line)) = (true, self.lines.line(Self::rx_key(k))) {",
-  "crate": "ezsdr-mock-radio",
-  "test_bin": "mock_layout",
-  "filter": "mr_46_an_unlinked_stream_does_not_block_the_queue"
- },
- {
   "id": "RX2-40",
   "name": "RX-2 (MR-46): a receive Replay line has the host's call",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
@@ -68944,8 +68904,8 @@
  "id": "LS21",
  "name": "RM-25: an unlinked stream keeps what its start named",
  "file": "crates/ezsdr-mock-radio/src/lib.rs",
- "old": "asked.filter(|_| self.rx[k].linked())",
- "new": "asked.filter(|_| true)",
+ "old": "if line.is_none() { let outcome",
+ "new": "if false { let outcome",
  "crate": "ezsdr-mock-radio",
  "test_bin": "mock_radio",
  "filter": "rm_25_an_unlinked_stream_keeps_no_asked_instant"
@@ -69608,18 +69568,18 @@
   "id": "N44-2c-38",
   "name": "RM-44: planned names the receipt, not the origin",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": ".map(|segment| segment.origin) .filter(|_| read);",
-  "new": ".map(|_| now) .filter(|_| read);",
+  "old": "segment.by == Some(seq))).map(|segment| segment.origin);",
+  "new": "segment.by == Some(seq))).map(|_| now);",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_44_planned_and_discarded_starts"
  },
  {
   "id": "N44-2c-39",
-  "name": "RM-44: a stream nothing reads is planned at an instant",
+  "name": "RM-44: the Mock tells an instant for a start on a stream nothing reads",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": ".map(|segment| segment.origin) .filter(|_| read);",
-  "new": ".map(|segment| segment.origin);",
+  "old": "return self.answer(id, outcome, None);",
+  "new": "return self.answer(id, outcome, Some(now));",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_radio",
   "filter": "rm_44_planned_and_discarded_starts"
@@ -72664,26 +72624,6 @@
   "filter": "rm_46_receive_replay_with_one_start_stopped_against_the_model"
  },
  {
-  "id": "S168-12",
-  "name": "RM-46: the Mock refuses a start that ran out on a stream nothing reads",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "Ok(ended) if ended || !linked =>",
-  "new": "Ok(ended) if ended =>",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "parity",
-  "filter": "rm_46_a_stream_nothing_reads_is_stopped_alike"
- },
- {
-  "id": "S168-13",
-  "name": "RM-46: the Mock keeps no Action for a start on a stream nothing reads",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "self.rx[k].actions.insert(seq, id);",
-  "new": "if self.rx[k].linked() { self.rx[k].actions.insert(seq, id); }",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "parity",
-  "filter": "rm_46_a_stream_nothing_reads_is_stopped_alike"
- },
- {
   "id": "S168-14",
   "name": "UR-29: no look at the loss where a stop_rx is booked",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
@@ -72784,16 +72724,6 @@
   "filter": "mr_20_a_start_in_and_after_the_losing_step"
  },
  {
-  "id": "S168-25",
-  "name": "RM-46: the Mock tells an instant for a stream nothing reads",
-  "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "self.lines.line(Self::rx_key(k)).filter(|_| linked);",
-  "new": "self.lines.line(Self::rx_key(k));",
-  "crate": "ezsdr-acceptance",
-  "test_bin": "parity",
-  "filter": "rm_46_a_stream_nothing_reads_is_stopped_alike"
- },
- {
   "id": "S168-26",
   "name": "RM-46: the Mock tells another start's instant for an id it does not hold",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
@@ -72884,5 +72814,15 @@
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
   "filter": "rm_46_a_stop_rx_ends_the_lo_wait_of_its_own_start_alone"
+ },
+ {
+  "id": "I182-1",
+  "name": "#182 (RM-21): the Mock keeps a line for a stream without a link, which then streams",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if !self.rx[k].linked() { continue; }",
+  "new": "if false { continue; }",
+  "crate": "ezsdr-acceptance",
+  "test_bin": "parity",
+  "filter": "rm_21_a_stream_without_a_link_is_never_streaming_on_either_provider"
  }
 ]

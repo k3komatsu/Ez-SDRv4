@@ -5497,6 +5497,35 @@ fn rm_46_a_stream_nothing_reads_is_stopped_alike() {
 }
 
 #[test]
+fn rm_21_a_stream_without_a_link_is_never_streaming_on_either_provider() {
+    // Nothing reads the stream, so a start without `samples` leaves it free for the next start and for a new value; with a link the second start and the value are refused.
+    for (ports, refused) in [(&[][..], &[][..]), (&["rx0"][..], &["command", "update_parameter"][..])] {
+        let mut pair = rx_fault_pair_ports(&[], vec![], BTreeMap::new(), 1e6, ports);
+        rx_submit(&mut pair, 10, vec![Action::Stop { target: Some(Target::Resource { resource: Ident::parse("radio").unwrap(), path: "rx/s0".to_owned() }) }]);
+        rx_submit(&mut pair, 12, vec![start_rx_samples(None)]);
+        let frequency = Action::UpdateParameter {
+            target: Target::Resource { resource: Ident::parse("radio").unwrap(), path: String::new() },
+            key: key("radio.rx.c0.frequency_hz"),
+            value: Value::num(1.25e9).unwrap(),
+            class: ezsdr_kernel::module_api::UpdateClass::Cold,
+            at: None,
+        };
+        rx_submit(&mut pair, 14, vec![start_rx_samples(Some(1_000)), frequency]);
+        // A bound past the time range: taken in silence where nothing is recorded, and no later stop meets it.
+        if ports.is_empty() {
+            rx_submit(&mut pair, 16, vec![start_rx_samples(Some(10_000_000_000_000_000)), stop_rx(2)]);
+            rx_submit(&mut pair, 18, vec![Action::Stop { target: None }]);
+        }
+        for events in [pair.mock.events(), pair.uhd.events()] {
+            let kinds: Vec<_> = events.iter().filter(|event| event.kind.as_str() == ezsdr_radio::kinds::COMMAND_REJECTED).map(|event| event.payload["kind"].as_str().unwrap().to_owned()).collect();
+            assert_eq!(kinds, refused, "{ports:?}: {events:?}");
+        }
+        pair.mock.finish();
+        pair.uhd.finish();
+    }
+}
+
+#[test]
 fn rm_46_a_stopped_record_is_alike_on_both_providers() {
     // The same on a receive Replay radio at 1 MS/s, of three records of 10 000 samples at 50, 150 and 250 ms, the second stopped in its wait, its lead, its record and its readout: every block, clock, event,
     // `segments` row and counter is equal (`alike`).

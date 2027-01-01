@@ -601,3 +601,4 @@ A transmit port and `TX_UNDERFLOW` (after the v4.0 release); `ALIGNMENT` injecti
 | 2027-01-01 | MR-32, MR-44 | a transmit chain is split at a `fir`, which takes the whole burst; every built-in with `points` is counted | [note 36](../plan/maintenance/36-sim-impairments.md) section 9 |
 | 2027-01-01 | MR-46 | A segment behind a cut waits one Replay packet and the allowance, as RM-25 | [#181](https://github.com/k3komatsu/Ez-SDRv4/issues/181) |
 | 2027-01-01 | MR-29, MR-44 | the Mock serves `stop_rx` (RM-46) | [#168](https://github.com/k3komatsu/Ez-SDRv4/issues/168) |
+| 2027-01-02 | MR-18, MR-29 | a receive stream without a link keeps no line, as in the UHD Module, so it takes every `start_rx` and value RM-21 would refuse as streaming | [#182](https://github.com/k3komatsu/Ez-SDRv4/issues/182) |

@@ -1949,10 +1949,6 @@ impl MockRadio {
     /// these: its phases are drawn at `prepare`.
     fn tune(&mut self, k: usize, key: (i64, Option<u64>), tick: i64) {
         self.rx[k].tuned = Some(key);
-        // Nobody reads its samples (MR-39), nor prunes the models a tune would write.
-        if !self.rx[k].linked() {
-            return;
-        }
         let Some(line) = self.lines.line(stream_key(Direction::Rx, k)) else { return };
         let Some(index) = line.plan.iter().position(|segment| (segment.origin, segment.by) == key) else { return };
         let segment = line.plan[index];
@@ -2418,9 +2414,6 @@ impl MockRadio {
 
     /// The next receive segment of stream `k`'s plan, after the last one begun (RM-25).
     fn rx_next_segment(&self, k: usize) -> Option<Segment> {
-        if !self.rx[k].linked() {
-            return None;
-        }
         let line = self.lines.line(Self::rx_key(k))?;
         line.plan.iter().find(|segment| segment.origin >= self.rx[k].from).copied()
     }
@@ -2822,6 +2815,11 @@ impl MockRadio {
                     Ok(snapshot) => snapshot,
                     Err(refusal) => return self.refuse_start_rx(id, &format!("MR-29: {}", refusal.reason()), now),
                 };
+                // RM-21, RM-44: a stream without a link has no line to book on; its start is only planned, without an instant.
+                if line.is_none() {
+                    let outcome = self.starts.plan(id);
+                    return self.answer(id, outcome, None);
+                }
                 // RM-25: an untimed start takes effect at its receipt, not at the instant the Kernel gave it (RS-19).
                 let asked = requested.filter(|_| !untimed);
                 let e = timeline::command_instant(line, asked, now);
@@ -2835,16 +2833,15 @@ impl MockRadio {
                 if let Some(bound) = bound {
                     self.rx[k].limits.insert(seq, bound);
                 }
-                // An unlinked stream begins no segment, so nothing would read it.
-                if let Some(asked) = asked.filter(|_| self.rx[k].linked()) {
+                if let Some(asked) = asked {
                     self.rx[k].asked.insert(seq, asked);
                 }
                 self.rx[k].actions.insert(seq, id);
                 self.rx[k].snapshots.insert(seq, snapshot);
                 // RM-44: a finite segment, and a stream that reads nothing, are only planned; the answer says where.
-                let read = self.rx[k].linked() && !self.stream_set(Direction::Rx, k, &self.config).0.is_empty();
+                let read = !self.stream_set(Direction::Rx, k, &self.config).0.is_empty();
                 if bound.is_some() || !read {
-                    let origin = self.lines.line(Self::rx_key(k)).and_then(|line| line.plan.iter().find(|segment| segment.by == Some(seq))).map(|segment| segment.origin).filter(|_| read);
+                    let origin = self.lines.line(Self::rx_key(k)).and_then(|line| line.plan.iter().find(|segment| segment.by == Some(seq))).map(|segment| segment.origin);
                     let outcome = self.starts.plan(id);
                     self.answer(id, outcome, origin)?;
                 } else {
@@ -3515,19 +3512,18 @@ impl MockRadio {
         };
         self.rx_replay_release(now)?;
         let stop = Item { e: now, seq: self.arrival(), ready: now, delivered: None, refused: false, kind: Kind::Stop };
-        let linked = self.rx[k].linked();
         let booked = self.rx[k].actions.iter().find(|(_, action)| **action == start).map(|(seq, _)| *seq);
         // Read first: afterwards the plan no longer holds a start that had not begun.
-        let line = self.lines.line(Self::rx_key(k)).filter(|_| linked);
+        let line = self.lines.line(Self::rx_key(k));
         let origin = line.and_then(|line| line.plan.iter().find(|segment| booked.is_some() && segment.by == booked)).map(|segment| segment.origin);
         let ended = match booked {
             Some(seq) => self.lines.stop_start(Self::rx_key(k), seq, stop),
             None => Ok(!self.rx[k].ran_out.contains(&start)),
         };
         Ok(match ended {
-            // A stream without a link records nothing, so none of its starts is refused as recorded.
-            Ok(ended) if ended || !linked => Ok(origin),
-            Ok(_) => Err(ezsdr_radio::RAN_TO_ITS_END.to_owned()),
+            // A stream without a link keeps no start, so none of its starts is refused as recorded.
+            Ok(true) => Ok(origin),
+            Ok(false) => Err(ezsdr_radio::RAN_TO_ITS_END.to_owned()),
             Err(error) => Err(format!("RM-25: {error}")),
         })
     }
@@ -4144,17 +4140,14 @@ impl Provider for MockRadio {
         // RM-21, RM-25: every receive stream with a link runs from T0, its first segment's
         // clock registered at its first block.
         for k in 0..self.rx.len() {
-            if self.profile.rx_replay().is_some() {
-                // MR-46, RM-25: a receive Replay's stream, linked or not, is off at T0: no segment, no Stop to book.
-                let line = self.line(Direction::Rx, k, target, &self.config)?;
-                self.lines.insert(Self::rx_key(k), line);
+            // RM-21: a stream without a link keeps no line, as in the UHD Module: it never runs nor streams.
+            if !self.rx[k].linked() {
                 continue;
             }
-            if !self.rx[k].linked() {
+            if self.profile.rx_replay().is_some() {
+                // MR-46, RM-25: a receive Replay's stream is off at T0: no segment, no Stop to book.
                 let line = self.line(Direction::Rx, k, target, &self.config)?;
                 self.lines.insert(Self::rx_key(k), line);
-                let seq = self.arrival();
-                self.lines.book(Self::rx_key(k), Item { e: target, seq, ready: target, delivered: None, refused: false, kind: Kind::Stop }).map_err(rm25)?;
                 continue;
             }
             let line = self.line(Direction::Rx, k, target, &self.config)?;

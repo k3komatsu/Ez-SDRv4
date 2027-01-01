@@ -4079,12 +4079,14 @@ fn mr_29_start_rx_and_stop_rx_are_the_commands() {
 
 #[test]
 fn rm_46_a_planning_error_refuses_the_stop_and_the_run_goes_on() {
-    // At the end of the time range the cut's sample lands past it, at 1 000 ticks a sample. A stream without a link records nothing, so the Run steps there at once.
-    let mut h = Harness::new("x3xx", &[], &[], &[], None);
-    h.arm_start(2_000_000_000).unwrap();
+    // At the end of the time range the cut's sample lands past it, at 1 000 ticks a sample. A fault at the range's last tick ends the segment after its first sample, so no block needs a time beyond it.
+    let t0 = i64::MAX / 1_000 * 1_000;
+    let env = [("sim.faults", serde_json::json!([{ "at_ns": i64::MAX - t0, "fault": "rx_sequence_error", "target": "radio" }]))];
+    let mut h = Harness::new("ideal", &[], &[], &env, Some((BackPressure::DropOldest, 8)));
+    h.arm_start(t0).unwrap();
     h.actions.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
     h.actions.push(start_rx("mock/rx/s0", None));
-    h.step(2_000_000_000).unwrap();
+    h.step(0).unwrap();
     let stop_rx = |start: i64| Action::Command {
         target: tgt("mock/rx/s0"),
         ns: Namespace::parse("radio").unwrap(),
@@ -4092,7 +4094,6 @@ fn rm_46_a_planning_error_refuses_the_stop_and_the_run_goes_on() {
         params: BTreeMap::from([(key(ezsdr_radio::RX_START_ACTION), Value::from(start))]),
         at: None,
     };
-    h.step(i64::MAX - 2).unwrap();
     h.actions.push(stop_rx(2));
     h.step(i64::MAX - 1).unwrap();
     // The Run goes on: a further stop that names no start is taken in silence.
@@ -5986,7 +5987,7 @@ fn mr_29_a_restart_before_t0_has_only_the_restart_s_row() {
     h.step(14_000_000).unwrap();
     let rows = rx_rows(&h);
     let seen: Vec<_> = rows.iter().map(|row| (row["sequence"].as_u64(), row["origin"]["ticks"].as_i64(), row["ended_at"]["ticks"].as_i64(), row["values"]["c0"]["frequency_hz"].as_f64())).collect();
-    assert_eq!(seen, [(Some(2), Some(10_000_000), None, Some(2.0e9))]);
+    assert_eq!(seen, [(Some(1), Some(10_000_000), None, Some(2.0e9))]);
 }
 
 #[test]
