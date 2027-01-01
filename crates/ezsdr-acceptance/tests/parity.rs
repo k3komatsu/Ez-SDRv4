@@ -6238,6 +6238,21 @@ fn rp_r_s24_parity_a_short_untimed_record_at_the_lowest_rate() {
     assert!(side.events.is_empty(), "no START_LEAD_SHORT and no LATE_COMMAND: {:?}", side.events);
 }
 
+#[test]
+fn rm_40_parity_the_record_behind_one_stopped_in_its_lead() {
+    // #181: at the lowest rate the sweep behind a record stopped in its lead, one packet and 3 ms (23.7 ms), is longer than the start lead: the next one, booked at once, begins behind both and is whole.
+    let mut pair = RxPair::new(RxCase { rate_hz: 200e6 / 2040.0, ..RxCase::default() });
+    pair.start(10, 0, 1_000, None);
+    pair.stop_stream(13, 0);
+    pair.start(15, 0, 1_000, None);
+    let sides = pair.end(300, false);
+    // Taken at 11 ms, the first was to begin 10 ms later; the second a packet, 3 ms and 10 ms behind it, whole samples of 2 040 ticks.
+    let behind = 2_032 + (ms(3) + ms(10) + 2_039) / 2_040;
+    let side = alike_on_the_lattice(sides, 2040, ms(11) + ms(10) + behind * 2_040, ms(1) / 1_000);
+    assert_eq!((side.segments.len(), side.samples(0)), (1, 1_000), "{side:?}");
+    assert!(side.events.is_empty(), "no LATE_COMMAND: {:?}", side.events);
+}
+
 /// RX-2, RX-4: what a receive Replay radio declares is `channels::Description`'s, on both Providers: the capabilities `radio.rx.record_*` and `radio.perf.rx_readout_*` hold the envelope's `replay.rx` values,
 /// and a radio without `rx_replay` seals no `replay.rx` on either Provider (the values they already declared do not change).
 #[test]

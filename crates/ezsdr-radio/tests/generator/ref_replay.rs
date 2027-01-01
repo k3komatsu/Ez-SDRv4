@@ -1,7 +1,7 @@
 //! RX-2's reference model of a receive Replay Run (`RefReplay`, spec 07 RM-40, spec 09 MR-46): a small independent account of what a generated `ReplaySequence` does on a radio with
 //! `rx_replay`, written from the rules rather than from the Mock's state machine. It shares only the reference line (`model::RefLine`, RX-1's) with the other layers and calls nothing of
 //! `ezsdr_radio::replay`: the readout time, the window `w_r`, the queue of readouts, the readiness of the next segment, the guaranteed end after an overrun, the blocks and the
-//! tails are written out here, at 1 MS/s on a 1 GHz root (one tick a nanosecond, 1 000 ticks a sample). Instants are ticks after T0.
+//! tails are written out here, on a 1 GHz root (one tick a nanosecond) at the rate of the terms. Instants are ticks after T0.
 
 use std::collections::BTreeMap;
 
@@ -12,12 +12,8 @@ use super::{EndMode, Fault, Op, ReplaySequence, ReplayTerms};
 const SPP: i64 = 2_032;
 /// The delivery allowance the radio adds to the window, in ticks.
 const ALLOWANCE: i64 = 3_000_000;
-/// The receive window `w_r`: one packet at 1 000 ticks a sample and the allowance (below the 100 ms cap).
-const W: i64 = SPP * 1_000 + ALLOWANCE;
 /// The length of a block the record is cut into, in samples (`BLOCK_LEN`).
 const BLOCK: i64 = 2_000;
-/// The ticks a sample takes.
-const SAMPLE: i64 = 1_000;
 
 /// When an event is stamped: in the primary root (the segment has no clock yet) or in the segment's own clock (a sample index).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -207,6 +203,11 @@ impl Run<'_> {
         model::instant(origin, self.ratio(), k)
     }
 
+    /// The receive window `w_r`: one packet and the allowance (below the 100 ms cap).
+    fn w(&self) -> i64 {
+        SPP * self.at(0, 1) + ALLOWANCE
+    }
+
     /// What a segment cut at `cut` records: the cut, less what an overrun cost.
     fn recorded(&self, by: u64, cut: i64) -> i64 {
         self.segs[&by].kf.map_or(cut, |kf| cut.min(after_overrun(kf)))
@@ -232,7 +233,7 @@ impl Run<'_> {
                     cut,
                     settled,
                     b,
-                    ready: self.started.get(&by).copied().unwrap_or_else(|| (cut_at + 2 * W).max(self.floor)),
+                    ready: self.started.get(&by).copied().unwrap_or_else(|| (cut_at + 2 * self.w()).max(self.floor)),
                     dur: readout(self.terms, b * self.channels * 4),
                 });
             }
@@ -254,7 +255,7 @@ impl Run<'_> {
             .collect()
     }
 
-    /// The instant a `start_rx` of stream `k` received at `t` is ready: `t`, or `W` after the stream's last readout on the queue ends.
+    /// The instant a `start_rx` of stream `k` received at `t` is ready: `t`, or `w_r` after the stream's last readout on the queue ends.
     fn ready(&mut self, k: usize, t: i64) -> i64 {
         let entries = self.entries(t, true);
         let times = Self::schedule(&entries);
@@ -262,10 +263,10 @@ impl Run<'_> {
         match last {
             Some((by, end)) => {
                 self.booked.push((by, end));
-                if end <= t && t < end + W {
+                if end <= t && t < end + self.w() {
                     self.counts.in_sweep += 1;
                 }
-                t.max(end + W)
+                t.max(end + self.w())
             }
             None => t,
         }

@@ -36,17 +36,18 @@ fn rig(streams: usize, extra: &[(&str, serde_json::Value)], link: Option<(BackPr
 
 /// As [`rig`], with the ports that have a link, and (for one stream) both channels c0 and c1 in it.
 fn rig_with(streams: usize, ports: &[&str], two_channels: bool, extra: &[(&str, serde_json::Value)], link: Option<(BackPressure, usize)>) -> Harness {
-    rig_on(streams, ports, two_channels, extra, link, None)
+    rig_on(streams, ports, two_channels, extra, link, None, None)
 }
 
-/// As [`rig_with`], on a `link_gbps` GbE link when one is named (the layout's own default is 1 GbE).
-fn rig_on(streams: usize, ports: &[&str], two_channels: bool, extra: &[(&str, serde_json::Value)], link: Option<(BackPressure, usize)>, link_gbps: Option<i64>) -> Harness {
+/// As [`rig_with`], on a `link_gbps` GbE link when one is named (the layout's own default is 1 GbE), every stream at `rate` when one is (the default is 1 MS/s).
+fn rig_on(streams: usize, ports: &[&str], two_channels: bool, extra: &[(&str, serde_json::Value)], link: Option<(BackPressure, usize)>, link_gbps: Option<i64>, rate: Option<f64>) -> Harness {
     let rx = if streams == 1 && !two_channels { elements(&["0:A:ubx:0"]) } else { elements(&["0:A:ubx:0", "0:B:ubx:0"]) };
     let gbps = link_gbps.map(|gbps| ("link_gbps", Value::List(vec![Scalar::from(gbps)])));
     let selector: Vec<(&str, Value)> = [("rx_replay", on()), ("rx_test_pattern", Value::from("ramp".to_owned()))].into_iter().chain(gbps).collect();
     let constraints = [("radio.rx.c1.stream", eq(Scalar::from(if two_channels { 0 } else { 1 })))];
-    let constraints = if streams == 1 && !two_channels { &constraints[..0] } else { &constraints[..] };
-    let layout = replay_layout(&rx, &selector, constraints, extra, ports);
+    let rates = rate.iter().flat_map(|hz| ["radio.rx.s0.sample_rate_hz", "radio.rx.s1.sample_rate_hz"][..streams].iter().map(|name| (*name, eq(Scalar::try_from(*hz).unwrap()))));
+    let constraints: Vec<(&str, Constraint)> = constraints.into_iter().filter(|_| streams > 1 || two_channels).chain(rates).collect();
+    let layout = replay_layout(&rx, &selector, &constraints, extra, ports);
     PRIMARY_LINK.with(|cell| cell.set(link.unwrap_or((BackPressure::DropOldest, 1_000))));
     let mut h = built(layout);
     PRIMARY_LINK.with(|cell| cell.set((BackPressure::DropOldest, 64)));
@@ -347,18 +348,31 @@ fn mr_46_a_start_inside_a_segment_waits_for_its_readout() {
 }
 
 #[test]
-fn mr_46_a_cut_at_sample_zero_does_not_add_the_host_call() {
+fn mr_46_a_start_behind_a_cut_at_sample_zero_waits_for_the_sweep() {
     let mut h = rig(1, &[], None);
     book(&mut h, "mock/rx/s0", 5_000, B0);
     h.push(stop("mock/rx/s0"));
     h.step(B0 + 3_000_000).unwrap();
-    let now = B0 + 4_000_000;
-    book(&mut h, "mock/rx/s0", 1_000, now);
+    book(&mut h, "mock/rx/s0", 1_000, B0 + 4_000_000);
     let _ = run_due(&mut h, T0 + 400_000_000);
     let r = rows(&h, 0);
     assert_eq!(r.len(), 1, "the first booking was cut at sample 0: no row: {r:?}");
-    // The next segment starts L after the cut of the one before (its origin, sample 0), and takes neither the host's 2 000-sample call nor the 3 ms allowance.
-    assert_eq!(origin_of(&r[0]), lat(lat(B0 + L).max(now) + L), "no host call, no allowance");
+    // The next segment starts one Replay packet, 3 ms and L after the cut of the one before (its origin, sample 0): the device's port is swept that long (RM-40), not the host's 2 000-sample call.
+    assert_eq!(origin_of(&r[0]), lat(lat(B0 + L) + W + L));
+}
+
+#[test]
+fn mr_46_a_start_behind_the_shortest_record_waits_for_its_readout() {
+    // Behind a record that ran the sweep comes after the readout, as it always did: of 2 samples, at 1 MS/s and at the lowest rate (`p` root ticks a sample).
+    for (rate, p) in [(None, 1_000), (Some(200e6 / 2_040.0), 10_200)] {
+        let (w, up) = (2_032 * p + 3_000_000, |t: i64| (t + p - 1) / p * p);
+        let mut h = rig_on(1, &["rx0"], false, &[], None, None, rate);
+        book(&mut h, "mock/rx/s0", 2, B0);
+        book(&mut h, "mock/rx/s0", 1_000, B0 + 1_000_000);
+        let _ = run_due(&mut h, T0 + 900_000_000);
+        let read = up(B0 + L) + 2 * p + 2 * w + rd(8);
+        assert_eq!(rows(&h, 0).iter().map(origin_of).collect::<Vec<_>>(), [up(B0 + L), up(read + w + L)], "{p} ticks a sample");
+    }
 }
 
 #[test]

@@ -2731,9 +2731,9 @@ impl MockRadio {
             call: self.profile.rx_call_samples(),
             allowance: ticks(self.profile.delivery_allowance_ns())?,
         };
-        // MR-46, RM-25: a receive Replay's stream is off until its first `start_rx`, and no host receive call stands between a cut and the next ready: that wait is the readout's and the sweep's (RM-40).
+        // MR-46, RM-25: a receive Replay's stream is off until its first `start_rx`, and its call is one packet of the Replay's path: with the allowance `w_r`, for which the device sweeps a port that recorded nothing too (RM-40).
         if direction == Direction::Rx && self.profile.rx_replay().is_some() {
-            return Ok(Line::off(timeline::Stream { call: 0, allowance: 0, ..stream }));
+            return Ok(Line::off(timeline::Stream { call: self.profile.rx_replay_spp() as i64, ..stream }));
         }
         Ok(Line::new(stream))
     }

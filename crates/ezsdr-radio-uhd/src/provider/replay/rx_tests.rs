@@ -3118,3 +3118,60 @@ fn rm_25_a_replay_start_a_stop_moved_during_its_lo_wait_begins_at_its_new_origin
         assert_eq!(o.count("replay_rx_start"), usize::from(!fails), "B records: {fails}");
     }
 }
+
+/// RM-25, RM-40 (#181): behind a record that never began, stopped in its lead or refused by the device, the port is swept for `w_r`, one packet and 3 ms: the record booked next, at once, begins that and the lead behind the end
+/// planned for it and is whole at every rate. Behind the shortest record that ran, its readout decides, as it always did.
+#[test]
+fn rm_40_the_record_behind_one_that_never_began_is_whole() {
+    let (mut wrong, mut cases) = (Vec::new(), 0);
+    for n in [200, 700, 800, 1_000, 2_040] {
+        let w = 2_032 * n + 3 * MS;
+        for (what, passes) in [("stopped", &[1, 2, 3, 5, 10, 20, 50, 80][..]), ("refused", &[1, 2, 3, 5, 10, 20, 50, 80]), ("ran", &[1])] {
+            for &passes in passes {
+                let mut o = own_rate(1, 1, 0, vec![], n);
+                if what == "refused" {
+                    o.spy.fail_after("replay_rx_start", 0);
+                }
+                o.start(0, if what == "stopped" { 4_000 } else { 2 }, None);
+                let first = o.origin(0);
+                for _ in 0..passes {
+                    o.pass();
+                    o.at(o.dev() + MS / 10);
+                }
+                assert!(o.core.now() < first && o.refusals().len() == usize::from(what == "refused"), "{n} {passes}");
+                if what == "stopped" {
+                    o.stop_fn(0)();
+                }
+                o.start(0, 2_000, None);
+                let origin = lock(&o.core.streams).line(stream_key(Dir::Rx, 0)).unwrap().plan.last().unwrap().origin;
+                // A `Stop` cut it at its first sample. A readout begins two windows behind the record and takes 15 ms and 8 bytes at 80 MB/s (1 GbE).
+                let (behind, whole) = match what {
+                    "stopped" => (w, 2_000),
+                    "refused" => (2 * n + w, 2_000),
+                    _ => (2 * n + 2 * w + 15 * MS + 20 + w, 2_002),
+                };
+                let expected = (first + behind + 10 * MS + n - 1) / n * n;
+                let until = o.dev() + 1_000 * MS;
+                while o.dev() < until && !(o.states()[0] == "idle" && o.stat("rx_record_samples") >= whole) {
+                    o.pass();
+                    o.at(o.dev() + MS / 10);
+                }
+                cases += 1;
+                if o.stat("rx_record_samples") != whole || !o.events(kinds::LATE_COMMAND).is_empty() || origin != expected {
+                    let from = |at: i64| (at - first) as f64 / MS as f64;
+                    wrong.push(format!(
+                        "{n} ticks a sample, {what}, {passes} passes: recorded {} of {whole}, at {:+.3} ms from the first's instant, not {:+.3}",
+                        o.stat("rx_record_samples"),
+                        from(origin),
+                        from(expected)
+                    ));
+                }
+            }
+        }
+    }
+    eprintln!("RM-40: {cases} records behind another; {} wrong", wrong.len());
+    for line in &wrong {
+        eprintln!("  {line}");
+    }
+    assert!(wrong.is_empty());
+}

@@ -155,8 +155,8 @@ impl Terms {
     }
 }
 
-/// The receive Replay terms a generated sequence is timed against: on the 1 GHz root at T0, a 1 MS/s one-channel
-/// receive stream with x3xx's start lead and no host call, the receive window `w_r` and the 10 GbE readout terms.
+/// The receive Replay terms a generated sequence is timed against: on the 1 GHz root at T0, a one-channel
+/// receive stream with x3xx's start lead and one Replay packet as its call, the receive window `w_r` and the 10 GbE readout terms.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReplayTerms {
     /// T0 in root ticks.
@@ -174,14 +174,19 @@ pub struct ReplayTerms {
 impl ReplayTerms {
     /// x3xx's receive Replay terms at 1 MS/s, one channel, 10 GbE, on the 1 GHz root at T0.
     pub fn x3xx() -> ReplayTerms {
+        ReplayTerms::at(1_000)
+    }
+
+    /// The same at `sample` root ticks a sample.
+    pub fn at(sample: u64) -> ReplayTerms {
         let dram = plan_dram(x3xx::REPLAY_DRAM_BYTES, x3xx::REPLAY_WORD_BYTES, 0, 1, x3xx::REPLAY_PORTS).expect("one receive channel fits the replay block");
         let stream = Stream {
             direction: Direction::Rx,
             origin: 0,
-            config: Config { channels: Channels::first(1), ratio: Rational::new(1_000_000_000, 1_000_000).expect("ratio") },
+            config: Config { channels: Channels::first(1), ratio: Rational::new(sample, 1).expect("ratio") },
             lead: x3xx::timing().rx_start_lead_ns,
-            call: 0,
-            allowance: 0,
+            call: 2_032,
+            allowance: 3_000_000,
         };
         let w_r = rx_window_ticks(2_032, stream.config.ratio, x3xx::DELIVERY_ALLOWANCE_NS, x3xx::RX_WAIT_MAX_NS);
         ReplayTerms { t0: 0, root_hz: 1_000_000_000, stream, w_r, readout: x3xx::replay_rx_terms(10, &dram) }
@@ -672,6 +677,11 @@ fn replay_start_pair(rng: &mut Rng) -> Op {
 /// the real recording windows, a Run end inside a recording, queued, readout or quiet window, and one stream sometimes without a
 /// link. Its own salt, so RX-1's `sequence` and `bounded` draws stay unchanged.
 pub fn replay(seed: u64) -> ReplaySequence {
+    replay_at(seed, &ReplayTerms::x3xx())
+}
+
+/// The same with its windows at the rate of `terms`.
+pub fn replay_at(seed: u64, terms: &ReplayTerms) -> ReplaySequence {
     let mut rng = Rng(seed ^ 0xB0_0F);
     let streams = if rng.below(100) < 40 { 2usize } else { 1 };
     // Rounds of start_rx ops; Stop slots are inserted into real windows after the start layout is known.
@@ -730,11 +740,10 @@ pub fn replay(seed: u64) -> ReplaySequence {
         }
         rounds.push((at, assigned));
     }
-    let terms = ReplayTerms::x3xx();
     let ratio = terms.stream.config.ratio;
     let align = terms.readout.record_align_samples.max(1);
     let step = model::instant(0, ratio, 1).max(1);
-    let mut segments = replay_layout(&rounds, &linked, &terms);
+    let mut segments = replay_layout(&rounds, &linked, terms);
     let linked_streams: Vec<u8> = (0..streams as u8).filter(|&k| linked[k as usize]).collect();
     for _ in 0..pending_stops {
         let s = if linked_streams.is_empty() { rng.below(streams as u64) as u8 } else { linked_streams[rng.below(linked_streams.len() as u64) as usize] };
@@ -759,7 +768,7 @@ pub fn replay(seed: u64) -> ReplaySequence {
             let pos = rounds.iter().position(|(round_at, _)| *round_at >= t).unwrap_or(rounds.len());
             rounds.insert(pos, (t, vec![(s, stop)]));
         }
-        segments = replay_layout(&rounds, &linked, &terms);
+        segments = replay_layout(&rounds, &linked, terms);
     }
     // A start received just after a readout ended, in the sweep `w_r` that follows it (RM-40): on the stream that readout belonged to.
     if !segments.is_empty() && rng.below(100) < 35 {
@@ -767,7 +776,7 @@ pub fn replay(seed: u64) -> ReplaySequence {
         let t = w.readout_end + rng.below(2 * terms.w_r as u64) as i64;
         let pos = rounds.iter().position(|(round_at, _)| *round_at >= t).unwrap_or(rounds.len());
         rounds.insert(pos, (t, vec![(w.stream, replay_start(&mut rng))]));
-        segments = replay_layout(&rounds, &linked, &terms);
+        segments = replay_layout(&rounds, &linked, terms);
     }
     let mut faults: Vec<(i64, Fault)> = Vec::new();
     // A two-stream pair: s1 is recording while s0 (stopped by its first overrun) still waits for its cut.

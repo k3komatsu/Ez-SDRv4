@@ -2,7 +2,7 @@
 //! shares only the reference line with the Mock's own timeline; the run is driven the way the Kernel drives a Provider (a step at each due wakeup and at each round, then the Run's end).
 use super::*;
 use crate::generator::ref_replay::{self, At, Block, Counts, Tail};
-use crate::generator::{self, EndMode, Fault, Op, ReplayTerms};
+use crate::generator::{self, EndMode, Fault, Op, ReplaySequence, ReplayTerms};
 use ezsdr_kernel::event::EventSource;
 
 /// The seeds the layer runs (one to two streams).
@@ -60,18 +60,16 @@ fn num(value: serde_json::Value) -> u64 {
     value.as_u64().unwrap_or(0)
 }
 
-/// Runs `seed` on the Mock and the model, compares everything the plan names, and returns the model's counts.
-fn run_seed(seed: u64) -> Counts {
-    let sequence = generator::replay(seed);
+/// Runs `sequence`, drawn from `seed` at the rate of `terms`, on the Mock and the model, compares everything the plan names, and returns the model's counts.
+fn run_seed(seed: u64, sequence: ReplaySequence, terms: &ReplayTerms) -> Counts {
     let streams = sequence.linked.len();
     let (two, step_at_end) = (streams == 1 && seed % 5 == 0, seed % 3 != 0);
     let channels = if two { 2 } else { 1 };
-    let terms = ReplayTerms::x3xx();
-    let expected = ref_replay::expect(&sequence, &terms, channels, step_at_end);
+    let expected = ref_replay::expect(&sequence, terms, channels, step_at_end);
     let env = faults_env(ref_replay::faults_of(&sequence).iter().map(|&(at, fault)| serde_json::json!({ "at_ns": at, "fault": fault_name(fault), "target": "radio" })).collect());
     let ports: Vec<String> = (0..streams).filter(|&k| sequence.linked[k]).map(|k| format!("rx{k}")).collect();
     let ports: Vec<&str> = ports.iter().map(String::as_str).collect();
-    let mut h = rig_on(streams, &ports, two, &env, None, Some(10));
+    let mut h = rig_on(streams, &ports, two, &env, None, Some(10), Some(1e9 / terms.stream.config.ratio.num() as f64));
     let t_end = sequence.end.0;
     let stepped = step_at_end || sequence.end.1 == EndMode::Loss;
     let mut logs: Vec<Log> = Vec::new();
@@ -203,7 +201,7 @@ fn mr_46_receive_replay_against_the_model() {
     let mut total = Counts::default();
     let (mut reversed, mut cut_reversed, mut unlinked, mut three, mut aborts, mut losses, mut two_ch, mut sweeps) = (0, 0, 0, 0, 0, 0, 0, 0u64);
     for seed in SEEDS {
-        let c = run_seed(seed);
+        let c = run_seed(seed, generator::replay(seed), &ReplayTerms::x3xx());
         total.by_bound += c.by_bound;
         total.by_stop += c.by_stop;
         total.waited += c.waited;
@@ -244,4 +242,21 @@ fn mr_46_receive_replay_against_the_model() {
     );
     assert!(total.unread_recording >= 10 && total.unread_queued >= 5 && total.unread_reading >= 10, "the Run's end: {total:?}");
     assert!(aborts >= 20 && losses >= 5 && reversed >= 10 && cut_reversed >= 10 && unlinked >= 5 && three >= 10 && two_ch >= 20 && sweeps >= 10 && total.refused >= 20, "shapes");
+}
+
+/// #181: the same at 100 kS/s, where the sweep behind every record (23.3 ms) is longer than the start lead (10 ms). At 98 kS/s, the lowest rate, the rig's T0 is not on the sample lattice, which the model counts from T0.
+#[test]
+fn mr_46_receive_replay_at_a_low_rate_against_the_model() {
+    let (terms, mut total) = (ReplayTerms::at(10_000), Counts::default());
+    for seed in SEEDS {
+        let c = run_seed(seed, generator::replay_at(seed, &terms), &terms);
+        total.by_bound += c.by_bound;
+        total.by_stop += c.by_stop;
+        total.waited += c.waited;
+        total.overruns += c.overruns;
+        total.freed += c.freed;
+        total.in_sweep += c.in_sweep;
+    }
+    eprintln!("100 kS/s: {total:?}");
+    assert!(total.by_bound >= 1_000 && total.by_stop >= 300 && total.waited >= 200 && total.overruns >= 500 && total.freed >= 50 && total.in_sweep >= 10, "{total:?}");
 }

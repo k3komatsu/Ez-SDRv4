@@ -61099,13 +61099,13 @@
  },
  {
   "id": "RX2-40",
-  "name": "RX-2 (MR-46): a receive Replay line has the host's call and allowance",
+  "name": "RX-2 (MR-46): a receive Replay line has the host's call",
   "file": "crates/ezsdr-mock-radio/src/lib.rs",
-  "old": "return Ok(Line::off(timeline::Stream { call: 0, allowance: 0, ..stream }));",
+  "old": "return Ok(Line::off(timeline::Stream { call: self.profile.rx_replay_spp() as i64, ..stream }));",
   "new": "return Ok(Line::off(stream));",
   "crate": "ezsdr-mock-radio",
   "test_bin": "mock_layout",
-  "filter": "mr_46_a_cut_at_sample_zero_does_not_add_the_host_call"
+  "filter": "mr_46_a_start_behind_a_cut_at_sample_zero_waits_for_the_sweep"
  },
  {
   "id": "RX2-41",
@@ -63963,7 +63963,7 @@
   "id": "RX4-47",
   "name": "RX-4 4b: a receive Replay's line starts with a segment",
   "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
-  "old": "Line::off(timeline::Stream { call: 0, allowance: 0, ..stream })",
+  "old": "Line::off(timeline::Stream { call: ezsdr_radio::x3xx::RX_REPLAY_PACKET_SAMPLES as i64, ..stream })",
   "new": "Line::new(stream)",
   "crate": "ezsdr-radio-uhd",
   "test_bin": "lib",
@@ -72532,5 +72532,25 @@
   "old": "return (n + _RX_BLOCK) / float(self._rx.sample_rate)",
   "new": "return n / float(self._rx.sample_rate)",
   "python": "test_easy_api.EasyApi.test_ea_17_a_capture_on_a_very_slow_stream_needs_no_timeout"
+ },
+ {
+  "id": "I181-1",
+  "name": "#181 (RM-25): the Mock's Replay line waits nothing but the allowance behind a cut",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "call: self.profile.rx_replay_spp() as i64, ..stream",
+  "new": "call: 0, ..stream",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_layout",
+  "filter": "mr_46_a_start_behind_a_cut_at_sample_zero_waits_for_the_sweep"
+ },
+ {
+  "id": "I181-2",
+  "name": "#181 (RM-25): the UHD Module's Replay line waits nothing but the allowance behind a cut",
+  "file": "crates/ezsdr-radio-uhd/src/provider/control.rs",
+  "old": "call: ezsdr_radio::x3xx::RX_REPLAY_PACKET_SAMPLES as i64, ..stream",
+  "new": "call: 0, ..stream",
+  "crate": "ezsdr-radio-uhd",
+  "test_bin": "lib",
+  "filter": "rm_40_the_record_behind_one_that_never_began_is_whole"
  }
 ]

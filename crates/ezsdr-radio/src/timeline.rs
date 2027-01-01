@@ -91,7 +91,8 @@ pub struct Stream {
     /// `radio.timing.rx_start_lead_ns` in root ticks for a receive stream; 0 for a transmit line.
     pub lead: i64,
     /// One receive call, in samples: the longer of `block_len` and the device's packet; 0
-    /// for a Provider whose ready instant is the receipt alone (VH-4).
+    /// for a Provider whose ready instant is the receipt alone (VH-4). Of a receive Replay
+    /// stream, one packet of the Replay's path, for which its port is swept (RM-40).
     pub call: i64,
     /// The delivery allowance after that call, in root ticks.
     pub allowance: i64,

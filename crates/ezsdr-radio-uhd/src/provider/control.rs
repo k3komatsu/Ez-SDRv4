@@ -351,8 +351,12 @@ impl Control {
                 call,
                 allowance,
             };
-            // RM-25, RM-40: a receive Replay's stream is off until its first `start_rx`, and no host receive call stands between a cut and the next ready: that wait is the readout's and the sweep's.
-            if key.0 == Direction::Rx && core.description.rx_replay.is_some() { Line::off(timeline::Stream { call: 0, allowance: 0, ..stream }) } else { Line::new(stream) }
+            // RM-25, RM-40: a receive Replay's stream is off until its first `start_rx`, and its call is one packet of the Replay's path: with the allowance `w_r`, for which a port that recorded nothing is swept too.
+            if key.0 == Direction::Rx && core.description.rx_replay.is_some() {
+                Line::off(timeline::Stream { call: ezsdr_radio::x3xx::RX_REPLAY_PACKET_SAMPLES as i64, ..stream })
+            } else {
+                Line::new(stream)
+            }
         };
         let n = |dir: Dir, k: usize| {
             let rate = core.description.stream_rate(&config, dir, k);
