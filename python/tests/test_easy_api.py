@@ -1517,6 +1517,11 @@ class EasyApi(unittest.TestCase):
             entry = sdr.rx.start(at=t2, samples=5_000)
             self.assertEqual(entry["outcome"]["kind"], "admitted")
 
+    def test_ea_17_a_capture_on_a_very_slow_stream_needs_no_timeout(self) -> None:
+        # #179: the block of 2 000 samples the capture ends with takes 2 s at 1 kS/s, over n / rate + 1 = 1.01 s.
+        with self.connect(self.ideal_profile(), rx={0: ezsdr.Stream(0, sample_rate=1e3)}) as sdr:
+            self.assertEqual(sdr.rx.capture(10).shape, (10,))
+
     def test_ea_17h_a_receive_replay_capture_needs_no_timeout(self) -> None:
         # 12 500 000 samples a channel at 200 MS/s is 62.5 ms of record; two channels read out at 80 MB/s (1 GbE) take 15 ms + 1.25 s = 1.265 s,
         # so record plus readout is 1.3275 s, over the old default n / rate + 1 = 1.0625 s.
@@ -3461,10 +3466,10 @@ class ReceiveReplayTimeouts(unittest.TestCase):
         for ticks, domain, seconds in [(50_000_000, self.ROOT, 1.17), (5_000_000, self.ROOT, 1.13), (50_000_000, {"node": 0, "local": 7}, 1.13)]:
             self.assertEqual(out._timeout(5_000_000, None, {"domain": domain, "ticks": ticks}), seconds)
 
-        # A host radio's default is unchanged: 500 000 samples at 1 MS/s plus 1 s.
+        # A host radio's: 500 000 samples and a block of 2 000 at 1 MS/s, plus 1 s.
         sdr, _ = self.session(replay=False, effective={"radio.rx.c0.stream": 0, "radio.rx.s0.sample_rate_hz": 1_000_000})
         rx0 = ezsdr.session.Rx(sdr, "radio", 0)
-        self.assertEqual(rx0._output()._timeout(500_000, None), 1.5)
+        self.assertEqual(rx0._output()._timeout(500_000, None), 1.502)
 
 
 class Targets(unittest.TestCase):

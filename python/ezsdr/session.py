@@ -43,6 +43,10 @@ CF32_BYTES, SC16_BYTES = 8, 4
 _WIDTHS = {"ezsdr.stream.cf32": CF32_BYTES, "ezsdr.stream.sc16": SC16_BYTES}
 # D(q) = q · fl32(1/32767), UHD's sc16 → fc32 conversion (RM-2): a capture of the sc16 view reads as the cf32 view's values, bit for bit.
 SC16_STEP = np.float32(1.0 / 32767.0)
+# The samples a default timeout adds on a host radio: a capture ends with the receive block its last sample is in, a simulated radio's being this long (MR-12; up to twice
+# with the test switch `block_len_jitter`, where a stream below 2 kS/s needs `timeout`). shortcut: a constant, as a USRP's longer `block_len` takes less than the default's
+# own second at every rate an X3x0 has; declare it in the envelope when a radio has a slower one.
+_RX_BLOCK = 2000
 # What the server says when a device is held by another process, and the line `run` adds to that refusal (EA-16).
 CLAIM = "Failed to claim device"
 CLAIM_HINT = "an earlier RunResult or Session of this process may still be open"
@@ -1335,7 +1339,7 @@ class Rx(_Stream):
 
     def result(self, handle: CaptureRequest, timeout: Optional[float] = None) -> np.ndarray:
         """Waits, in Run time, for ``handle``'s capture and returns its samples (EA-17);
-        ``timeout`` defaults to ``n / rate + 1`` seconds, counted from the request's ``at`` when that is still ahead, on a host radio, and on a receive Replay radio to
+        ``timeout`` defaults to ``(n + 2000) / rate + 1`` seconds (a radio delivers in blocks), counted from the request's ``at`` when that is still ahead, on a host radio, and on a receive Replay radio to
         one second past the end of the readout of what ``start(samples=...)`` has booked on this stream, and at
         least ``n / rate`` plus the readout of ``n`` samples plus 1, counted alike (EA-17h). It does not know a start this client did not
         book, nor an ``at`` on another clock than ``sdr.now``'s: give ``timeout`` then. A request not answered within it is cancelled and
@@ -1378,7 +1382,7 @@ class Output(_Strict):
         now = Fraction(int(self._session.now["ticks"])) if on_root or owed is not None else Fraction(0)
         ahead = max(Fraction(0), (at["ticks"] - now) / self._session._rate) if at is not None and on_root else Fraction(0)
         if replay is None:
-            return n / float(self._rx.sample_rate) + 1.0 + float(ahead)
+            return (n + _RX_BLOCK) / float(self._rx.sample_rate) + 1.0 + float(ahead)
         terms, channels, rate = replay
         first = Fraction(int(n)) / rate + _readout_seconds(terms, int(n), channels) + 1 + ahead
         if owed is None:

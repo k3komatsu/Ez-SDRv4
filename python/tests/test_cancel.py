@@ -211,12 +211,12 @@ class TimeoutCancels(unittest.TestCase):
             self.assertIn("another Session", str(raised.exception))
         self.assertEqual((len(b._connection.ops()), a._connection.ops()), (sent_b, ["submit"]), "neither Session waited or cancelled")
 
-    def test_ea_17_the_default_timeout_is_still_n_over_rate_plus_one(self) -> None:
+    def test_ea_17_the_default_timeout_is_the_samples_a_block_and_a_second(self) -> None:
         sdr = session(Script([rejected(5, CANCELLED)]))
         with self.assertRaises(ezsdr.CaptureTimeout):
             sdr.rx.capture(500_000)
         (wait,) = [r for r in sdr._connection.sent if r["op"] == "wait_for"]
-        self.assertEqual(wait["within"], at(1_500_000_000))  # 500 000 samples at 1 MS/s and one second
+        self.assertEqual(wait["within"], at(1_502_000_000))  # 500 000 samples and a block of 2 000 at 1 MS/s, and one second
 
     def test_ea_17_the_default_timeout_counts_from_an_at_still_ahead(self) -> None:
         for call in ("result", "pieces"):
@@ -229,7 +229,7 @@ class TimeoutCancels(unittest.TestCase):
                 with self.assertRaises(ezsdr.CaptureTimeout):
                     getattr(sdr.rx, call)(handle)
                 (wait,) = [r for r in sdr._connection.sent if r["op"] == "wait_for"]
-                self.assertEqual(wait["within"], at(3_500_000_000))
+                self.assertEqual(wait["within"], at(3_502_000_000))
 
     def test_ea_17_after_a_cancel_python_does_not_wait_again(self) -> None:
         sdr = session(Script([rejected(5, CANCELLED)]))

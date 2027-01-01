@@ -47454,9 +47454,9 @@
   "id": "P10F4-23",
   "name": "EA-17: the default timeout loses its second",
   "file": "python/ezsdr/session.py",
-  "old": "return n / float(self._rx.sample_rate) + 1.0",
-  "new": "return n / float(self._rx.sample_rate)",
-  "python": "test_cancel.TimeoutCancels.test_ea_17_the_default_timeout_is_still_n_over_rate_plus_one"
+  "old": "return (n + _RX_BLOCK) / float(self._rx.sample_rate) + 1.0",
+  "new": "return (n + _RX_BLOCK) / float(self._rx.sample_rate)",
+  "python": "test_cancel.TimeoutCancels.test_ea_17_the_default_timeout_is_the_samples_a_block_and_a_second"
  },
  {
   "id": "P10F4-24",
@@ -72524,5 +72524,13 @@
   "crate": "ezsdr-kernel",
   "test_bin": "device_paced",
   "filter": "kc_45_the_relations_are_read_once_and_within_the_host_budget"
+ },
+ {
+  "id": "DT-1",
+  "name": "EA-17: the default timeout has no receive block",
+  "file": "python/ezsdr/session.py",
+  "old": "return (n + _RX_BLOCK) / float(self._rx.sample_rate)",
+  "new": "return n / float(self._rx.sample_rate)",
+  "python": "test_easy_api.EasyApi.test_ea_17_a_capture_on_a_very_slow_stream_needs_no_timeout"
  }
 ]
