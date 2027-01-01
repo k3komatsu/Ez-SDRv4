@@ -1,5 +1,5 @@
 //! The stage mouth of the simulation impairments: the `Stage` trait, the context a stage
-//! is made with, and the built-in `gain_table` stage (CH-13, plan/maintenance/36-sim-impairments.md §7.1).
+//! is made with, and the built-in stages (CH-13, plan/maintenance/36-sim-impairments.md §7.1).
 
 use std::iter::Sum;
 use std::ops::{Add, Mul};
@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::SimRng;
 use crate::channel::{ChannelSpec, Coupling, Joined, Medium, Radiated, Receive, RootInstant, RxGrid, Transmitter, TxGrid};
 use crate::frontend::{FrontEnd, FrontEndContext};
-use crate::radios::{self, GainTable};
+use crate::radios::{self, BuiltIn};
 
 /// One complex sample a stage reads and writes (CH-13).
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -232,9 +232,17 @@ impl StageImpl {
     }
 }
 
-/// The built-in stages: `gain_table` (CH-13).
+/// The built-in stages, `gain_table`, `iq_imbalance`, `dc_offset`, `pa_table`, `fir` and `dc_notch` (CH-13).
 pub fn builtin() -> Vec<StageImpl> {
-    vec![StageImpl::new("gain_table", "builtin", Make::Stage(make_gain_table))]
+    let entry = |id: &str, make| StageImpl::new(id, "builtin", Make::Stage(make));
+    vec![
+        entry("gain_table", |params, context| make_built_in("gain_table", params, context)),
+        entry("iq_imbalance", |params, context| make_built_in("iq_imbalance", params, context)),
+        entry("dc_offset", |params, context| make_built_in("dc_offset", params, context)),
+        entry("pa_table", |params, context| make_built_in("pa_table", params, context)),
+        entry("fir", |params, context| make_built_in("fir", params, context)),
+        entry("dc_notch", |params, context| make_built_in("dc_notch", params, context)),
+    ]
 }
 
 /// The built-in stages followed by `extra`; a control character in an id or version, the version `-` (the listing's mark of a built-in), an `extra` id without a dot between two non-empty parts and a repeated id are refused (CH-13).
@@ -445,34 +453,104 @@ fn check_ident() -> Ident {
     Ident::parse("check").expect("check is an Ident")
 }
 
-fn make_gain_table(params: &Value, _context: StageContext) -> Result<Box<dyn Stage>, String> {
-    let table = radios::gain_table_from_value(params)?;
-    Ok(from_gain_table(std::sync::Arc::new(table)))
+/// The time constant of `dc_notch` in seconds: the X3xx's `2^20` samples at 200 MHz.
+const DC_NOTCH_TAU_S: f64 = (1u64 << 20) as f64 / 200e6;
+
+fn make_built_in(model: &str, params: &Value, context: StageContext) -> Result<Box<dyn Stage>, String> {
+    let built_in = radios::parse_built_in(model, model, params, context.place.direction)?;
+    if matches!(&built_in, BuiltIn::Fir(fir) if fir.center() > 0) {
+        return Err("the radio applies a fir with a center over a whole burst".to_owned());
+    }
+    Ok(from_built_in(std::sync::Arc::new(built_in)))
 }
 
-/// A `gain_table` stage over a table already read and checked, shared by every instance made from it (CH-13): the Mock builds one for each burst without parsing the table again.
-pub fn from_gain_table(table: std::sync::Arc<GainTable>) -> Box<dyn Stage> {
-    Box::new(GainTableStage { table, factor: Iq { re: 1.0, im: 0.0 } })
+/// A built-in stage over parameters already read and checked, shared by every instance made from it (CH-13): the Mock builds one for each burst without parsing the table again.
+///
+/// A `Stage` is causal, so a `fir` with a center above 0 panics in `process`: [`radios::Fir::apply`] takes a whole burst.
+pub fn from_built_in(built_in: std::sync::Arc<BuiltIn>) -> Box<dyn Stage> {
+    Box::new(BuiltInStage { built_in, applied: Applied::Nothing, dc: Iq::ZERO })
 }
 
-struct GainTableStage {
-    table: std::sync::Arc<GainTable>,
-    factor: Iq,
+struct BuiltInStage {
+    built_in: std::sync::Arc<BuiltIn>,
+    applied: Applied,
+    /// What `dc_notch` has tracked; no `begin` clears it, as the device's integrator runs on.
+    dc: Iq,
 }
 
-impl Stage for GainTableStage {
+/// What the latest `begin` set the stage to do.
+enum Applied {
+    Nothing,
+    Factor(Iq),
+    Imbalance { re: Iq, im: Iq },
+    Offset(Iq),
+    Pa { corners: radios::PaCorners, gain_db: f64 },
+    Fir { taps: Vec<Iq>, history: Vec<Iq> },
+    Notch { alpha: f64 },
+}
+
+impl Stage for BuiltInStage {
     fn begin(&mut self, begin: &Begin) {
-        let ((db, deg), _) = radios::lookup(&self.table, begin.frequency_hz, begin.gain_db);
-        let (re, im) = radios::complex_gain(db, deg);
-        self.factor = Iq { re, im };
+        self.applied = match &*self.built_in {
+            BuiltIn::GainTable(table) => {
+                let ((db, deg), _) = radios::lookup(table, begin.frequency_hz, begin.gain_db);
+                let (re, im) = radios::complex_gain(db, deg);
+                Applied::Factor(Iq { re, im })
+            }
+            BuiltIn::IqImbalance(table) => {
+                let ((db, deg), _) = table.at(begin.frequency_hz);
+                let (re, im) = radios::complex_gain(db / 2.0, -deg / 2.0);
+                let (q_re, q_im) = radios::complex_gain(-db / 2.0, deg / 2.0);
+                // The imaginary part's factor is j times the second gain.
+                Applied::Imbalance { re: Iq { re, im }, im: Iq { re: -q_im, im: q_re } }
+            }
+            BuiltIn::DcOffset(table) => Applied::Offset(table.at(begin.frequency_hz).0),
+            BuiltIn::PaTable(table) => Applied::Pa { corners: table.corners(begin.frequency_hz, begin.gain_db).0, gain_db: begin.gain_db },
+            BuiltIn::Fir(fir) => match fir.taps(radios::rate_key(begin.rate), begin.frequency_hz).0 {
+                Some(taps) => Applied::Fir { history: vec![Iq::ZERO; taps.len() - 1], taps },
+                None => Applied::Nothing,
+            },
+            BuiltIn::DcNotch => {
+                let rate = begin.rate.num() as f64 / begin.rate.den() as f64;
+                Applied::Notch { alpha: (1.0 / (DC_NOTCH_TAU_S * rate)).min(1.0) }
+            }
+        };
     }
 
     fn process(&mut self, samples: &mut [Iq]) {
-        let g = self.factor;
-        for sample in samples {
-            let (re, im) = (sample.re, sample.im);
-            sample.re = re * g.re - im * g.im;
-            sample.im = re * g.im + im * g.re;
+        match &mut self.applied {
+            Applied::Nothing => {}
+            Applied::Factor(factor) => samples.iter_mut().for_each(|sample| *sample = *sample * *factor),
+            Applied::Imbalance { re, im } => samples.iter_mut().for_each(|sample| *sample = *re * sample.re + *im * sample.im),
+            Applied::Offset(offset) => samples.iter_mut().for_each(|sample| *sample = *sample + *offset),
+            Applied::Pa { corners, gain_db } => {
+                let BuiltIn::PaTable(table) = &*self.built_in else { unreachable!("a pa_table begin set this") };
+                samples.iter_mut().for_each(|sample| *sample = table.out(*corners, *sample, *gain_db));
+            }
+            Applied::Fir { taps, history } => {
+                let BuiltIn::Fir(fir) = &*self.built_in else { unreachable!("a fir begin set this") };
+                assert_eq!(fir.center(), 0, "a Stage is causal: a fir with a center takes a whole burst (Fir::apply)");
+                let kept = history.len();
+                history.extend_from_slice(samples);
+                for (n, sample) in samples.iter_mut().enumerate() {
+                    *sample = taps.iter().enumerate().map(|(i, h)| *h * history[kept + n - i]).sum();
+                }
+                history.drain(..history.len() - kept);
+            }
+            Applied::Notch { alpha } => {
+                for sample in samples {
+                    let out = *sample + self.dc * -1.0;
+                    self.dc = self.dc + out * *alpha;
+                    *sample = out;
+                }
+            }
+        }
+    }
+
+    fn memory(&self) -> usize {
+        match &self.applied {
+            Applied::Fir { history, .. } => history.len(),
+            _ => 0,
         }
     }
 }

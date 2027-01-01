@@ -2443,3 +2443,218 @@ fn s1b_w5_arm_fixes_each_transmit_grid() {
     radio.mock.arm().unwrap();
     assert_eq!(radio.mock.tx_grid(0), None, "a Mock without sim.channel has no transmit grid");
 }
+
+/// What the loopback must receive at gain 0 with no delay: `sent` from sample 1 000 (rounded to `f32` on the way), then `rx` over the whole continuous stream.
+fn s3_expected(sent: &[Iq], rx: impl Fn(&mut [Iq])) -> Vec<(f32, f32)> {
+    let mut stream = vec![Iq::ZERO; 6_000];
+    for (slot, x) in stream[1_000..].iter_mut().zip(sent) {
+        *slot = Iq { re: f64::from(x.re as f32), im: f64::from(x.im as f32) };
+    }
+    rx(&mut stream);
+    stream.iter().map(|y| (wire(f64::from(y.re as f32)), wire(f64::from(y.im as f32)))).collect()
+}
+
+fn s3_points(model: &str, point: serde_json::Value) -> serde_json::Value {
+    json!({ "model": model, "lookup": "linear", "points": [point] })
+}
+
+fn s3_fir_stage(rate_hz: f64, center: usize, taps: &[(f64, f64)]) -> serde_json::Value {
+    let taps: Vec<[f64; 2]> = taps.iter().map(|(re, im)| [*re, *im]).collect();
+    json!({ "model": "fir", "lookup": "nearest", "center": center, "points": [{ "rate_hz": rate_hz, "frequency_hz": 1e9, "taps": taps }] })
+}
+
+/// `y[n] = sum_i h[i] x[n + center - i]`, the index modulo the length with `repeat`.
+fn s3_convolve(h: &[(f64, f64)], center: usize, repeat: bool, x: &[Iq]) -> Vec<Iq> {
+    let length = x.len() as i64;
+    (0..length)
+        .map(|n| {
+            let mut y = Iq::ZERO;
+            for (i, (re, im)) in h.iter().enumerate() {
+                let m = n + center as i64 - i as i64;
+                let m = if repeat { m.rem_euclid(length) } else { m };
+                if (0..length).contains(&m) {
+                    y = y + Iq { re: *re, im: *im } * x[m as usize];
+                }
+            }
+            y
+        })
+        .collect()
+}
+
+#[test]
+fn s3_7_each_built_in_in_the_loopback() {
+    let samples: Vec<(f32, f32)> = (0..64).map(|n| (d((n - 30) * 400), d((17 - n) * 300))).collect();
+    let x: Vec<Iq> = samples.iter().map(|(re, im)| Iq { re: f64::from(*re), im: f64::from(*im) }).collect();
+    let unit = |db: f64, deg: f64| {
+        let (a, r) = (10f64.powf(db / 20.0), deg * std::f64::consts::PI / 180.0);
+        Iq { re: a * r.cos(), im: a * r.sin() }
+    };
+    let imbalance = |x: &[Iq]| -> Vec<Iq> { x.iter().map(|x| unit(1.5, -10.0) * x.re + unit(-1.5, 10.0) * Iq { re: 0.0, im: x.im }).collect() };
+    let taps = [(0.5, 0.125), (0.25, -0.25), (-0.125, 0.0)];
+    let iq_stage = s3_points("iq_imbalance", json!({ "frequency_hz": 1e9, "amplitude_db": 3.0, "phase_deg": 20.0 }));
+    let pa_rows = json!([[-40.0, 0.0, 0.0], [0.0, -6.0, 40.0]]);
+    let pa = |x: &Iq| -> Iq {
+        let u = (20.0 * x.re.hypot(x.im).log10()).max(-40.0);
+        let t = (u + 40.0) / 40.0;
+        *x * unit(-6.0 * t, 40.0 * t)
+    };
+    let alpha = 1.0 / ((1u64 << 20) as f64 / 200e6 * 1e6);
+    let notch = |stream: &mut [Iq]| {
+        let mut s = Iq::ZERO;
+        for sample in stream {
+            let out = *sample + s * -1.0;
+            s = s + out * alpha;
+            *sample = out;
+        }
+    };
+    type Case<'a> = (&'a str, Vec<serde_json::Value>, Vec<serde_json::Value>, Vec<Iq>, Box<dyn Fn(&mut [Iq]) + 'a>);
+    let none = || Box::new(|_: &mut [Iq]| {}) as Box<dyn Fn(&mut [Iq])>;
+    let cases: Vec<Case> = vec![
+        ("iq tx", vec![iq_stage.clone()], vec![], imbalance(&x), none()),
+        ("iq rx", vec![], vec![iq_stage], x.clone(), Box::new(|stream| stream.copy_from_slice(&imbalance(stream)))),
+        ("dc_offset", vec![s3_points("dc_offset", json!({ "frequency_hz": 1e9, "offset": [0.125, -0.0625] }))], vec![], x.iter().map(|x| *x + Iq { re: 0.125, im: -0.0625 }).collect(), none()),
+        ("pa_table", vec![s3_points("pa_table", json!({ "frequency_hz": 1e9, "gain_db": 0.0, "rows": pa_rows }))], vec![], x.iter().map(&pa).collect(), none()),
+        ("fir tx", vec![s3_fir_stage(1e6, 1, &taps)], vec![], s3_convolve(&taps, 1, false, &x), none()),
+        ("fir rx", vec![], vec![s3_fir_stage(1e6, 0, &taps)], x.clone(), Box::new(|stream| stream.copy_from_slice(&s3_convolve(&taps, 0, false, stream)))),
+        ("dc_notch", vec![], vec![json!({ "model": "dc_notch" })], x.clone(), Box::new(notch)),
+    ];
+    for (what, tx, rx, sent, reference) in cases {
+        let (world, mut radio) = stage_rig(staged(tx, rx));
+        let received = loopback_burst(&world, &mut radio, &samples);
+        let want = s3_expected(&sent, reference);
+        assert_eq!(received.len(), want.len(), "{what}");
+        for ((k, re, im), want) in received.iter().zip(&want) {
+            assert_eq!((re.to_bits(), im.to_bits()), (want.0.to_bits(), want.1.to_bits()), "{what}: sample {k}");
+        }
+        assert_ne!(want, s3_expected(&x, |_| {}), "{what}: the stage changes what is heard");
+    }
+}
+
+#[test]
+fn s3_8_a_fir_splits_the_chain_and_takes_the_whole_burst() {
+    let taps: Vec<(f64, f64)> = (0..9).map(|i| (0.2 - 0.03 * i as f64, 0.01 * i as f64)).collect();
+    let center = 4;
+    // test.memory5 (x[n] + x[n-5]), the fir, test.memory1 (x[n] + 0.5 x[n-1]); a repeat is their periodic steady state.
+    let reference = |x: &[Iq], repeat: bool| {
+        let delayed = |x: &[Iq], by: usize, scale: f64| -> Vec<Iq> {
+            let period = x.len();
+            (0..period)
+                .map(|n| {
+                    if repeat {
+                        x[n] + x[(n + period * by - by) % period] * scale
+                    } else if n >= by {
+                        x[n] + x[n - by] * scale
+                    } else {
+                        x[n]
+                    }
+                })
+                .collect()
+        };
+        delayed(&s3_convolve(&taps, center, repeat, &delayed(x, 5, 1.0)), 1, 0.5)
+    };
+    for (length, repeat) in [(70_000, false), (70_000, true), (3, false), (3, true)] {
+        let samples: Vec<(f32, f32)> = (0..length).map(|n| (d(((n % 97) as i16 - 40) * 90), d(((n * 7 % 89) as i16 - 44) * 90))).collect();
+        let x: Vec<Iq> = samples.iter().map(|(re, im)| Iq { re: f64::from(*re), im: f64::from(*im) }).collect();
+        let chain = vec![model_stage("test.memory5"), s3_fir_stage(1e6, center, &taps), model_stage("test.memory1")];
+        let (world, mut radio) = stage_rig(staged(chain, vec![]));
+        radio.push(burst(&radio, &world, world.waveform(&samples), 1_000, repeat));
+        step(&world, &mut [&mut radio], 0);
+        step(&world, &mut [&mut radio], (2 * length as i64 + 2_000) * 1_000);
+        let received = radio.received(0);
+        let want = reference(&x, repeat);
+        let heard = if repeat { 2 * length } else { length };
+        for n in 0..heard {
+            let (k, re, im) = received[1_000 + n];
+            assert_eq!(k, 1_000 + n as i64);
+            let y = want[n % length];
+            let want = (wire(f64::from(y.re as f32)), wire(f64::from(y.im as f32)));
+            assert_eq!((re.to_bits(), im.to_bits()), (want.0.to_bits(), want.1.to_bits()), "length {length}, repeat {repeat}: sample {n}");
+        }
+    }
+
+    // A non-finite sample is named by its index in the chain: a stage after the fir, the fir itself, and the cast back to f32 after a last fir.
+    let samples = ramp(16);
+    let huge = |size: f64| s3_fir_stage(1e6, 0, &[(size, 0.0), (size, 0.0)]);
+    let cases = [
+        (vec![model_stage("test.memory1"), huge(1.0), bad_stage("s3-after", 0, "nan", 1, 0)], 2, "test.bad"),
+        (vec![model_stage("test.memory1"), huge(1.7e308), huge(1.7e308)], 2, "fir"),
+        (vec![huge(1.7e308), huge(1.7e308), model_stage("test.memory1")], 1, "fir"),
+        (vec![model_stage("test.memory1"), huge(1e60)], 1, "fir"),
+    ];
+    for (chain, index, model) in cases {
+        let (world, mut radio) = stage_rig(staged(chain, vec![]));
+        failed_with(book_and_step(&world, &mut radio, &samples, false), &tx_text(index, model));
+    }
+}
+
+#[test]
+fn s3_9_lookups_are_counted_once_per_burst_and_per_start() {
+    const T0: i64 = 2_000_000_000;
+    // Every table with points is Outside here: its one frequency is not the channel's. A fir of another rate is Outside, one of the stream's rate and frequency is Exact, dc_notch has nothing to look up.
+    let iq = s3_points("iq_imbalance", json!({ "frequency_hz": 5e8, "amplitude_db": 0.0, "phase_deg": 0.0 }));
+    let dc = s3_points("dc_offset", json!({ "frequency_hz": 5e8, "offset": [0.0, 0.0] }));
+    let pa = s3_points("pa_table", json!({ "frequency_hz": 5e8, "gain_db": 0.0, "rows": [[-10.0, 0.0, 0.0], [0.0, 0.0, 0.0]] }));
+    let other_rate = s3_fir_stage(2e6, 0, &[(1.0, 0.0)]);
+    let exact = s3_fir_stage(1e6, 0, &[(1.0, 0.0)]);
+    let mut environment = json!({
+        "sim.seed": 3,
+        "sim.channel": { "couplings": [{ "tx": "radio", "tx_channel": 0, "rx": "radio", "rx_channel": 0, "gain_db": 0.0 }] },
+        "sim.faults": [{ "at_ns": 5_000_000, "fault": "rx_overflow", "target": "radio" }],
+    });
+    environment["sim.radios"] = json!({ "radio": {
+        "tx": { "0": { "stages": [iq.clone(), dc, pa, other_rate.clone(), exact.clone()] } },
+        "rx": { "0": { "stages": [iq, other_rate, exact, { "model": "dc_notch" }] } },
+    } });
+    let world = World::new(environment);
+    let frequency = eq(Scalar::try_from(1e9).unwrap());
+    let constraints = [
+        ("radio.tx.c0.stream", eq(Scalar::from(0))),
+        ("radio.tx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap())),
+        ("radio.tx.c0.frequency_hz", frequency.clone()),
+        ("radio.rx.s0.sample_rate_hz", eq(Scalar::try_from(1e6).unwrap())),
+        ("radio.rx.c0.frequency_hz", frequency),
+    ];
+    let mut radio = prepare(&world, Options { profile: "x3xx", constraints: &constraints, stages: test_stages(), ..Options::default() }).unwrap();
+    radio.mock.arm().unwrap();
+    radio.mock.start(Some(TimePoint::new(ROOT, T0))).unwrap();
+    let outside = |radio: &Radio| radio.section("stats")["impairment_outside"].as_u64().unwrap();
+    step(&world, &mut [&mut radio], T0);
+    step(&world, &mut [&mut radio], T0 + 8_000_000);
+    assert_eq!(outside(&radio), 2, "one receive start: iq_imbalance and the fir without the rate");
+    step(&world, &mut [&mut radio], T0 + 300_000_000);
+    assert!(radio.section("faults").as_array().unwrap().iter().any(|row| row["applied"] == true), "the overflow was applied: {}", radio.section("faults"));
+    assert_eq!(outside(&radio), 2, "an overflow counts nothing");
+    radio.push(burst(&radio, &world, world.waveform(&ramp(32)), 400_000, false));
+    step(&world, &mut [&mut radio], T0 + 300_000_000);
+    assert_eq!(outside(&radio), 6, "one burst: iq_imbalance, dc_offset, pa_table and the fir without the rate: {}", radio.section("rejected"));
+    radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    radio.push(Action::Command { target: tgt("mock/rx/s0"), ns: ezsdr_kernel::spec::Namespace::parse("radio").unwrap(), verb: Ident::parse("start_rx").unwrap(), params: BTreeMap::new(), at: None });
+    step(&world, &mut [&mut radio], T0 + 300_000_000);
+    step(&world, &mut [&mut radio], T0 + 320_000_000);
+    assert_eq!(outside(&radio), 8, "a restart is a start");
+    assert_eq!(radio.section("stats")["impairment_interpolated"], 0);
+}
+
+#[test]
+fn s3_10_dc_notch_keeps_its_state_over_an_overflow_and_a_restart() {
+    let t0 = s4a::T0;
+    // A DC of 0.5 on the receive side, removed; by 100 ms nothing of it is left, unless a begin starts the notch again.
+    let (world, mut radio) = x3_rig(vec![], vec![add_stage(0.5), json!({ "model": "dc_notch" })], json!([{ "at_ns": 100_000_000, "fault": "rx_overflow", "target": "radio" }]), None);
+    step(&world, &mut [&mut radio], t0 + 50_000_000);
+    let early = radio.received(0);
+    assert!(early.iter().any(|(_, re, _)| *re > 0.4), "the DC arrives before the notch has tracked it");
+    let seen = early.len();
+    step(&world, &mut [&mut radio], t0 + 90_000_000);
+    let settled = radio.received(0).len();
+    step(&world, &mut [&mut radio], t0 + 300_000_000);
+    assert!(radio.section("faults").as_array().unwrap().iter().any(|row| row["applied"] == true), "the overflow was applied: {}", radio.section("faults"));
+    radio.push(Action::Stop { target: Some(tgt("mock/rx/s0")) });
+    radio.push(s4a::start_rx(None));
+    step(&world, &mut [&mut radio], t0 + 300_000_000);
+    step(&world, &mut [&mut radio], t0 + 320_000_000);
+    let received = radio.received(0);
+    assert!(seen > 0 && received.len() > settled + 10_000);
+    for (k, re, im) in &received[settled..] {
+        assert!(re.abs() < 1e-3 && im.abs() < 1e-3, "sample {k}: {re} {im}");
+    }
+}

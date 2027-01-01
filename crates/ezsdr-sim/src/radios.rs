@@ -6,12 +6,13 @@ use std::sync::OnceLock;
 
 use ezsdr_kernel::binding::{AdmissionCheck, CheckStage, Violation};
 use ezsdr_kernel::spec::{Ident, Key, Namespace, Value};
+use ezsdr_kernel::stream::Direction;
 use ezsdr_kernel::time::Rational;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::stage::{Kind, StageImpl};
+use crate::stage::{Iq, Kind, StageImpl};
 
 /// The environment section carrying the simulation impairments (CH-13).
 pub const RADIOS_SECTION: &str = "sim.radios";
@@ -26,6 +27,9 @@ const TX_CHANNEL_FIELDS: &[&str] = &["loop_delay_samples", "tx_delay_samples", "
 const RX_CHANNEL_FIELDS: &[&str] = &["rx_delay_samples", "frequency_shift_hz", "stages"];
 const GAIN_TABLE_FIELDS: &[&str] = &["model", "lookup", "source", "points"];
 const GAIN_POINT_FIELDS: &[&str] = &["frequency_hz", "gain_db", "db", "deg"];
+const FIR_FIELDS: &[&str] = &["model", "lookup", "source", "center", "points"];
+const DC_NOTCH_FIELDS: &[&str] = &["model", "source"];
+const MAX_TAPS: usize = 1024;
 
 /// A server's own stage id as `stage::table` takes it: a dot between two non-empty parts, no control character (CH-13).
 const MODEL_PATTERN: &str = r"^[^.\u0000-\u001f\u007f-\u009f]+\.[^\u0000-\u001f\u007f-\u009f]+$";
@@ -230,19 +234,15 @@ impl GainTable {
         if points.iter().any(|point| !(-400.0..=400.0).contains(&point.gain_db) || !(-400.0..=400.0).contains(&point.db)) {
             return Err("points must have gain_db and db in -400 ..= 400".to_owned());
         }
-        if let Some(index) = first_duplicate(&points) {
+        let keys: Vec<(f64, f64)> = points.iter().map(|point| (key(point.frequency_hz.round()), key(point.gain_db))).collect();
+        if let Some(index) = first_duplicate(&keys) {
             return Err(format!("points[{index}]: duplicates an earlier point (same rounded frequency_hz and gain_db)"));
         }
-        let (frequencies, gains) = axes_of(&points);
+        let (frequencies, gains) = axes_of(&keys);
         if points.len() != frequencies.len() * gains.len() {
             return Err("points are not a rectangular grid over frequency_hz and gain_db".to_owned());
         }
-        let mut grid = vec![0; points.len()];
-        for (index, point) in points.iter().enumerate() {
-            let f = frequencies.partition_point(|value| *value < key(point.frequency_hz.round()));
-            let g = gains.partition_point(|value| *value < key(point.gain_db));
-            grid[f * gains.len() + g] = index;
-        }
+        let grid = grid_of(&keys, &frequencies, &gains);
         Ok(GainTable { lookup, source, points, frequencies, gains, grid })
     }
 
@@ -262,13 +262,237 @@ impl GainTable {
     }
 }
 
-/// One stage entry of a channel: the built-in table or a server-registered stage (CH-13).
+/// Points along one rounded-frequency axis, sorted (CH-13).
+#[derive(Clone, PartialEq, Debug)]
+struct Curve<V> {
+    frequencies: Vec<f64>,
+    values: Vec<V>,
+}
+
+impl<V: Clone> Curve<V> {
+    /// `points` of (rounded frequency, value) with no repeated frequency.
+    fn new(mut points: Vec<(f64, V)>) -> Curve<V> {
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (frequencies, values) = points.into_iter().unzip();
+        Curve { frequencies, values }
+    }
+
+    fn at(&self, lookup: Lookup, frequency_hz: f64, mix: impl Fn(&V, &V, f64) -> V) -> (V, Class) {
+        let query = frequency_hz.round();
+        match lookup {
+            Lookup::Nearest => {
+                let (class, index) = nearest_index(&self.frequencies, query);
+                (self.values[index].clone(), class)
+            }
+            Lookup::Linear => {
+                let (class, lower, upper, t) = linear_axis(&self.frequencies, query);
+                (mix(&self.values[lower], &self.values[upper], t), class)
+            }
+        }
+    }
+}
+
+fn mix_iq(a: Iq, b: Iq, t: f64) -> Iq {
+    Iq { re: interpolate(a.re, b.re, t), im: interpolate(a.im, b.im, t) }
+}
+
+/// The built-in `iq_imbalance` stage parameters (CH-13).
+#[derive(Clone, PartialEq, Debug)]
+pub struct IqImbalance {
+    lookup: Lookup,
+    /// (`amplitude_db`, `phase_deg`) by frequency.
+    curve: Curve<(f64, f64)>,
+}
+
+impl IqImbalance {
+    /// The amplitude imbalance in dB and the phase imbalance in degrees, in `[-180, 180)`: half of it is applied, so a turn more would flip the sign.
+    pub(crate) fn at(&self, frequency_hz: f64) -> ((f64, f64), Class) {
+        let ((db, deg), class) = self.curve.at(self.lookup, frequency_hz, |a, b, t| (interpolate(a.0, b.0, t), interpolate_deg(a.1, b.1, t)));
+        ((db, fold_deg(deg)), class)
+    }
+}
+
+/// The built-in `dc_offset` stage parameters (CH-13).
+#[derive(Clone, PartialEq, Debug)]
+pub struct DcOffset {
+    lookup: Lookup,
+    curve: Curve<Iq>,
+}
+
+impl DcOffset {
+    pub(crate) fn at(&self, frequency_hz: f64) -> (Iq, Class) {
+        self.curve.at(self.lookup, frequency_hz, |a, b, t| mix_iq(*a, *b, t))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct PaPoint {
+    frequency_hz: f64,
+    gain_db: f64,
+    /// `[in_dbfs, gain_db, phase_deg]`, `in_dbfs` strictly increasing.
+    rows: Vec<[f64; 3]>,
+}
+
+impl PaPoint {
+    /// This point's output for `x` at the channel's gain `gain_db`.
+    fn out(&self, x: Iq, gain_db: f64) -> Iq {
+        let u = 20.0 * x.re.hypot(x.im).log10() + (gain_db - self.gain_db);
+        let rows = &self.rows;
+        let upper = rows.partition_point(|row| row[0] <= u);
+        let (db, deg) = if upper == 0 {
+            (rows[0][1], rows[0][2])
+        } else if upper == rows.len() {
+            // Saturation: above the last row the output amplitude is held; from the direction alone, a huge sample cannot overflow.
+            let [in_last, gain_last, phase_last] = rows[upper - 1];
+            let (re, im) = complex_gain(in_last + gain_last - (gain_db - self.gain_db), phase_last);
+            return x.unit() * Iq { re, im };
+        } else {
+            let (a, b) = (rows[upper - 1], rows[upper]);
+            let t = interpolation_t(u, a[0], b[0]);
+            (interpolate(a[1], b[1], t), interpolate_deg(a[2], b[2], t))
+        };
+        let (re, im) = complex_gain(db, deg);
+        x * Iq { re, im }
+    }
+}
+
+/// The points around one channel's frequency and gain in a `pa_table`, and the weights between them.
+#[derive(Clone, Copy)]
+pub(crate) struct PaCorners {
+    /// (f0, g0), (f1, g0), (f0, g1), (f1, g1).
+    points: [usize; 4],
+    tf: f64,
+    tg: f64,
+}
+
+/// The built-in `pa_table` stage parameters (CH-13).
+#[derive(Clone, PartialEq, Debug)]
+pub struct PaTable {
+    lookup: Lookup,
+    points: Vec<PaPoint>,
+    frequencies: Vec<f64>,
+    gains: Vec<f64>,
+    grid: Vec<usize>,
+}
+
+impl PaTable {
+    pub(crate) fn corners(&self, frequency_hz: f64, gain_db: f64) -> (PaCorners, Class) {
+        let query = frequency_hz.round();
+        let (frequency_class, f0, f1, tf, gain_class, g0, g1, tg) = match self.lookup {
+            Lookup::Nearest => {
+                let (frequency_class, f) = nearest_index(&self.frequencies, query);
+                let (gain_class, g) = nearest_index(&self.gains, gain_db);
+                (frequency_class, f, f, 0.0, gain_class, g, g, 0.0)
+            }
+            Lookup::Linear => {
+                let (frequency_class, f0, f1, tf) = linear_axis(&self.frequencies, query);
+                let (gain_class, g0, g1, tg) = linear_axis(&self.gains, gain_db);
+                (frequency_class, f0, f1, tf, gain_class, g0, g1, tg)
+            }
+        };
+        let at = |f: usize, g: usize| self.grid[f * self.gains.len() + g];
+        (PaCorners { points: [at(f0, g0), at(f1, g0), at(f0, g1), at(f1, g1)], tf, tg }, combine(frequency_class, gain_class))
+    }
+
+    /// The bilinear sum of the corner points' outputs for `x`.
+    pub(crate) fn out(&self, corners: PaCorners, x: Iq, gain_db: f64) -> Iq {
+        let [a, b, c, d] = corners.points.map(|index| self.points[index].out(x, gain_db));
+        mix_iq(mix_iq(a, b, corners.tf), mix_iq(c, d, corners.tf), corners.tg)
+    }
+}
+
+/// The built-in `fir` stage parameters (CH-13).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fir {
+    lookup: Lookup,
+    center: usize,
+    /// The taps by frequency, one axis for each rounded rate.
+    rates: BTreeMap<u64, Curve<Vec<Iq>>>,
+}
+
+impl Fir {
+    /// The index of the tap at delay zero (CH-13).
+    pub fn center(&self) -> usize {
+        self.center
+    }
+
+    /// The taps of `rate_key` at `frequency_hz`; `None` (and `Outside`) for a rate the table lacks.
+    pub(crate) fn taps(&self, rate_key: u64, frequency_hz: f64) -> (Option<Vec<Iq>>, Class) {
+        let Some(curve) = self.rates.get(&rate_key) else { return (None, Class::Outside) };
+        let (taps, class) = curve.at(self.lookup, frequency_hz, |a, b, t| a.iter().zip(b).map(|(a, b)| mix_iq(*a, *b, t)).collect());
+        (Some(taps), class)
+    }
+
+    /// Convolves a whole burst in place, `y[n] = sum_i h[i] x[n + center - i]`: outside a finite burst `x` is zero and the output keeps the input's length; with `repeat` the index is taken modulo it, the exact periodic
+    /// steady state. A rate the table lacks leaves the samples as they are (CH-13).
+    pub fn apply(&self, rate_key: u64, frequency_hz: f64, repeat: bool, samples: &mut [Iq]) {
+        let (Some(taps), _) = self.taps(rate_key, frequency_hz) else { return };
+        let x = samples.to_vec();
+        let (length, center) = (x.len() as i64, self.center as i64);
+        for (n, y) in samples.iter_mut().enumerate() {
+            *y = taps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, h)| {
+                    let m = n as i64 + center - i as i64;
+                    let m = if repeat { m.rem_euclid(length) } else { m };
+                    (0..length).contains(&m).then(|| *h * x[m as usize])
+                })
+                .sum();
+        }
+    }
+}
+
+/// One built-in stage's parameters, read and checked (CH-13).
+#[derive(Clone, PartialEq, Debug)]
+pub enum BuiltIn {
+    /// `gain_table`.
+    GainTable(GainTable),
+    /// `iq_imbalance`.
+    IqImbalance(IqImbalance),
+    /// `dc_offset`, on transmit only.
+    DcOffset(DcOffset),
+    /// `pa_table`, on transmit only.
+    PaTable(PaTable),
+    /// `fir`.
+    Fir(Fir),
+    /// `dc_notch`, on receive only.
+    DcNotch,
+}
+
+impl BuiltIn {
+    /// The model id (CH-13).
+    pub fn id(&self) -> &'static str {
+        match self {
+            BuiltIn::GainTable(_) => "gain_table",
+            BuiltIn::IqImbalance(_) => "iq_imbalance",
+            BuiltIn::DcOffset(_) => "dc_offset",
+            BuiltIn::PaTable(_) => "pa_table",
+            BuiltIn::Fir(_) => "fir",
+            BuiltIn::DcNotch => "dc_notch",
+        }
+    }
+
+    /// How a stream of `rate_key` Hz on a channel at `frequency_hz` and `gain_db` sits in the table; `dc_notch` has none and is `Exact` (CH-13, MR-44).
+    pub fn class(&self, rate_key: u64, frequency_hz: f64, gain_db: f64) -> Class {
+        match self {
+            BuiltIn::GainTable(table) => lookup(table, frequency_hz, gain_db).1,
+            BuiltIn::IqImbalance(table) => table.at(frequency_hz).1,
+            BuiltIn::DcOffset(table) => table.at(frequency_hz).1,
+            BuiltIn::PaTable(table) => table.corners(frequency_hz, gain_db).1,
+            BuiltIn::Fir(table) => table.taps(rate_key, frequency_hz).1,
+            BuiltIn::DcNotch => Class::Exact,
+        }
+    }
+}
+
+/// One stage entry of a channel: a built-in or a server-registered stage (CH-13).
 #[derive(Clone, PartialEq, Debug)]
 pub enum StageSpec {
-    /// The built-in `gain_table` stage (CH-13).
-    GainTable {
-        /// The parsed table (CH-13).
-        table: GainTable,
+    /// A built-in stage (CH-13).
+    BuiltIn {
+        /// The parsed parameters (CH-13).
+        stage: BuiltIn,
         /// The original JSON object, passed unchanged to `make` (CH-13).
         value: JsonValue,
     },
@@ -289,6 +513,30 @@ impl JsonSchema for StageSpec {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let lookup = generator.subschema_for::<Lookup>();
         let point = generator.subschema_for::<GainPoint>();
+        let closed = |model: &str, mut properties: JsonValue, required: &[&str]| {
+            properties["model"] = serde_json::json!({"const": model, "type": "string"});
+            properties["source"] = serde_json::json!({"type": "string"});
+            serde_json::json!({"additionalProperties": false, "description": format!("The built-in {model} stage (CH-13)."), "properties": properties, "required": required, "type": "object"})
+        };
+        let table = |model: &str, fields: JsonValue, extra: JsonValue| {
+            let point = serde_json::json!({"additionalProperties": false, "required": fields.as_object().map(|fields| fields.keys().collect::<Vec<_>>()), "properties": fields, "type": "object"});
+            let mut properties = extra;
+            properties["lookup"] = serde_json::json!(lookup);
+            properties["points"] = serde_json::json!({"type": "array", "items": point, "minItems": 1});
+            closed(model, properties, &["model", "lookup", "points"])
+        };
+        let number = serde_json::json!({"type": "number"});
+        let db = serde_json::json!({"type": "number", "minimum": -400.0, "maximum": 400.0});
+        let tuple = |items: Vec<&JsonValue>| serde_json::json!({"type": "array", "prefixItems": items, "minItems": items.len(), "maxItems": items.len()});
+        let unit = serde_json::json!({"type": "number", "minimum": -1.0, "maximum": 1.0});
+        let iq_imbalance = table("iq_imbalance", serde_json::json!({"frequency_hz": number, "amplitude_db": db, "phase_deg": number}), serde_json::json!({}));
+        let dc_offset = table("dc_offset", serde_json::json!({"frequency_hz": number, "offset": tuple(vec![&unit, &unit])}), serde_json::json!({}));
+        let rows = serde_json::json!({"type": "array", "items": tuple(vec![&db, &db, &number]), "minItems": 2});
+        let pa_table = table("pa_table", serde_json::json!({"frequency_hz": number, "gain_db": db, "rows": rows}), serde_json::json!({}));
+        let taps = serde_json::json!({"type": "array", "items": tuple(vec![&number, &number]), "minItems": 1, "maxItems": MAX_TAPS});
+        let rate = serde_json::json!({"type": "number", "minimum": 0.5, "maximum": 1e12});
+        let fir = table("fir", serde_json::json!({"rate_hz": rate, "frequency_hz": number, "taps": taps}), serde_json::json!({"center": {"type": "integer", "minimum": 0, "maximum": MAX_TAPS - 1}}));
+        let dc_notch = closed("dc_notch", serde_json::json!({}), &["model"]);
         let schema = serde_json::json!({
             "description": "One stage of a channel's chain (CH-13).",
             "oneOf": [
@@ -308,6 +556,11 @@ impl JsonSchema for StageSpec {
                     "required": ["model", "lookup", "points"],
                     "type": "object"
                 },
+                iq_imbalance,
+                dc_offset,
+                pa_table,
+                fir,
+                dc_notch,
                 {
                     "additionalProperties": true,
                     "description": "A server-registered stage and its parameters (CH-13).",
@@ -448,7 +701,7 @@ fn parse_tx_channel(path: &str, value: &JsonValue, table: &[StageImpl]) -> Resul
             "loop_delay_samples" => channel.loop_delay_samples = Some(parse_delays(&format!("{path}.loop_delay_samples"), field)?),
             "tx_delay_samples" => channel.tx_delay_samples = Some(parse_delays(&format!("{path}.tx_delay_samples"), field)?),
             "frequency_shift_hz" => channel.frequency_shift_hz = parse_frequency_shift(path, "frequency_shift_hz", field)?,
-            "stages" => channel.stages = parse_stages(&format!("{path}.stages"), field, table)?,
+            "stages" => channel.stages = parse_stages(&format!("{path}.stages"), field, table, Direction::Tx)?,
             _ => return Err(unknown_field(path, key, TX_CHANNEL_FIELDS)),
         }
     }
@@ -467,7 +720,7 @@ fn parse_rx_channel(path: &str, value: &JsonValue, table: &[StageImpl]) -> Resul
         match key.as_str() {
             "rx_delay_samples" => channel.rx_delay_samples = Some(parse_delays(&format!("{path}.rx_delay_samples"), field)?),
             "frequency_shift_hz" => channel.frequency_shift_hz = parse_frequency_shift(path, "frequency_shift_hz", field)?,
-            "stages" => channel.stages = parse_stages(&format!("{path}.stages"), field, table)?,
+            "stages" => channel.stages = parse_stages(&format!("{path}.stages"), field, table, Direction::Rx)?,
             _ => return Err(unknown_field(path, key, RX_CHANNEL_FIELDS)),
         }
     }
@@ -500,14 +753,14 @@ fn parse_rate_key(key: &str) -> Option<u64> {
     key.parse::<u64>().ok()
 }
 
-fn parse_stages(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Vec<StageSpec>, String> {
+fn parse_stages(path: &str, value: &JsonValue, table: &[StageImpl], direction: Direction) -> Result<Vec<StageSpec>, String> {
     let Some(items) = value.as_array() else {
         return Err(format!("CH-13: {path}: must be an array"));
     };
-    items.iter().enumerate().map(|(index, item)| parse_stage(&format!("{path}[{index}]"), item, table)).collect()
+    items.iter().enumerate().map(|(index, item)| parse_stage(&format!("{path}[{index}]"), item, table, direction)).collect()
 }
 
-fn parse_stage(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<StageSpec, String> {
+fn parse_stage(path: &str, value: &JsonValue, table: &[StageImpl], direction: Direction) -> Result<StageSpec, String> {
     let Some(object) = value.as_object() else {
         return Err(format!("CH-13: {path}: must be an object"));
     };
@@ -517,9 +770,9 @@ fn parse_stage(path: &str, value: &JsonValue, table: &[StageImpl]) -> Result<Sta
     let Some(model) = model_value.as_str() else {
         return Err(format!("CH-13: {path}: model must be a string"));
     };
-    if model == "gain_table" {
-        let table = parse_gain_table(path, value)?;
-        return Ok(StageSpec::GainTable { table, value: value.clone() });
+    if matches!(model, "gain_table" | "iq_imbalance" | "dc_offset" | "pa_table" | "fir" | "dc_notch") {
+        let stage = parse_built_in(path, model, value, direction)?;
+        return Ok(StageSpec::BuiltIn { stage, value: value.clone() });
     }
     implementation_of(path, object, model, table, Kind::Stage)?;
     Ok(StageSpec::Other { model: model.to_owned(), value: value.clone() })
@@ -567,27 +820,49 @@ fn implementation_of<'t>(path: &str, object: &serde_json::Map<String, JsonValue>
     Ok(implementation)
 }
 
-pub(crate) fn gain_table_from_value(value: &JsonValue) -> Result<GainTable, String> {
-    parse_gain_table("gain_table", value)
+/// The one reader of a built-in's object, for the document and for its `make`; `model` is one of the six ids.
+pub(crate) fn parse_built_in(path: &str, model: &str, value: &JsonValue, direction: Direction) -> Result<BuiltIn, String> {
+    match (model, direction) {
+        ("dc_notch", Direction::Tx) => return Err(format!("CH-13: {path}: model {model} is a receive stage; put it in a channel of rx")),
+        ("dc_offset" | "pa_table", Direction::Rx) => return Err(format!("CH-13: {path}: model {model} is a transmit stage; put it in a channel of tx")),
+        _ => {}
+    }
+    match model {
+        "gain_table" => parse_gain_table(path, value).map(BuiltIn::GainTable),
+        "iq_imbalance" => parse_iq_imbalance(path, value).map(BuiltIn::IqImbalance),
+        "dc_offset" => parse_dc_offset(path, value).map(BuiltIn::DcOffset),
+        "pa_table" => parse_pa_table(path, value).map(BuiltIn::PaTable),
+        "fir" => parse_fir(path, value, direction).map(BuiltIn::Fir),
+        _ => parse_dc_notch(path, value).map(|()| BuiltIn::DcNotch),
+    }
 }
 
-fn parse_gain_table(path: &str, value: &JsonValue) -> Result<GainTable, String> {
+fn parse_source(path: &str, value: &JsonValue) -> Result<String, String> {
+    value.as_str().map(str::to_owned).ok_or_else(|| format!("CH-13: {path}.source: must be a string"))
+}
+
+/// What every built-in table has: `lookup`, `source`, `points` and, for `fir`, `center`.
+struct Table<P> {
+    lookup: Lookup,
+    source: Option<String>,
+    center: Option<i64>,
+    points: Vec<P>,
+}
+
+fn parse_table<P>(path: &str, value: &JsonValue, fields: &[&str], point: fn(&str, &JsonValue) -> Result<P, String>) -> Result<Table<P>, String> {
     let Some(object) = value.as_object() else {
         return Err(format!("CH-13: {path}: must be an object"));
     };
     let mut lookup = None;
     let mut source = None;
+    let mut center = None;
     let mut points = None;
     for (key, field) in object {
         match key.as_str() {
             "model" => {}
             "lookup" => lookup = Some(parse_lookup(path, field)?),
-            "source" => {
-                let Some(text) = field.as_str() else {
-                    return Err(format!("CH-13: {path}.source: must be a string"));
-                };
-                source = Some(text.to_owned());
-            }
+            "source" => source = Some(parse_source(path, field)?),
+            "center" if fields.contains(&"center") => center = Some(field.as_i64().ok_or_else(|| format!("CH-13: {path}.center: must be an integer"))?),
             "points" => {
                 let Some(items) = field.as_array() else {
                     return Err(format!("CH-13: {path}.points: must be an array"));
@@ -597,17 +872,183 @@ fn parse_gain_table(path: &str, value: &JsonValue) -> Result<GainTable, String> 
                 }
                 let mut parsed = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
-                    parsed.push(parse_gain_point(&format!("{path}.points[{index}]"), item)?);
+                    parsed.push(point(&format!("{path}.points[{index}]"), item)?);
                 }
                 points = Some(parsed);
             }
-            _ => return Err(unknown_field(path, key, GAIN_TABLE_FIELDS)),
+            _ => return Err(unknown_field(path, key, fields)),
         }
     }
     let lookup = lookup.ok_or_else(|| format!("CH-13: {path}: lookup is required (\"nearest\" or \"linear\")"))?;
     let points = points.ok_or_else(|| format!("CH-13: {path}: points is required"))?;
+    Ok(Table { lookup, source, center, points })
+}
+
+fn parse_gain_table(path: &str, value: &JsonValue) -> Result<GainTable, String> {
+    let table = parse_table(path, value, GAIN_TABLE_FIELDS, parse_gain_point)?;
     // One validation path: `GainTable::new`; its text is put under this stage's path.
-    GainTable::new(lookup, source, points).map_err(|text| if text.starts_with("points[") { format!("CH-13: {path}.{text}") } else { format!("CH-13: {path}.points: {text}") })
+    GainTable::new(table.lookup, table.source, table.points).map_err(|text| if text.starts_with("points[") { format!("CH-13: {path}.{text}") } else { format!("CH-13: {path}.points: {text}") })
+}
+
+/// The values of a closed point object whose every field is required, in the order of `fields`.
+fn point_fields<'v, const N: usize>(path: &str, value: &'v JsonValue, fields: [&str; N]) -> Result<[&'v JsonValue; N], String> {
+    let Some(object) = value.as_object() else {
+        return Err(format!("CH-13: {path}: must be an object"));
+    };
+    if let Some(key) = object.keys().find(|key| !fields.contains(&key.as_str())) {
+        return Err(unknown_field(path, key, &fields));
+    }
+    let mut values = [value; N];
+    for (slot, field) in values.iter_mut().zip(fields) {
+        *slot = object.get(field).ok_or_else(|| format!("CH-13: {path}: {field} is required"))?;
+    }
+    Ok(values)
+}
+
+fn refuse_duplicate(path: &str, keys: &[(f64, f64)], axes: &str) -> Result<(), String> {
+    match first_duplicate(keys) {
+        Some(index) => Err(format!("CH-13: {path}.points[{index}]: duplicates an earlier point (same rounded {axes})")),
+        None => Ok(()),
+    }
+}
+
+/// A table whose only axis is the frequency.
+fn curve<V: Clone>(path: &str, points: Vec<(f64, V)>) -> Result<Curve<V>, String> {
+    refuse_duplicate(path, &points.iter().map(|point| (point.0, 0.0)).collect::<Vec<_>>(), "frequency_hz")?;
+    Ok(Curve::new(points))
+}
+
+fn parse_frequency(path: &str, value: &JsonValue) -> Result<f64, String> {
+    Ok(key(parse_number(path, "frequency_hz", value)?.round()))
+}
+
+fn parse_numbers<const N: usize>(path: &str, value: &JsonValue, shape: &str) -> Result<[f64; N], String> {
+    let refused = || format!("CH-13: {path}: must be an array {shape} of {N} numbers");
+    let items = value.as_array().filter(|items| items.len() == N).ok_or_else(refused)?;
+    let mut numbers = [0.0; N];
+    for (number, item) in numbers.iter_mut().zip(items) {
+        *number = item.as_f64().ok_or_else(refused)?;
+    }
+    Ok(numbers)
+}
+
+fn in_range(path: &str, x: f64, least: i32, most: i32) -> Result<(), String> {
+    if (f64::from(least)..=f64::from(most)).contains(&x) { Ok(()) } else { Err(format!("CH-13: {path}: {x} is not in {least} ..= {most}")) }
+}
+
+fn parse_iq_point(path: &str, value: &JsonValue) -> Result<(f64, (f64, f64)), String> {
+    let [frequency, amplitude, phase] = point_fields(path, value, ["frequency_hz", "amplitude_db", "phase_deg"])?;
+    Ok((parse_frequency(path, frequency)?, (parse_db(path, "amplitude_db", amplitude)?, parse_number(path, "phase_deg", phase)?)))
+}
+
+fn parse_iq_imbalance(path: &str, value: &JsonValue) -> Result<IqImbalance, String> {
+    let table = parse_table(path, value, GAIN_TABLE_FIELDS, parse_iq_point)?;
+    Ok(IqImbalance { lookup: table.lookup, curve: curve(path, table.points)? })
+}
+
+fn parse_dc_point(path: &str, value: &JsonValue) -> Result<(f64, Iq), String> {
+    let [frequency, offset] = point_fields(path, value, ["frequency_hz", "offset"])?;
+    let frequency = parse_frequency(path, frequency)?;
+    let parts: [f64; 2] = parse_numbers(&format!("{path}.offset"), offset, "[re, im]")?;
+    for (index, part) in parts.into_iter().enumerate() {
+        in_range(&format!("{path}.offset[{index}]"), part, -1, 1)?;
+    }
+    Ok((frequency, Iq { re: parts[0], im: parts[1] }))
+}
+
+fn parse_dc_offset(path: &str, value: &JsonValue) -> Result<DcOffset, String> {
+    let table = parse_table(path, value, GAIN_TABLE_FIELDS, parse_dc_point)?;
+    Ok(DcOffset { lookup: table.lookup, curve: curve(path, table.points)? })
+}
+
+fn parse_pa_point(path: &str, value: &JsonValue) -> Result<PaPoint, String> {
+    let [frequency, gain, rows] = point_fields(path, value, ["frequency_hz", "gain_db", "rows"])?;
+    let frequency_hz = parse_frequency(path, frequency)?;
+    let gain_db = key(parse_db(path, "gain_db", gain)?);
+    let items = rows.as_array().filter(|items| items.len() >= 2).ok_or_else(|| format!("CH-13: {path}.rows: must be an array of 2 or more [in_dbfs, gain_db, phase_deg]"))?;
+    let mut rows: Vec<[f64; 3]> = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let row_path = format!("{path}.rows[{index}]");
+        let row: [f64; 3] = parse_numbers(&row_path, item, "[in_dbfs, gain_db, phase_deg]")?;
+        for (column, db) in row.iter().enumerate().take(2) {
+            in_range(&format!("{row_path}[{column}]"), *db, -400, 400)?;
+        }
+        if rows.last().is_some_and(|before| row[0] <= before[0]) {
+            return Err(format!("CH-13: {row_path}: in_dbfs must be above the row before"));
+        }
+        rows.push([row[0], row[1], fold_deg(row[2])]);
+    }
+    Ok(PaPoint { frequency_hz, gain_db, rows })
+}
+
+fn parse_pa_table(path: &str, value: &JsonValue) -> Result<PaTable, String> {
+    let table = parse_table(path, value, GAIN_TABLE_FIELDS, parse_pa_point)?;
+    let points = table.points;
+    let keys: Vec<(f64, f64)> = points.iter().map(|point| (point.frequency_hz, point.gain_db)).collect();
+    refuse_duplicate(path, &keys, "frequency_hz and gain_db")?;
+    let (frequencies, gains) = axes_of(&keys);
+    if points.len() != frequencies.len() * gains.len() {
+        return Err(format!("CH-13: {path}.points: points are not a rectangular grid over frequency_hz and gain_db"));
+    }
+    let grid = grid_of(&keys, &frequencies, &gains);
+    Ok(PaTable { lookup: table.lookup, points, frequencies, gains, grid })
+}
+
+/// (rounded rate, rounded frequency, taps).
+fn parse_fir_point(path: &str, value: &JsonValue) -> Result<(u64, f64, Vec<Iq>), String> {
+    let [rate, frequency, taps] = point_fields(path, value, ["rate_hz", "frequency_hz", "taps"])?;
+    let rate_hz = parse_number(path, "rate_hz", rate)?;
+    if !(0.5..=1e12).contains(&rate_hz) {
+        return Err(format!("CH-13: {path}.rate_hz: {rate_hz} is not in 0.5 ..= 1e12"));
+    }
+    let frequency_hz = parse_frequency(path, frequency)?;
+    let items = taps.as_array().filter(|items| (1..=MAX_TAPS).contains(&items.len())).ok_or_else(|| format!("CH-13: {path}.taps: must be an array of 1 ..= 1024 [re, im]"))?;
+    let mut parsed = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let [re, im]: [f64; 2] = parse_numbers(&format!("{path}.taps[{index}]"), item, "[re, im]")?;
+        parsed.push(Iq { re, im });
+    }
+    Ok((rate_hz.round() as u64, frequency_hz, parsed))
+}
+
+fn parse_fir(path: &str, value: &JsonValue, direction: Direction) -> Result<Fir, String> {
+    let table = parse_table(path, value, FIR_FIELDS, parse_fir_point)?;
+    refuse_duplicate(path, &table.points.iter().map(|point| (point.0 as f64, point.1)).collect::<Vec<_>>(), "rate_hz and frequency_hz")?;
+    let mut counts = BTreeMap::new();
+    for (index, (rate, _, taps)) in table.points.iter().enumerate() {
+        let count = *counts.entry(*rate).or_insert(taps.len());
+        if count != taps.len() {
+            return Err(format!("CH-13: {path}.points[{index}]: has {} taps, and an earlier point of rate_hz {rate} has {count}", taps.len()));
+        }
+    }
+    let center = table.center.unwrap_or(0);
+    if direction == Direction::Rx && center != 0 {
+        return Err(format!("CH-13: {path}.center: a receive fir is causal: center must be 0"));
+    }
+    let least = counts.values().copied().min().unwrap_or(0);
+    let center =
+        usize::try_from(center).ok().filter(|center| *center < least).ok_or_else(|| format!("CH-13: {path}.center: {center} is not in 0 ..= {} (below the tap count of every point)", least - 1))?;
+    let mut by_rate: BTreeMap<u64, Vec<(f64, Vec<Iq>)>> = BTreeMap::new();
+    for (rate, frequency, taps) in table.points {
+        by_rate.entry(rate).or_default().push((frequency, taps));
+    }
+    Ok(Fir { lookup: table.lookup, center, rates: by_rate.into_iter().map(|(rate, points)| (rate, Curve::new(points))).collect() })
+}
+
+fn parse_dc_notch(path: &str, value: &JsonValue) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Err(format!("CH-13: {path}: must be an object"));
+    };
+    for (key, field) in object {
+        match key.as_str() {
+            "model" => {}
+            "source" => {
+                parse_source(path, field)?;
+            }
+            _ => return Err(unknown_field(path, key, DC_NOTCH_FIELDS)),
+        }
+    }
+    Ok(())
 }
 
 fn parse_lookup(path: &str, value: &JsonValue) -> Result<Lookup, String> {
@@ -664,20 +1105,31 @@ fn key(x: f64) -> f64 {
     x + 0.0
 }
 
-/// The index of the first point that repeats an earlier one's rounded frequency and gain, in O(N log N).
-fn first_duplicate(points: &[GainPoint]) -> Option<usize> {
-    let mut keyed: Vec<(f64, f64, usize)> = points.iter().enumerate().map(|(index, point)| (key(point.frequency_hz.round()), key(point.gain_db), index)).collect();
+/// The index of the first point that repeats an earlier one's pair of keys, in O(N log N).
+fn first_duplicate(keys: &[(f64, f64)]) -> Option<usize> {
+    let mut keyed: Vec<(f64, f64, usize)> = keys.iter().enumerate().map(|(index, keys)| (keys.0, keys.1, index)).collect();
     keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
     keyed.windows(2).filter(|pair| pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1).map(|pair| pair[1].2).min()
 }
 
-fn axes_of(points: &[GainPoint]) -> (Vec<f64>, Vec<f64>) {
+fn axes_of(keys: &[(f64, f64)]) -> (Vec<f64>, Vec<f64>) {
     let sorted = |mut values: Vec<f64>| {
         values.sort_by(f64::total_cmp);
         values.dedup();
         values
     };
-    (sorted(points.iter().map(|point| key(point.frequency_hz.round())).collect()), sorted(points.iter().map(|point| key(point.gain_db)).collect()))
+    (sorted(keys.iter().map(|keys| keys.0).collect()), sorted(keys.iter().map(|keys| keys.1).collect()))
+}
+
+/// For each pair of a rectangular grid's axis values (first-axis-major), the index of its point.
+fn grid_of(keys: &[(f64, f64)], first: &[f64], second: &[f64]) -> Vec<usize> {
+    let mut grid = vec![0; keys.len()];
+    for (index, keys) in keys.iter().enumerate() {
+        let f = first.partition_point(|value| *value < keys.0);
+        let g = second.partition_point(|value| *value < keys.1);
+        grid[f * second.len() + g] = index;
+    }
+    grid
 }
 
 /// The `sim.radios` admission check (CH-13).
@@ -763,7 +1215,8 @@ fn interpolation_t(x: f64, x0: f64, x1: f64) -> f64 {
 }
 
 fn interpolate(v0: f64, v1: f64, t: f64) -> f64 {
-    v0 + t * (v1 - v0)
+    let difference = v1 - v0;
+    if difference.is_finite() { v0 + t * difference } else { (1.0 - t) * v0 + t * v1 }
 }
 
 /// The complex gain of `db` decibels of amplitude and `deg` degrees, one formula for a coupling (CH-4) and a `gain_table` stage (CH-13).

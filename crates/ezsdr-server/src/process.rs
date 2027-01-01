@@ -168,6 +168,9 @@ mod tests {
     fn ea_07_list_stages_prints_a_built_in_with_a_dash_and_a_user_stage_with_its_hash() {
         let (code, out, err) = list(&[entry("lab.x", "lab.x 1"), entry("lab.y", "builtin"), front_end_entry("lab.z", "lab.z 1")]);
         assert_eq!((format!("{code:?}"), err.as_str()), (format!("{:?}", ExitCode::SUCCESS), ""));
-        assert_eq!(out, "gain_table\t-\tstage\nlab.x\tlab.x 1\tstage\nlab.y\tbuiltin\tstage\nlab.z\tlab.z 1\tfrontend\n");
+        assert_eq!(
+            out,
+            "gain_table\t-\tstage\niq_imbalance\t-\tstage\ndc_offset\t-\tstage\npa_table\t-\tstage\nfir\t-\tstage\ndc_notch\t-\tstage\nlab.x\tlab.x 1\tstage\nlab.y\tbuiltin\tstage\nlab.z\tlab.z 1\tfrontend\n"
+        );
     }
 }

@@ -2728,8 +2728,8 @@
   "id": "VRS-16",
   "name": "the schema takes a gain table without points",
   "file": "crates/ezsdr-sim/src/radios.rs",
-  "old": "                            \"minItems\": 1,\n",
-  "new": "",
+  "old": "\"items\": point,\n                            \"minItems\": 1,\n",
+  "new": "\"items\": point,\n",
   "crate": "ezsdr-sim",
   "test_bin": "sim_radios",
   "filter": "ch_13_schema_open_branches_take_what_stage_table_registers"
@@ -57770,8 +57770,8 @@
     "id": "S1A-5",
     "name": "CH-13: the rectangular grid check is removed",
     "file": "crates/ezsdr-sim/src/radios.rs",
-    "old": "        if points.len() != frequencies.len() * gains.len() {",
-    "new": "        if false {",
+    "old": "if points.len() != frequencies.len() * gains.len() {\n            return Err(\"points are not a rectangular grid over frequency_hz and gain_db\".to_owned());",
+    "new": "if false {\n            return Err(\"points are not a rectangular grid over frequency_hz and gain_db\".to_owned());",
     "crate": "ezsdr-sim",
     "test_bin": "sim_radios",
     "filter": "ch_13_reader_refuses"
@@ -57980,7 +57980,7 @@
     "id": "S1A-26",
     "name": "MR-32: a repeat runs one period, not enough for the stages' memory",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "let periods = if burst.repeat && memory > 0 { memory.div_ceil(burst.length).saturating_add(1) } else { 1 };",
+    "old": "let periods = if repeat && memory > 0 { memory.div_ceil(samples.len()).saturating_add(1) } else { 1 };",
     "new": "let periods = 1;",
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_channel",
@@ -57990,8 +57990,8 @@
     "id": "S1A-27",
     "name": "MR-44: the finite check comes after the last stage only",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "                stage.process(&mut chunk);\n                if !finite(&chunk) {",
-    "new": "                stage.process(&mut chunk);\n                if index == last && !finite(&chunk) {",
+    "old": "            for (index, stage) in stages.iter_mut().enumerate() {\n                stage.process(&mut chunk);\n                if !finite(&chunk) {",
+    "new": "            let last = stages.len() - 1;\n            for (index, stage) in stages.iter_mut().enumerate() {\n                stage.process(&mut chunk);\n                if index == last && !finite(&chunk) {",
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_channel",
     "filter": "s1a_b5_"
@@ -58000,7 +58000,7 @@
     "id": "S1A-28",
     "name": "MR-44: the finite check after the cast to f32 is gone",
     "file": "crates/ezsdr-mock-radio/src/lib.rs",
-    "old": "if cast.iter().any(|(re, im)| !re.is_finite() || !im.is_finite()) {",
+    "old": "if !re.is_finite() || !im.is_finite() {",
     "new": "if false {",
     "crate": "ezsdr-mock-radio",
     "test_bin": "mock_channel",
@@ -71918,5 +71918,455 @@
   "crate": "ezsdr-server",
   "test_bin": "protocol",
   "filter": "ea_10_a_name_that_cannot_be_resolved_is_refused"
+ },
+ {
+  "id": "S3-1",
+  "name": "CH-13/MR-44: dc_notch is taken on transmit",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "(\"dc_notch\", Direction::Tx)",
+  "new": "(\"dc_notch_\", Direction::Tx)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-2",
+  "name": "CH-13/MR-44: pa_table is taken on receive",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "(\"dc_offset\" | \"pa_table\", Direction::Rx)",
+  "new": "(\"dc_offset\", Direction::Rx)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-3",
+  "name": "CH-13/MR-44: dc_offset is taken on receive",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "(\"dc_offset\" | \"pa_table\", Direction::Rx)",
+  "new": "(\"pa_table\", Direction::Rx)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-4",
+  "name": "CH-13/MR-44: amplitude_db has no range",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "parse_db(path, \"amplitude_db\", amplitude)?",
+  "new": "parse_number(path, \"amplitude_db\", amplitude)?",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-5",
+  "name": "CH-13/MR-44: a pa_table gain_db has no range",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "key(parse_db(path, \"gain_db\", gain)?)",
+  "new": "key(parse_number(path, \"gain_db\", gain)?)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-6",
+  "name": "CH-13/MR-44: an offset part has no range",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "in_range(&format!(\"{path}.offset[{index}]\"), part, -1, 1)?;",
+  "new": "let _ = (index, part);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-7",
+  "name": "CH-13/MR-44: a row has no range",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "in_range(&format!(\"{row_path}[{column}]\"), *db, -400, 400)?;",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-8",
+  "name": "CH-13/MR-44: a row's gain has no range",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "row.iter().enumerate().take(2)",
+  "new": "row.iter().enumerate().take(1)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-9",
+  "name": "CH-13/MR-44: one row is a curve",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "items.len() >= 2",
+  "new": "items.len() >= 1",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-10",
+  "name": "CH-13/MR-44: equal in_dbfs rows are taken",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "row[0] <= before[0]",
+  "new": "row[0] < before[0]",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-11",
+  "name": "CH-13/MR-44: a rate that rounds to 0 is taken",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "!(0.5..=1e12).contains(&rate_hz)",
+  "new": "!(0.0..=1e12).contains(&rate_hz)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-12",
+  "name": "CH-13/MR-44: 1025 taps are taken",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "(1..=MAX_TAPS).contains",
+  "new": "(1..=MAX_TAPS + 1).contains",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-13",
+  "name": "CH-13/MR-44: no taps are taken",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "(1..=MAX_TAPS).contains",
+  "new": "(0..=MAX_TAPS).contains",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-14",
+  "name": "CH-13/MR-44: the tap count may differ within a rate",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "if count != taps.len() {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-15",
+  "name": "CH-13/MR-44: a receive fir may be centred",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "direction == Direction::Rx && center != 0",
+  "new": "false",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-16",
+  "name": "CH-13/MR-44: center may equal the tap count",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "*center < least",
+  "new": "*center <= least",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-17",
+  "name": "CH-13/MR-44: a pa_table grid need not be rectangular",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "if points.len() != frequencies.len() * gains.len() {\n        return Err(format!",
+  "new": "if false {\n        return Err(format!",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-18",
+  "name": "CH-13/MR-44: a one-axis table takes a duplicate",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "refuse_duplicate(path, &points.iter().map(|point| (point.0, 0.0)).collect::<Vec<_>>(), \"frequency_hz\")?;",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-19",
+  "name": "CH-13/MR-44: a fir takes a duplicate",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "refuse_duplicate(path, &table.points.iter().map(|point| (point.0 as f64, point.1)).collect::<Vec<_>>(), \"rate_hz and frequency_hz\")?;",
+  "new": "",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-20",
+  "name": "CH-13/MR-44: make takes a centred fir",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "if matches!(&built_in, BuiltIn::Fir(fir) if fir.center() > 0) {",
+  "new": "if false {",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_1_"
+ },
+ {
+  "id": "S3-21",
+  "name": "CH-13/MR-44: the sign of the phase imbalance is reversed",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "radios::complex_gain(db / 2.0, -deg / 2.0)",
+  "new": "radios::complex_gain(db / 2.0, deg / 2.0)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_2_"
+ },
+ {
+  "id": "S3-22",
+  "name": "CH-13/MR-44: the sign of the amplitude imbalance is lost",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "radios::complex_gain(-db / 2.0, deg / 2.0)",
+  "new": "radios::complex_gain(db / 2.0, deg / 2.0)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_2_"
+ },
+ {
+  "id": "S3-23",
+  "name": "CH-13/MR-44: the phase imbalance is not folded before it is halved",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "((db, fold_deg(deg)), class)",
+  "new": "((db, deg), class)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_2_"
+ },
+ {
+  "id": "S3-24",
+  "name": "CH-13/MR-44: a pa_table ignores the channel gain",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "+ (gain_db - self.gain_db)",
+  "new": "+ 0.0 * (gain_db - self.gain_db)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_4_"
+ },
+ {
+  "id": "S3-25",
+  "name": "CH-13/MR-44: a pa_table does not saturate",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "return x.unit() * Iq { re, im };",
+  "new": "return x * Iq { re, im };",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_4_"
+ },
+ {
+  "id": "S3-26",
+  "name": "CH-13/MR-44: a pa_table's bilinear weights swap the axes",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "mix_iq(mix_iq(a, b, corners.tf), mix_iq(c, d, corners.tf), corners.tg)",
+  "new": "mix_iq(mix_iq(a, c, corners.tf), mix_iq(b, d, corners.tf), corners.tg)",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_4_"
+ },
+ {
+  "id": "S3-27",
+  "name": "CH-13/MR-44: a fir ignores its center",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "let m = n as i64 + center - i as i64;",
+  "new": "let m = n as i64 - i as i64 + center * 0;",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-28",
+  "name": "CH-13/MR-44: a repeat is not circular",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "let m = if repeat { m.rem_euclid(length) } else { m };",
+  "new": "let _ = repeat;",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-29",
+  "name": "CH-13/MR-44: a begin keeps the fir history",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "history: vec![Iq::ZERO; taps.len() - 1], taps",
+  "new": "history: match &self.applied { Applied::Fir { history, .. } => history.clone(), _ => vec![Iq::ZERO; taps.len() - 1] }, taps",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-30",
+  "name": "CH-13/MR-44: the fir history keeps the oldest samples",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "history.drain(..history.len() - kept);",
+  "new": "history.truncate(kept);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-31",
+  "name": "CH-13/MR-44: a fir takes the taps of any rate",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "let Some(curve) = self.rates.get(&rate_key) else",
+  "new": "let Some(curve) = self.rates.get(&rate_key).or_else(|| self.rates.values().next()) else",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-32",
+  "name": "CH-13/MR-44: a rate the fir lacks is Exact",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "return (None, Class::Outside) };",
+  "new": "return (None, Class::Exact) };",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-33",
+  "name": "CH-13/MR-44: the taps are not interpolated",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "map(|(a, b)| mix_iq(*a, *b, t)).collect()",
+  "new": "map(|(a, b)| mix_iq(*a, *b, 0.0)).collect()",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-34",
+  "name": "CH-13/MR-44: a begin resets the notch",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": "Applied::Notch { alpha: (1.0 / (DC_NOTCH_TAU_S * rate)).min(1.0) }",
+  "new": "self.dc = Iq::ZERO; Applied::Notch { alpha: (1.0 / (DC_NOTCH_TAU_S * rate)).min(1.0) }",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_6_"
+ },
+ {
+  "id": "S3-35",
+  "name": "CH-13/MR-44: the notch's step is not clamped",
+  "file": "crates/ezsdr-sim/src/stage.rs",
+  "old": ".min(1.0) }",
+  "new": ".min(2.0) }",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_6_"
+ },
+ {
+  "id": "S3-36",
+  "name": "CH-13/MR-44: a stage after a fir is named by its place in the run",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".map_err(|index| named(from + index))?;",
+  "new": ".map_err(|index| named(index))?;",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_8_"
+ },
+ {
+  "id": "S3-37",
+  "name": "CH-13/MR-44: a non-finite fir is named as the first stage",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "return Err(named(from));",
+  "new": "return Err(named(0));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_8_"
+ },
+ {
+  "id": "S3-38",
+  "name": "CH-13/MR-44: an overflowing cast is named as the first stage",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "return Err(named(chain.len() - 1));",
+  "new": "return Err(named(0));",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_8_"
+ },
+ {
+  "id": "S3-39",
+  "name": "CH-13/MR-44: the chain is not split at a fir",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": ".map_or(chain.len(), |next| from + next);",
+  "new": ".map_or(chain.len(), |_| chain.len());",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_8_"
+ },
+ {
+  "id": "S3-40",
+  "name": "CH-13/MR-44: a repeat burst is convolved as a finite one",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "value.frequency_hz, burst.repeat, &mut buffer);",
+  "new": "value.frequency_hz, false, &mut buffer);",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_8_"
+ },
+ {
+  "id": "S3-41",
+  "name": "CH-13/MR-44: an overflow counts a receive lookup",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "if let (Some(built_in), Why::Start) = (&entry.built_in, why) {",
+  "new": "if let (Some(built_in), _) = (&entry.built_in, why) {",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_9_"
+ },
+ {
+  "id": "S3-42",
+  "name": "CH-13/MR-44: a transmit lookup takes no account of the stream's rate",
+  "file": "crates/ezsdr-mock-radio/src/lib.rs",
+  "old": "built_in.class(rate, value.frequency_hz, value.gain_db)",
+  "new": "built_in.class(0, value.frequency_hz, value.gain_db)",
+  "crate": "ezsdr-mock-radio",
+  "test_bin": "mock_channel",
+  "filter": "s3_9_"
+ },
+ {
+  "id": "S3-43",
+  "name": "CH-13: a pa_table row's phase goes the long way round",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "(interpolate(a[1], b[1], t), interpolate_deg(a[2], b[2], t))",
+  "new": "(interpolate(a[1], b[1], t), interpolate(a[2], b[2], t))",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_4_"
+ },
+ {
+  "id": "S3-44",
+  "name": "CH-13: an interpolated difference overflows",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "if difference.is_finite() { v0 + t * difference } else { (1.0 - t) * v0 + t * v1 }",
+  "new": "v0 + t * difference",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_5_"
+ },
+ {
+  "id": "S3-45",
+  "name": "CH-13: a pa_table row's huge phase overflows at its end",
+  "file": "crates/ezsdr-sim/src/radios.rs",
+  "old": "rows.push([row[0], row[1], fold_deg(row[2])]);",
+  "new": "rows.push(row);",
+  "crate": "ezsdr-sim",
+  "test_bin": "sim_radios",
+  "filter": "ch_13_s3_4_"
  }
 ]

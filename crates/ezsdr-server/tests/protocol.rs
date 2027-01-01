@@ -1645,7 +1645,7 @@ fn ea_07_list_stages_prints_the_table() {
     child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
     let mut stderr = String::new();
     child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert_eq!(stdout, "gain_table\t-\tstage\n", "stdout lists the built-in stage");
+    assert_eq!(stdout, "gain_table\t-\tstage\niq_imbalance\t-\tstage\ndc_offset\t-\tstage\npa_table\t-\tstage\nfir\t-\tstage\ndc_notch\t-\tstage\n", "stdout lists the built-in stages");
     assert_eq!(stderr, "", "stdout alone carries the table");
     assert!(status.success(), "--list-stages status: {status}");
     drop(stdin);

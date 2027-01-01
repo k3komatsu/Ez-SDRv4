@@ -30,7 +30,7 @@
 2. **実機で測る**．送信の前に，owner に 30 dB 以上の減衰器を確認してもらう（配線ごと，日ごと．[bench-env](plan/maintenance/bench-env.md)）．
 3. **公開の作業**（§4）．始める前に owner に聞く．
 
-待つ間にできること（どれも必須ではない．使い方に関わるものは owner に 1 件ずつ伺う）：模擬 radio の拒否の文が `devices`・`tx_replay` という中の名前で言うこと，rate が違う模擬や 200 MS/s の模擬が遅いこと（KL-19）の知らせ方，RF 前段の模型（`frontend`）のパラメータの一覧，意図した停止が Manifest に `client_disconnect` と出ること，[plan 36](plan/maintenance/36-sim-impairments.md) の S3 → M1 → M2 → S4（NF の段を含む．公開の前後どちらでもよい）．
+待つ間にできること（どれも必須ではない．使い方に関わるものは owner に 1 件ずつ伺う）：rate が違う模擬や 200 MS/s の模擬が遅いこと（KL-19）の知らせ方，RF 前段の模型（`frontend`）のパラメータの一覧，意図した停止が Manifest に `client_disconnect` と出ること，[plan 36](plan/maintenance/36-sim-impairments.md) の S4（NF の段を含む．公開の前後どちらでもよい．S3 は 2027-01-01 に着地，M1 と M2 は実機が要る）．
 
 **次の bench で測るもの**
 

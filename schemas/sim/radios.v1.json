@@ -185,6 +185,264 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "The built-in iq_imbalance stage (CH-13).",
+          "properties": {
+            "lookup": {
+              "$ref": "#/$defs/Lookup"
+            },
+            "model": {
+              "const": "iq_imbalance",
+              "type": "string"
+            },
+            "points": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amplitude_db": {
+                    "maximum": 400.0,
+                    "minimum": -400.0,
+                    "type": "number"
+                  },
+                  "frequency_hz": {
+                    "type": "number"
+                  },
+                  "phase_deg": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "amplitude_db",
+                  "frequency_hz",
+                  "phase_deg"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "lookup",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The built-in dc_offset stage (CH-13).",
+          "properties": {
+            "lookup": {
+              "$ref": "#/$defs/Lookup"
+            },
+            "model": {
+              "const": "dc_offset",
+              "type": "string"
+            },
+            "points": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frequency_hz": {
+                    "type": "number"
+                  },
+                  "offset": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "maximum": 1.0,
+                        "minimum": -1.0,
+                        "type": "number"
+                      },
+                      {
+                        "maximum": 1.0,
+                        "minimum": -1.0,
+                        "type": "number"
+                      }
+                    ],
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "frequency_hz",
+                  "offset"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "lookup",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The built-in pa_table stage (CH-13).",
+          "properties": {
+            "lookup": {
+              "$ref": "#/$defs/Lookup"
+            },
+            "model": {
+              "const": "pa_table",
+              "type": "string"
+            },
+            "points": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frequency_hz": {
+                    "type": "number"
+                  },
+                  "gain_db": {
+                    "maximum": 400.0,
+                    "minimum": -400.0,
+                    "type": "number"
+                  },
+                  "rows": {
+                    "items": {
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "prefixItems": [
+                        {
+                          "maximum": 400.0,
+                          "minimum": -400.0,
+                          "type": "number"
+                        },
+                        {
+                          "maximum": 400.0,
+                          "minimum": -400.0,
+                          "type": "number"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "frequency_hz",
+                  "gain_db",
+                  "rows"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "lookup",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The built-in fir stage (CH-13).",
+          "properties": {
+            "center": {
+              "maximum": 1023,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "lookup": {
+              "$ref": "#/$defs/Lookup"
+            },
+            "model": {
+              "const": "fir",
+              "type": "string"
+            },
+            "points": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "frequency_hz": {
+                    "type": "number"
+                  },
+                  "rate_hz": {
+                    "maximum": 1000000000000.0,
+                    "minimum": 0.5,
+                    "type": "number"
+                  },
+                  "taps": {
+                    "items": {
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "prefixItems": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "maxItems": 1024,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "frequency_hz",
+                  "rate_hz",
+                  "taps"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "model",
+            "lookup",
+            "points"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The built-in dc_notch stage (CH-13).",
+          "properties": {
+            "model": {
+              "const": "dc_notch",
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "type": "object"
+        },
+        {
           "additionalProperties": true,
           "description": "A server-registered stage and its parameters (CH-13).",
           "properties": {

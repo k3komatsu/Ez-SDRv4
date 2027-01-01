@@ -237,15 +237,23 @@ struct StageDef {
     model: String,
     value: serde_json::Value,
     make: MakeFn,
-    /// The built-in `gain_table`'s table, already read and checked: its stages are made from it, and its lookups are counted (MR-44).
-    table: Option<std::sync::Arc<ezsdr_sim::radios::GainTable>>,
+    /// A built-in's parameters, already read and checked: its stages are made from them, and its lookups are counted (MR-44).
+    built_in: Option<std::sync::Arc<radios::BuiltIn>>,
 }
 
 impl StageDef {
-    /// A new instance; the built-in `gain_table` is made from the table `sim.radios` was read with, not from its JSON again.
+    /// The parameters of a built-in `fir`, which the transmit side convolves over a whole burst.
+    fn fir(&self) -> Option<&radios::Fir> {
+        match self.built_in.as_deref() {
+            Some(radios::BuiltIn::Fir(fir)) => Some(fir),
+            _ => None,
+        }
+    }
+
+    /// A new instance; a built-in is made from the parameters `sim.radios` was read with, not from its JSON again.
     fn make_stage(&self, context: ezsdr_sim::stage::StageContext) -> Result<Box<dyn ezsdr_sim::stage::Stage>, String> {
-        match &self.table {
-            Some(table) => Ok(ezsdr_sim::stage::from_gain_table(table.clone())),
+        match &self.built_in {
+            Some(built_in) => Ok(ezsdr_sim::stage::from_built_in(built_in.clone())),
             None => (self.make)(&self.value, context),
         }
     }
@@ -255,7 +263,7 @@ impl StageDef {
 struct RxStage {
     model: String,
     stage: Box<dyn ezsdr_sim::stage::Stage>,
-    table: Option<std::sync::Arc<ezsdr_sim::radios::GainTable>>,
+    built_in: Option<std::sync::Arc<radios::BuiltIn>>,
 }
 
 /// The stage definitions of one channel's chain; `Err` is the refusal text of a model that has no `make` (the reader already refused the unregistered ones).
@@ -263,8 +271,8 @@ fn stage_defs(stages: &[StageImpl], chain: &[radios::StageSpec]) -> Result<Vec<S
     chain
         .iter()
         .map(|spec| {
-            let (model, value, table) = match spec {
-                radios::StageSpec::GainTable { table, value } => ("gain_table".to_owned(), value.clone(), Some(std::sync::Arc::new(table.clone()))),
+            let (model, value, built_in) = match spec {
+                radios::StageSpec::BuiltIn { stage, value } => (stage.id().to_owned(), value.clone(), Some(std::sync::Arc::new(stage.clone()))),
                 radios::StageSpec::Other { model, value } => (model.clone(), value.clone(), None),
             };
             let make = stages
@@ -275,7 +283,7 @@ fn stage_defs(stages: &[StageImpl], chain: &[radios::StageSpec]) -> Result<Vec<S
                     _ => None,
                 })
                 .ok_or_else(|| format!("{model} is not a stage this Mock can make"))?;
-            Ok(StageDef { model, value, make, table })
+            Ok(StageDef { model, value, make, built_in })
         })
         .collect()
 }
@@ -284,36 +292,24 @@ fn finite(chunk: &[ezsdr_sim::stage::Iq]) -> bool {
     chunk.iter().all(|sample| sample.re.is_finite() && sample.im.is_finite())
 }
 
-/// MR-44: the chain `stages` of `place` run over `samples` (interleaved re, im of f32, `channels` wide, this channel at `position`), `periods` times over the `length` samples of one period; the last period's output replaces the input.
-/// A non-finite sample after a stage (or after the cast back to f32) is returned as the index of the stage to name.
-fn run_chain(stages: &mut [Box<dyn ezsdr_sim::stage::Stage>], samples: &mut [f32], channels: usize, position: usize, length: usize, periods: usize) -> Result<(), usize> {
-    use ezsdr_sim::stage::Iq;
+/// MR-44: a run of a transmit chain that holds no `fir`, over one channel's buffer chunk by chunk; a `repeat` runs enough periods for the run's memory to settle, and the last one replaces the input (the steady period).
+/// A non-finite sample after a stage is returned as the stage's index in `stages`.
+fn run_chain(stages: &mut [Box<dyn ezsdr_sim::stage::Stage>], samples: &mut [ezsdr_sim::stage::Iq], repeat: bool) -> Result<(), usize> {
     const CHUNK: usize = 65_536;
-    let original: Vec<f32> = (0..length).flat_map(|n| [samples[(n * channels + position) * 2], samples[(n * channels + position) * 2 + 1]]).collect();
-    let last = stages.len() - 1;
+    let memory = stages.iter().fold(0usize, |sum, stage| sum.saturating_add(stage.memory()));
+    let periods = if repeat && memory > 0 { memory.div_ceil(samples.len()).saturating_add(1) } else { 1 };
     for period in 0..periods {
-        let mut done = 0;
-        while done < length {
-            let end = (done + CHUNK).min(length);
-            let mut chunk: Vec<Iq> = (done..end).map(|n| Iq { re: f64::from(original[2 * n]), im: f64::from(original[2 * n + 1]) }).collect();
+        for piece in samples.chunks_mut(CHUNK) {
+            let mut chunk = piece.to_vec();
             for (index, stage) in stages.iter_mut().enumerate() {
                 stage.process(&mut chunk);
                 if !finite(&chunk) {
                     return Err(index);
                 }
             }
-            let cast: Vec<(f32, f32)> = chunk.iter().map(|sample| (sample.re as f32, sample.im as f32)).collect();
-            if cast.iter().any(|(re, im)| !re.is_finite() || !im.is_finite()) {
-                return Err(last);
-            }
             if period + 1 == periods {
-                for (offset, (re, im)) in cast.into_iter().enumerate() {
-                    let n = done + offset;
-                    samples[(n * channels + position) * 2] = re;
-                    samples[(n * channels + position) * 2 + 1] = im;
-                }
+                piece.copy_from_slice(&chunk);
             }
-            done = end;
         }
     }
     Ok(())
@@ -1353,8 +1349,8 @@ impl MockRadio {
                         let rate = root_rate.expect("a begin has the root rate").checked_div(ratio).map_err(|error| ModuleError::rejected(format!("MR-35: {error}")))?;
                         for entry in chain.iter_mut() {
                             entry.stage.begin(&ezsdr_sim::stage::Begin::new(why, at, rate, frequency_hz, gain_db));
-                            if let (Some(table), Why::Start) = (&entry.table, why) {
-                                match radios::lookup(table, frequency_hz, gain_db).1 {
+                            if let (Some(built_in), Why::Start) = (&entry.built_in, why) {
+                                match built_in.class(radios::rate_key(rate), frequency_hz, gain_db) {
                                     radios::Class::Interpolated => interpolated += 1,
                                     radios::Class::Outside => outside += 1,
                                     radios::Class::Exact => {}
@@ -2646,7 +2642,7 @@ impl MockRadio {
             for (index, def) in defs.into_iter().enumerate() {
                 let context = StageContext::new(Place::new(name.clone(), Direction::Rx, number as u16), SimRng::new(seed, &format!("sim.stage/{fragment}/rx/{number}/{index}")));
                 let stage = def.make_stage(context).map_err(|text| refused("rx", number, index, &def.model, &text))?;
-                chain.push(RxStage { model: def.model, stage, table: def.table });
+                chain.push(RxStage { model: def.model, stage, built_in: def.built_in });
             }
             rx_stages.push(chain);
         }
@@ -3227,7 +3223,7 @@ impl MockRadio {
             self.emit_late_burst(k, late_by, at.time_point, now_tx, ezsdr_radio::payloads::TimeErrorOutcome::SendAsap, Some(TimePoint::new(at.time_point.domain(), start)))?;
         }
         // MR-44: the burst is accepted; each of its channels' `gain_table` lookups is counted once, a Stop that cancels it later leaves the count.
-        self.count_tx_lookups(&values);
+        self.count_tx_lookups(&values, ratio);
         let (samples, clipped) = decoded;
         self.add_stat("tx_clipped", clipped);
         if let (Some(shared), Some(samples)) = (self.tx[k].plan.clone(), samples) {
@@ -3301,23 +3297,47 @@ impl MockRadio {
                 stage.begin(&Begin::new(Why::Burst, at, rate, value.frequency_hz, value.gain_db));
                 stages.push(stage);
             }
-            // A repeat runs enough periods for the stages' memory to settle, and the last one is kept (the steady period).
-            let memory = stages.iter().fold(0usize, |sum, stage| sum.saturating_add(stage.memory()));
-            let periods = if burst.repeat && memory > 0 { memory.div_ceil(burst.length).saturating_add(1) } else { 1 };
-            run_chain(&mut stages, &mut out, burst.channels, position, burst.length, periods)
-                .map_err(|index| ModuleError::rejected(format!("MR-44: sim.radios.{}.tx.{}.stages[{index}] ({}) gave a non-finite sample", mode.fragment, value.channel, chain[index].model)))?;
+            use ezsdr_sim::stage::Iq;
+            let sample = |n: usize| (n * burst.channels + position) * 2;
+            let mut buffer: Vec<Iq> = (0..burst.length).map(|n| Iq { re: f64::from(out[sample(n)]), im: f64::from(out[sample(n) + 1]) }).collect();
+            let named = |index: usize| ModuleError::rejected(format!("MR-44: sim.radios.{}.tx.{}.stages[{index}] ({}) gave a non-finite sample", mode.fragment, value.channel, chain[index].model));
+            // MR-44: a `fir` takes the whole burst; the stages between two of them run chunk by chunk.
+            let mut from = 0;
+            while from < chain.len() {
+                if let Some(fir) = chain[from].fir() {
+                    fir.apply(radios::rate_key(rate), value.frequency_hz, burst.repeat, &mut buffer);
+                    if !finite(&buffer) {
+                        return Err(named(from));
+                    }
+                    from += 1;
+                } else {
+                    let to = chain[from..].iter().position(|def| def.fir().is_some()).map_or(chain.len(), |next| from + next);
+                    run_chain(&mut stages[from..to], &mut buffer, burst.repeat).map_err(|index| named(from + index))?;
+                    from = to;
+                }
+            }
+            for (n, value) in buffer.iter().enumerate() {
+                let (re, im) = (value.re as f32, value.im as f32);
+                if !re.is_finite() || !im.is_finite() {
+                    return Err(named(chain.len() - 1));
+                }
+                out[sample(n)] = re;
+                out[sample(n) + 1] = im;
+            }
         }
         self.user_code_failed = false;
         Ok(Some(out.into()))
     }
 
-    /// MR-44: the `gain_table` lookups of an accepted burst, per channel, that fell between grid points or outside them.
-    fn count_tx_lookups(&mut self, values: &[ChannelValues]) {
+    /// MR-44: the built-ins' lookups of an accepted burst, per channel, that fell between grid points or outside them.
+    fn count_tx_lookups(&mut self, values: &[ChannelValues], ratio: Rational) {
         let Some(mode) = self.channel.as_ref() else { return };
+        let root_rate = self.clocks.as_ref().expect("prepared clocks").nominal_rate(self.root.expect("prepared root")).expect("the root has a rate");
+        let rate = radios::rate_key(root_rate.checked_div(ratio).expect("the stream's rate came from this ratio"));
         let (mut interpolated, mut outside) = (0u64, 0u64);
         for value in values {
-            for table in mode.tx_chains.get(value.channel).into_iter().flatten().filter_map(|def| def.table.as_ref()) {
-                match radios::lookup(table, value.frequency_hz, value.gain_db).1 {
+            for built_in in mode.tx_chains.get(value.channel).into_iter().flatten().filter_map(|def| def.built_in.as_ref()) {
+                match built_in.class(rate, value.frequency_hz, value.gain_db) {
                     radios::Class::Interpolated => interpolated += 1,
                     radios::Class::Outside => outside += 1,
                     radios::Class::Exact => {}

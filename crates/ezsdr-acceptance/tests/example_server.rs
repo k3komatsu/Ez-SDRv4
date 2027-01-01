@@ -475,7 +475,10 @@ fn ea_07_list_stages_prints_the_table() {
     let (mut stdout, mut stderr) = (String::new(), String::new());
     child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
     child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
-    assert_eq!(stdout, "gain_table\t-\tstage\nlab.memory_polynomial\tlab.memory_polynomial 1\tstage\nlab.phase_noise\tlab.phase_noise 1\tstage\nlab.iq_mixer\tlab.iq_mixer 1\tfrontend\n");
+    assert_eq!(
+        stdout,
+        "gain_table\t-\tstage\niq_imbalance\t-\tstage\ndc_offset\t-\tstage\npa_table\t-\tstage\nfir\t-\tstage\ndc_notch\t-\tstage\nlab.memory_polynomial\tlab.memory_polynomial 1\tstage\nlab.phase_noise\tlab.phase_noise 1\tstage\nlab.iq_mixer\tlab.iq_mixer 1\tfrontend\n"
+    );
     assert_eq!(stderr, "");
     assert!(status.success(), "{status:?}");
     drop(stdin);
