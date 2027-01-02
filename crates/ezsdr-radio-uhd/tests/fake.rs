@@ -17650,6 +17650,7 @@ fn rehearsal_hw_lo_lock_time() {
     let times = lo_lock_times(&device, Dir::Rx, 0, &[1e9, 2e9], 5).unwrap().unwrap();
     // Three unlocked reads after each of the five tunes to 2 GHz, then the locked one; one read after the others.
     assert_eq!((times.lock.len(), times.at_once, times.read.len()), (10, 5, 25));
+    assert_eq!(times.lock.iter().map(|(_, hz)| *hz).collect::<Vec<_>>(), [1e9, 2e9].repeat(5), "each time with its frequency");
     assert!(lo_lock_times(&device, Dir::Tx, 0, &[1e9], 1).unwrap_err().contains("not locked"));
     let basic = FakeDevice::new(FakeConfig { front_ends: vec!["Basic"], ..FakeConfig::default() });
     assert!(lo_lock_times(&basic, Dir::Rx, 0, &[1e8], 1).unwrap().is_none(), "no sensor");

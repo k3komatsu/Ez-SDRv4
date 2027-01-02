@@ -26,7 +26,7 @@
 
 ## 2. 次にすること
 
-1. bench の手順と script は用意した：[45-bench-2027-01](plan/maintenance/45-bench-2027-01.md)（配線，項目ごとの道具と合否，順番）．新しい道具は模擬の radio と FakeDevice でだけ流した．
+1. bench の手順と script は用意した：[45-bench-2027-01](plan/maintenance/45-bench-2027-01.md)（配線，項目ごとの道具と合否，順番）．新しい道具は模擬の radio と FakeDevice でだけ流した．当日に貼る command は [46-bench-runbook-2027-01](plan/maintenance/46-bench-runbook-2027-01.md) の 1 枚．
 2. **実機で測る**．送信の前に，owner に 30 dB 以上の減衰器を確認してもらう（配線ごと，日ごと．[bench-env](plan/maintenance/bench-env.md)）．
 3. **公開の作業**（§4）．始める前に owner に聞く．
 

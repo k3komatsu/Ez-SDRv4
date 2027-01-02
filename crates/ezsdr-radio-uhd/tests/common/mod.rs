@@ -1102,6 +1102,7 @@ pub fn rehearse_overflow(device: Arc<dyn Device>, after: Wall, stall: Wall) -> M
     let _ = run.advance_to(horizon);
     let manifest = run.finish();
     let overflows = events_of(&manifest, "radio.RX_OVERFLOW");
+    assert!(events_of(&manifest, "ezsdr.DEVICE_LOST").is_empty(), "the stall ended the device (row 6 of plan/maintenance/45)");
     assert!(!overflows.is_empty(), "no overflow; the host's socket buffer absorbed the stall");
     let payload = ezsdr_radio::payloads::RxOverflowPayload::from_payload(&overflows[0].payload).unwrap();
     assert_eq!(payload.cause, ezsdr_radio::payloads::RxOverflowCause::Overrun);

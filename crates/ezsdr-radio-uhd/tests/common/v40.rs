@@ -24,8 +24,8 @@ use super::{admitted, events_of, ms, resource, verb};
 pub struct LockTimes {
     /// `apply` of the frequency alone.
     pub apply: Vec<Wall>,
-    /// From the return of `apply` to the end of the first read that said locked.
-    pub lock: Vec<Wall>,
+    /// From the return of `apply` to the end of the first read that said locked, and the frequency.
+    pub lock: Vec<(Wall, f64)>,
     /// Each `lo_locked` read.
     pub read: Vec<Wall>,
     /// Tunes whose first read already said locked: the sensor was not seen unlocked, so when it locked is not known.
@@ -64,7 +64,7 @@ pub fn lo_lock_times(device: &dyn Device, dir: Dir, chan: usize, freqs: &[f64], 
             let Some(locked) = locked.map_err(|e| format!("{hz} Hz: {e}"))? else { return Ok(None) };
             out.read.push(took);
             if locked {
-                out.lock.push(begun.elapsed());
+                out.lock.push((begun.elapsed(), hz));
                 out.at_once += usize::from(reads == 1);
                 std::thread::sleep(Wall::from_millis(1));
                 out.relost += usize::from(device.lo_locked(dir, chan).map_err(|e| format!("{hz} Hz: {e}"))? == Some(false));

@@ -652,7 +652,7 @@ fn hw_b8_raw_in_flight_window() {
     let device = raw();
     raw_tx(&*device, 2e6, 1e9);
     while device.tx_async(0, Wall::from_millis(10)).unwrap().is_some() {}
-    let wave = iq(&pn(1_000));
+    let wave = iq(&transmit_samples(1_000));
     let mut observations = Vec::new();
     for window_us in [10_000u64, 5_000, 3_000, 2_000, 1_000, 500, 250] {
         let now = device.time_now().unwrap();
@@ -4738,9 +4738,11 @@ fn hw_lo_lock_time() {
             match common::v40::lo_lock_times(&*device, dir, chan, freqs, 20).unwrap_or_else(|why| panic!("{dir:?} {chan} {board}: {why}")) {
                 None => println!("LOLOCK {dir:?} {chan} {board}: no lo_locked sensor"),
                 Some(t) => {
-                    let ((lock, lock_max), (read, read_max), (apply, apply_max)) = (common::v40::median_max_us(&t.lock), common::v40::median_max_us(&t.read), common::v40::median_max_us(&t.apply));
+                    let ((lock, lock_max), (read, read_max), (apply, apply_max)) =
+                        (common::v40::median_max_us(&t.lock.iter().map(|(took, _)| *took).collect::<Vec<_>>()), common::v40::median_max_us(&t.read), common::v40::median_max_us(&t.apply));
+                    let slowest = t.lock.iter().max_by_key(|(took, _)| *took).expect("a tune").1;
                     println!(
-                        "LOLOCK {dir:?} {chan} {board}: tunes={} at_once={} relost={} lock_us={lock}/{lock_max} read_us={read}/{read_max} apply_us={apply}/{apply_max} (median/max)",
+                        "LOLOCK {dir:?} {chan} {board}: slowest_hz={slowest} tunes={} at_once={} relost={} lock_us={lock}/{lock_max} read_us={read}/{read_max} apply_us={apply}/{apply_max} (median/max)",
                         t.lock.len(),
                         t.at_once,
                         t.relost
